@@ -8,11 +8,12 @@ import {validateScopeVisitAllocation20} from './model-c-scope-allocation-20.mjs'
 import {canonicalPlanningRowMatches20} from './planning-canonical-row-parity-20.js';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const trim=x=>String(x??'').trim();
-export function createPlanningAtomicCommandService({atomicStore,gate,availabilityService,hardGate,preflight,projector,appendProjector,roster,postCommit}={}){
+export function createPlanningAtomicCommandService({atomicStore,gate,availabilityService,hardGate,preflight,projector,appendProjector,roster,postCommit,requireAuditorUid=false}={}){
  if(!atomicStore||typeof atomicStore.commit!=='function'||typeof atomicStore.readAudit!=='function'||typeof atomicStore.readOutbox!=='function'||typeof atomicStore.markProjected!=='function'||typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||typeof gate?.uncertain!=='function'||typeof availabilityService?.acquirePlanningLease!=='function'||typeof availabilityService?.releasePlanningLease!=='function'||typeof availabilityService?.markPlanningLeaseUncertain!=='function'||typeof hardGate!=='function'||typeof preflight!=='function'||typeof projector?.apply!=='function'||typeof projector?.inspect!=='function'||typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function'||typeof roster!=='function')throw Error('PLANNING_ATOMIC_SERVICE_CONFIG_INVALID');
  async function commit({actor,body}){
   if(!['manager','auditor'].includes(actor?.role)||!trim(actor?.auditorId)||!body||typeof body!=='object'||!trim(body.auditId)||!trim(body.sourceRevision)||!Array.isArray(body.blocks)||!body.blocks.length)throw Error('PLANNING_ATOMIC_INPUT_INVALID');
   const uidRequest=actor.gasPlanningBridge===true||body.auditorUid!==undefined;
+  if(requireAuditorUid&&!trim(body.auditorUid))throw Error('PLANNING_ATOMIC_AUDITOR_UID_REQUIRED');
   const auditId=trim(body.auditId),requestedAuditorId=trim(body.auditorUid);
   if(uidRequest&&!requestedAuditorId)throw Error('PLANNING_ATOMIC_AUDITOR_UID_REQUIRED');
   if(!uidRequest&&!trim(body.auditorEmail))throw Error('PLANNING_ATOMIC_INPUT_INVALID');

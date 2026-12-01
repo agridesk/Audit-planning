@@ -10,7 +10,7 @@ const str=x=>String(x??'').trim();
 const statuses=new Set(['PENDING_APPROVAL','APPROVED','ACCEPTED']);
 const norm=x=>str(x).toUpperCase().replace(/[\s-]+/g,'_');
 const actions=new Set(['APPROVE','ACCEPT','REJECT','CANCEL','COMPLETE']);
-export function createPlanningLifecycleAtomicService({atomicStore,gate,projector,appendProjector,preflight,roster}={}){
+export function createPlanningLifecycleAtomicService({atomicStore,gate,projector,appendProjector,preflight,roster,requireAuditorUid=false}={}){
  if(typeof atomicStore?.commit!=='function'||typeof atomicStore?.readAudit!=='function'||typeof atomicStore?.markProjected!=='function'||typeof atomicStore?.readOutbox!=='function'||typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||typeof gate?.uncertain!=='function'||typeof projector?.apply!=='function'||typeof projector?.inspect!=='function'||typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function'||typeof preflight!=='function'||typeof roster!=='function')throw Error('LIFECYCLE_ATOMIC_CONFIG_INVALID');
  async function commit({actor,body,action,onCommitted}){
   action=norm(action);
@@ -51,7 +51,9 @@ export function createPlanningLifecycleAtomicService({atomicStore,gate,projector
     const email=str(snapshot.assignedTo).toLowerCase();
     const rosterResult=rosterPrefetch?await rosterPrefetch:{value:await measure('rosterMs',()=>roster())};
     if(rosterResult.error)throw rosterResult.error;
-    const matching=rosterResult.value.filter(x=>x.role==='auditor'&&x.active!==false&&str(x.email).toLowerCase()===email);
+    if(requireAuditorUid&&!str(old.auditorId))throw Error('LIFECYCLE_ATOMIC_AUDITOR_UID_REQUIRED');
+    const matching=rosterResult.value.filter(x=>x.role==='auditor'&&x.active!==false&&
+     (requireAuditorUid?str(x.auditorId)===old.auditorId:str(x.email).toLowerCase()===email));
     if(matching.length!==1||!str(matching[0].auditorId))throw Error('LIFECYCLE_ATOMIC_AUDITOR_IDENTITY_UNRESOLVED');
     auditorId=matching[0].auditorId;
     const head=snapshot.headers||[],row=snapshot.row||[];

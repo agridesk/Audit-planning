@@ -36,7 +36,7 @@ Read-only CI 46646566338 op 0c5616b6: 5.005 queue-rijen, 4.062 FAILED, ongewijzi
 Approval-rij 651: canonical audit en huidige outbox gevonden, NO_EXACT_QUEUE_ROW_MATCH.
 Rijen 654/657/660: CURRENT_OPERATION_MISSING; rij 663: MULTI_AUDIT_AMBIGUOUS.
 Niets hersteld; geen payloadverlies of ontbrekende bezorging bewezen.
-Volgende uitbreiding, SOURCE-ONLY tot nieuwe read-only CI: uitsluitend expliciet
+Multi-ondersteuning live GET-only geverifieerd: uitsluitend expliciet
 multi:true met maximaal 15 unieke geldige auditIds en exact gelijke unieke
 entitymembership. Initiating en geselecteerde audit moeten lid zijn; alle entity-
 revisions zijn geldig en de geselecteerde revision moet gelijk zijn aan die van
@@ -44,6 +44,15 @@ het dubbel gelezen canonical auditdocument. Alleen de bestaande huidige outbox
 wordt onderzocht, met globale appendIntents en exacte geselecteerde Audit ID.
 Ontbrekende/afwijkende membership of revision blijft ambigu/onbewezen; geen extra
 identiteitsdocumenten, historyquery, collectionscan of bredere autoriteitsclaim.
+Read-only CI 46647740519 op 34a7b7b4: PASS, generatedAt 2026-12-01T12:36:19.394Z.
+Rij 663: multiAuditMembershipVerified=true, nu NO_EXACT_QUEUE_ROW_MATCH; rij 651
+eveneens NO_EXACT_QUEUE_ROW_MATCH. Rijen 654/657/660: CURRENT_OPERATION_MISSING.
+Alle vijf: payloadObjectPresent=false, mpsNumberFieldPresent=false, retry/write=false.
+5.005 queue-rijen, 4.062 FAILED en sent-aantallen bleven ongewijzigd.
+DEV-contracts 46647740557 en OTP 46647740624: PASS.
+Geen oorspronkelijke payload binnen de huidige operaties gevonden; dit is geen
+volledige historiezoekactie en bewijst geen verlies of ontbrekende bezorging.
+De begrensde current-outboxdiagnose is hiermee afgesloten, niet migratie of herstel.
 
 - npm start -> server-r15.js -> r12 -> r11 -> r10 -> r9 ... -> r4. Grid-enrichment (r10) en detail-patch (r12) zijn live.
 - Toolkit Save (ManagerPlanningUI_boot.html doSave) roept GAS saveManagerPlanning aan, niet de Cloud Run atomaire commandservice.

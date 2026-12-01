@@ -19,6 +19,20 @@ limieten voor documentgrootte, indexering en veld-/mapdiepte blijven gelden en z
 niet in deze fake gevalideerd. Geen deploy, verkeer of bedrijfsdata gewijzigd.
 
 1. LIVE KETEN (feit)
+Aanvulling notification-recovery, SOURCE-ONLY (2026-12-01): de GET-only canonical
+inventory onderzoekt maximaal 20 failed ECAS_AUDIT_APPROVAL_DIGEST-groepen via het
+exacte planning-auditdocument en uitsluitend diens lastOperationId-outboxdocument.
+Audit/outbox worden dubbel gelezen met stabiele updateTimes; groepen voor dezelfde
+audit delen de lookup. Alleen Notification Queue!A:M appendIntents met exact
+Type + Audit ID + PayloadHash worden geteld. Uitvoer bevat uitsluitend afgeschermde
+vorm-/identiteitsvlaggen, aantallen en vaste reasoncodes, geen bronwaarden.
+Beperking: CURRENT_LAST_OPERATION_ONLY_NOT_FULL_IMMUTABLE_HISTORY_SEARCH.
+Nul matches bewijst geen verloren payload of ontbrekende bezorging. Multi-audit
+blijft ambigu; planningCodec-metadata geeft UNSUPPORTED_CODEC, zonder wrappergok.
+Payloadobject-/mpsNumber-veldcontrole bewijst geen renderbaarheid, actuele autoriteit,
+bezorging of retrygeschiktheid. Geen runtime-API, activatie, deploy of datawrite;
+retry/write/current-authorityclaims blijven false. Live read-only CI staat nog open.
+
 - npm start -> server-r15.js -> r12 -> r11 -> r10 -> r9 ... -> r4. Grid-enrichment (r10) en detail-patch (r12) zijn live.
 - Toolkit Save (ManagerPlanningUI_boot.html doSave) roept GAS saveManagerPlanning aan, niet de Cloud Run atomaire commandservice.
 

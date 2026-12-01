@@ -93,6 +93,7 @@ export async function auditDevNotificationFailures20({
  const recovery=recoveryInventory?inventory20(rows,cell,knownEventTypes):null;
  const linked=recovery?await linkCbSources20(recovery,cell,read):[];
  if(canonicalInventory&&linked.length)await inspectCanonical20(linked,token,fetchImpl);
+ if(canonicalInventory)await inspectApprovalIntents20(recovery,cell,token,fetchImpl);
  const statusCounts=Object.create(null),failureCauses=Object.create(null),failedEventTypes=Object.create(null);
  const attemptBuckets=Object.create(null),missingReferences=Object.create(null),failureGroups=new Map();
  const sourceErrorMatches=Object.create(null),rendererMissingFields=Object.create(null);
@@ -200,14 +201,125 @@ async function linkCbSources20(inventory,cell,read){
  return linked;
 }
 
-async function inspectCanonical20(linked,token,fetchImpl){
+function canonicalReadonlyFetch20(fetchImpl){
  const root='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents/';
- const readonlyFetch=(url,options={})=>{
+ return (url,options={})=>{
   const parsed=new URL(url);
   if((options.method||'GET')!=='GET'||!parsed.href.startsWith(root))
    throw Error('NOTIFICATION_AUDIT_CANONICAL_REQUEST_REJECTED');
   return fetchImpl(url,{...options,redirect:'error',signal:AbortSignal.timeout(20000)});
  };
+}
+
+async function inspectApprovalIntents20(inventory,cell,token,fetchImpl){
+ const eventType='ECAS_AUDIT_APPROVAL_DIGEST';
+ const groups=inventory.groups.filter(group=>cell('C',group.firstSheetRow-2)===eventType);
+ if(groups.length>20)throw Error('NOTIFICATION_AUDIT_APPROVAL_GROUP_LIMIT');
+ const root='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents/';
+ const readonlyFetch=canonicalReadonlyFetch20(fetchImpl),cache=new Map();
+ const object=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+ const text=(fields,key)=>typeof fields[key]?.stringValue==='string'?fields[key].stringValue:'';
+ const get=async(kind,id)=>{
+  if(!referenceKeyValid20(id))throw Error('NOTIFICATION_AUDIT_APPROVAL_ID_INVALID');
+  const url=new URL(root+'ams_planning_20_dev_'+kind+'/'+encodeURIComponent(id));
+  const mask=kind==='audits'?['payload.auditId','payload.lastOperationId','planningCodec']:
+   ['payload.auditId','payload.operationId','payload.multi','payload.auditIds','payload.entities',
+    'payload.snapshot.appendIntents','planningCodec'];
+  for(const field of mask)url.searchParams.append('mask.fieldPaths',field);
+  const response=await readonlyFetch(url,{method:'GET',headers:{authorization:'Bearer '+token}});
+  if(response.status===404)return null;
+  if(!response.ok)throw Error('NOTIFICATION_AUDIT_APPROVAL_HTTP_'+response.status);
+  const raw=await response.json(),fields=raw?.fields?.payload?.mapValue?.fields;
+  if(typeof raw?.updateTime!=='string'||!Number.isFinite(Date.parse(raw.updateTime))||!object(fields))
+   throw Error('NOTIFICATION_AUDIT_APPROVAL_DOCUMENT_INVALID');
+  return{fields,updateTime:raw.updateTime,codec:raw.fields.planningCodec!==undefined};
+ };
+ const readSource=async auditId=>{
+  const audit=await get('audits',auditId);
+  if(audit&&text(audit.fields,'auditId')!==auditId)
+   throw Error('NOTIFICATION_AUDIT_APPROVAL_AUDIT_IDENTITY_INVALID');
+  const operationId=audit?text(audit.fields,'lastOperationId'):'';
+  const operationField=audit?.fields.lastOperationId;
+  if(audit&&!audit.codec&&operationField!==undefined&&
+   (!object(operationField)||!('nullValue'in operationField)&&!referenceKeyValid20(operationId)))
+   throw Error('NOTIFICATION_AUDIT_APPROVAL_OPERATION_ID_INVALID');
+  const outbox=audit&&!audit.codec&&operationId?await get('outbox',operationId):null;
+  const auditAfter=await get('audits',auditId);
+  const outboxAfter=audit&&!audit.codec&&operationId?await get('outbox',operationId):null;
+  if(audit?.updateTime!==auditAfter?.updateTime||outbox?.updateTime!==outboxAfter?.updateTime)
+   throw Error('NOTIFICATION_AUDIT_APPROVAL_CHANGED_DURING_READ');
+  const multi=outbox&&(outbox.fields.multi!==undefined&&outbox.fields.multi.booleanValue!==false||
+   outbox.fields.auditIds!==undefined||outbox.fields.entities!==undefined);
+  if(outbox&&(!referenceKeyValid20(text(outbox.fields,'auditId'))||
+   !multi&&text(outbox.fields,'auditId')!==auditId||text(outbox.fields,'operationId')!==operationId))
+   throw Error('NOTIFICATION_AUDIT_APPROVAL_OUTBOX_IDENTITY_INVALID');
+  const proof={canonicalAuditFound:!!audit,canonicalAuditIdentityVerified:!!audit,
+   currentOperationFound:!!operationId,currentOperationIdentityVerified:false,
+   outboxFound:!!outbox,outboxIdentityVerified:false,
+   exactQueueRowMatchCount:0,payloadObjectPresent:false,mpsNumberFieldPresent:false,
+   limitation:'CURRENT_LAST_OPERATION_ONLY_NOT_FULL_IMMUTABLE_HISTORY_SEARCH',
+   zeroMatchesProveLoss:false,renderabilityVerified:false,currentCanonicalStateVerified:false,
+   providerDeliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
+  if(audit?.codec||outbox?.codec)return{proof:{...proof,canonicalAuditIdentityVerified:false,reason:'UNSUPPORTED_CODEC'},rows:[]};
+  if(!audit)return{proof:{...proof,reason:'AUDIT_NOT_FOUND'},rows:[]};
+  if(!operationId)return{proof:{...proof,reason:'CURRENT_OPERATION_MISSING'},rows:[]};
+  if(!outbox)return{proof:{...proof,reason:'OUTBOX_NOT_FOUND'},rows:[]};
+  const fields=outbox.fields;
+  if(multi)
+   return{proof:{...proof,reason:'MULTI_AUDIT_AMBIGUOUS'},rows:[]};
+  proof.outboxIdentityVerified=true;
+  proof.currentOperationIdentityVerified=true;
+  const intents=fields.snapshot?.mapValue?.fields?.appendIntents?.arrayValue;
+  if(!object(intents)||intents.values!==undefined&&!Array.isArray(intents.values)||
+   (intents.values||[]).length>24)throw Error('NOTIFICATION_AUDIT_APPROVAL_INTENTS_INVALID');
+  const rows=[];
+  for(const intent of intents.values||[]){
+   const fields=intent?.mapValue?.fields;
+   if(!object(fields)||typeof fields.range?.stringValue!=='string')
+    throw Error('NOTIFICATION_AUDIT_APPROVAL_INTENT_INVALID');
+   if(fields.range.stringValue!=='Notification Queue!A:M')continue;
+   const values=fields.values?.arrayValue?.values;
+   if(!Array.isArray(values)||!values.length||values.length>100)
+    throw Error('NOTIFICATION_AUDIT_APPROVAL_ROWS_INVALID');
+   for(const value of values){
+    const row=value?.arrayValue?.values;
+    if(!Array.isArray(row)||row.length!==13||row.some(cell=>!object(cell)||Object.keys(cell).length!==1||
+     !(typeof cell.stringValue==='string'||typeof cell.booleanValue==='boolean'||
+      typeof cell.integerValue==='string'&&/^-?\d+$/.test(cell.integerValue)||
+      typeof cell.doubleValue==='number'&&Number.isFinite(cell.doubleValue)||'nullValue'in cell)))
+     throw Error('NOTIFICATION_AUDIT_APPROVAL_ROW_INVALID');
+    rows.push(row);
+    if(rows.length>200)throw Error('NOTIFICATION_AUDIT_APPROVAL_ROWS_LIMIT');
+   }
+  }
+  return{proof,rows};
+ };
+ for(const group of groups){
+  const index=group.firstSheetRow-2,auditId=cell('E',index),hash=cell('K',index);
+  if(!referenceKeyValid20(auditId)||!/^[a-f0-9]{32}$/i.test(hash))
+   throw Error('NOTIFICATION_AUDIT_APPROVAL_ID_INVALID');
+  if(!cache.has(auditId))cache.set(auditId,await readSource(auditId));
+  const {proof,rows}=cache.get(auditId);
+  const matches=rows.filter(row=>row[2].stringValue===eventType&&row[4].stringValue===auditId&&
+   row[10].stringValue===hash);
+  const result={...proof,exactQueueRowMatchCount:matches.length};
+  if(!proof.reason){
+   result.reason=matches.length===0?'NO_EXACT_QUEUE_ROW_MATCH':matches.length>1?'MULTIPLE_EXACT_QUEUE_ROWS':'EXACT_QUEUE_ROW_MATCH';
+   if(matches.length===1){
+    let parsed;
+    try{parsed=JSON.parse(matches[0][12].stringValue);}catch{result.reason='CORRUPT_PAYLOAD';}
+    result.payloadObjectPresent=object(parsed)&&object(parsed.payload);
+    if(!result.payloadObjectPresent)result.reason='CORRUPT_PAYLOAD';
+    else result.mpsNumberFieldPresent=Object.hasOwn(parsed.payload,'mpsNumber');
+   }
+  }
+  group.approvalIntentInventory=result;
+ }
+}
+
+async function inspectCanonical20(linked,token,fetchImpl){
+ const root='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents/';
+ const readonlyFetch=canonicalReadonlyFetch20(fetchImpl);
  const store=createReferenceTablesFirestoreStore20({projectId:'audit-management-system-dev',
   getToken:async()=>token,fetchImpl:readonlyFetch});
  let companies;

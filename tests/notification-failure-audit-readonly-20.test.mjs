@@ -203,6 +203,7 @@ const ambiguous=await auditDevNotificationFailures20({getToken:async()=> 'synthe
 assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.verified,false);
 assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.matchCount,2);
 const encoded=value=>{
+ if(value===null)return{nullValue:null};
  if(typeof value==='string')return{stringValue:value};
  if(typeof value==='boolean')return{booleanValue:value};
  if(typeof value==='number')return{integerValue:String(value)};
@@ -310,6 +311,105 @@ for(const [options,error] of [
 ])await assert.rejects(()=>canonicalFixture(options),error);
 await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
  canonicalInventory:true}),/INPUT_INVALID/);
+async function approvalFixture({missingAudit=false,missingOperation=false,missingOutbox=false,
+ wrongAudit=false,wrongOperation=false,wrongHash=false,changedAudit=false,changedOutbox=false,
+ corruptPayload=false,unsupportedCodec='',multi=false,invalidSchema=false,invalidOperation=false,
+ wrongCanonicalAudit=false,wrongRowAudit=false,wrongRowType=false,wrappedRow=false,
+ groupCount=2,canonicalInventory=true}={}){
+ const type='ECAS_AUDIT_APPROVAL_DIGEST',auditId='private-approval-audit',operationId='private-approval-operation';
+ const hashes=['c'.repeat(32),'d'.repeat(32)];
+ const queue=fixture({rows:[
+  ...Array.from({length:groupCount},(_,index)=>recoveryRow('FAILED',hashes[index]||index.toString(16).padStart(32,'0'),
+   auditId,'',type)),
+  recoveryRow('FAILED','f'.repeat(32),'private-other-audit','','ECAS_AUDIT_CHANGED_DIGEST')
+ ]});
+ const intentRows=hashes.map((hash,index)=>{
+  const row=Array(13).fill('');
+  row[2]=wrongRowType?'ECAS_AUDIT_CHANGED_DIGEST':type;
+  row[3]='private-approval-recipient@example.test';row[4]=wrongRowAudit?'private-other-audit':auditId;
+  row[5]='private-company-name';row[6]='private-subject';row[7]='private-rendered-message';
+  row[10]=wrongHash?'e'.repeat(32):hash;
+  row[12]=corruptPayload==='array'?'{"payload":[]}':corruptPayload?'private-corrupt-json':JSON.stringify({payload:{auditId,
+   ...(index===0?{mpsNumber:'private-mps-number'}:{}),recipientEmail:'private-approval-recipient@example.test'}});
+  return row;
+ });
+ const calls=[],counts={audits:0,outbox:0};
+ const fetchImpl=async(url,options)=>{
+  const parsed=new URL(url);
+  if(parsed.origin==='https://sheets.googleapis.com')return queue.fetchImpl(url,options);
+  assert.equal(options.method,'GET');assert.equal(options.redirect,'error');
+  assert.equal(options.headers.authorization,'Bearer synthetic-token');
+  assert.equal(parsed.origin,'https://firestore.googleapis.com');
+  const root='/v1/projects/audit-management-system-dev/databases/(default)/documents/ams_planning_20_dev_';
+  const kind=parsed.pathname===root+'audits/'+auditId?'audits':
+   parsed.pathname===root+'outbox/'+operationId?'outbox':null;
+  assert.ok(kind,'Only exact audit and its last-operation outbox may be read');
+  assert.deepEqual([...new Set(parsed.searchParams.keys())],['mask.fieldPaths']);
+  const mask=parsed.searchParams.getAll('mask.fieldPaths');
+  assert.ok(mask.includes('planningCodec'),'Codec metadata must not be hidden by the field mask');
+  assert.equal(mask.includes('payload.snapshot.appendIntents'),kind==='outbox');
+  counts[kind]++;calls.push(kind);
+  if(kind==='audits'&&missingAudit||kind==='outbox'&&missingOutbox)return{ok:false,status:404};
+  const value=kind==='audits'?{auditId:wrongCanonicalAudit?'private-wrong-audit':auditId,
+    ...(missingOperation?{lastOperationId:null}:{lastOperationId:invalidOperation?'../private':operationId})}:
+   {auditId:wrongAudit?'private-wrong-audit':auditId,operationId:wrongOperation?'private-wrong-operation':operationId,
+    ...(multi?{multi:true,auditIds:[auditId,'private-second-audit']}:{}),
+    snapshot:{appendIntents:invalidSchema?{}:[{range:'Notification Queue!A:M',
+     values:wrappedRow?intentRows.map(row=>({values:row})):intentRows}]}};
+  const raw=document(value,(kind==='audits'&&changedAudit||kind==='outbox'&&changedOutbox)&&counts[kind]===2?
+   '2026-01-01T10:01:00Z':undefined);
+  if(unsupportedCodec===kind)raw.fields.planningCodec=encoded({version:1,nestedArrayPaths:['private-codec-path']});
+  return{ok:true,status:200,json:async()=>raw};
+ };
+ const result=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl,
+  recoveryInventory:true,canonicalInventory,knownEventTypes:new Set([type,'ECAS_AUDIT_CHANGED_DIGEST'])});
+ assert.doesNotMatch(JSON.stringify(result),/private-|example\.test|cccccccc|dddddddd|eeeeeeee|ffffffff/);
+ return{result,calls,proofs:result.recoveryInventory.groups.filter(group=>group.eventType===type)
+  .map(group=>group.approvalIntentInventory)};
+}
+const approval=await approvalFixture();
+assert.deepEqual(approval.calls,['audits','outbox','audits','outbox'],'Two groups for the same audit reuse one stable lookup');
+assert.equal(approval.result.recoveryInventory.groups.at(-1).approvalIntentInventory,undefined,'Other event types are excluded');
+for(const proof of approval.proofs){
+ assert.equal(proof.canonicalAuditFound,true);assert.equal(proof.canonicalAuditIdentityVerified,true);
+ assert.equal(proof.currentOperationFound,true);assert.equal(proof.outboxFound,true);
+ assert.equal(proof.currentOperationIdentityVerified,true);
+ assert.equal(proof.outboxIdentityVerified,true);assert.equal(proof.exactQueueRowMatchCount,1);
+ assert.equal(proof.payloadObjectPresent,true);assert.equal(proof.reason,'EXACT_QUEUE_ROW_MATCH');
+ assert.equal(proof.limitation,'CURRENT_LAST_OPERATION_ONLY_NOT_FULL_IMMUTABLE_HISTORY_SEARCH');
+ for(const field of ['zeroMatchesProveLoss','renderabilityVerified','currentCanonicalStateVerified',
+  'providerDeliveryVerified','retryAuthorized','writesAuthorized'])assert.equal(proof[field],false);
+}
+assert.equal(approval.proofs[0].mpsNumberFieldPresent,true);
+assert.equal(approval.proofs[1].mpsNumberFieldPresent,false);
+for(const [options,reason] of [
+ [{missingAudit:true},'AUDIT_NOT_FOUND'],[{missingOperation:true},'CURRENT_OPERATION_MISSING'],
+ [{missingOutbox:true},'OUTBOX_NOT_FOUND'],[{wrongHash:true},'NO_EXACT_QUEUE_ROW_MATCH'],
+ [{wrongRowAudit:true},'NO_EXACT_QUEUE_ROW_MATCH'],[{wrongRowType:true},'NO_EXACT_QUEUE_ROW_MATCH'],
+ [{corruptPayload:true},'CORRUPT_PAYLOAD'],[{unsupportedCodec:'audits'},'UNSUPPORTED_CODEC'],
+ [{corruptPayload:'array'},'CORRUPT_PAYLOAD'],
+ [{unsupportedCodec:'outbox'},'UNSUPPORTED_CODEC'],[{multi:true},'MULTI_AUDIT_AMBIGUOUS']
+]){
+ const {proofs,calls}=await approvalFixture(options);
+ for(const proof of proofs){
+  assert.equal(proof.reason,reason);assert.equal(proof.retryAuthorized,false);
+  assert.equal(proof.payloadObjectPresent,false);assert.equal(proof.mpsNumberFieldPresent,false);
+  if(reason==='UNSUPPORTED_CODEC'||reason==='MULTI_AUDIT_AMBIGUOUS')assert.equal(proof.outboxIdentityVerified,false);
+  if(options.missingAudit)assert.equal(proof.canonicalAuditFound,false);
+  if(options.missingOperation)assert.equal(proof.currentOperationFound,false);
+  if(options.missingOutbox)assert.equal(proof.outboxFound,false);
+ }
+ if(options.unsupportedCodec==='audits')assert.deepEqual(calls,['audits','audits'],'Never interpret codec wrappers');
+}
+for(const [options,error] of [
+ [{wrongCanonicalAudit:true},/AUDIT_IDENTITY_INVALID/],
+ [{wrongAudit:true},/OUTBOX_IDENTITY_INVALID/],[{wrongOperation:true},/OUTBOX_IDENTITY_INVALID/],
+ [{changedAudit:true},/APPROVAL_CHANGED_DURING_READ/],[{changedOutbox:true},/APPROVAL_CHANGED_DURING_READ/],
+ [{invalidOperation:true},/OPERATION_ID_INVALID/],[{invalidSchema:true},/INTENTS_INVALID/],
+ [{wrappedRow:true},/ROW_INVALID/],
+ [{groupCount:21},/APPROVAL_GROUP_LIMIT/]
+])await assert.rejects(()=>approvalFixture(options),error);
+assert.deepEqual((await approvalFixture({canonicalInventory:false})).calls,[],'Default recovery mode does not read Firestore');
 const badRecoverySchema=fixture({rows:[],queueHeaders:headers.map(h=>h==='Reserved'?'Wrong':h)});
 await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
  fetchImpl:badRecoverySchema.fetchImpl,recoveryInventory:true}),/SCHEMA_MISMATCH/);

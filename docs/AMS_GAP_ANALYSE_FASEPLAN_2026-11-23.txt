@@ -2,6 +2,34 @@ AMS – GAP-ANALYSE, AFHANKELIJKHEDEN EN FASEPLAN (overdracht 2026-11-23, roadma
 Status: werkdocument. Firestore = enige leidende bron; auditoren via Auditor_UID; Sheets = afgeleide projectie.
 Principe: Snelheid, Schaalbaar, Solide. Geen productie-, verkeers- of bedrijfsdatawijziging zonder expliciete toestemming.
 
+Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
+AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;
+FIRESTORE vereist DEV, ams-fase12-dev, atomic planning, afzonderlijke RESEND_API_KEY,
+AMS_DEV_NOTIFICATION_GAS_FENCED_VERIFIED en AMS_DEV_NOTIFICATION_CUTOVER_VERIFIED.
+De auth-Resendbinding wordt NIET als notificatiecredential hergebruikt.
+Nieuw FIRESTORE_NOTIFICATION_V1 wordt uitsluitend bij nieuwe ondersteunde commits
+atomair met audit/outbox aangemaakt in ams_planning_20_dev_notifications.
+Canonical policy staat in ams_planning_20_dev_notification_policy/active:
+contract/version/environment/mode/sendNotifications/testRecipient/fromEmail/
+fromName/replyTo/rendererRules/scopeColors; uitsluitend expliciet TEST_TO_SELF.
+PLAN bevriest bestaande ontvangers en bestaande rendererbron tot een mailenvelope;
+auditor-ACCEPT bewaart de bestaande trail zonder mail te verzinnen.
+Alle notification-appendprojectoren, ook recovery, controleren committed bewijs
+zonder Notification Queue als canonical bron te lezen of te schrijven.
+Worker: CAS CLAIMED -> DISPATCHING -> SENT met Resendreceipt; definite failure
+wordt FAILED, onzekere uitkomst UNCERTAIN. Geen automatische retry van beide.
+Een verlopen pre-dispatchlease is herstelbaar; na DISPATCHING nooit blind resend.
+Directe PLAN-dispatch loopt na vrijgave van planninglock binnen het bestaande
+geautoriseerde request. Startup/interval alleen biedt bij request-based CPU en
+scale-to-zero GEEN wakeupgarantie; duurzame recovery/wakeup blijft operationele gate.
+Lokale echte-functiefakes bewijzen commit/claim/provider/replay/concurrentie/crashes.
+OPEN: buffered compact/ECAS en overige lifecycle/extension-intake zijn nog niet
+gemigreerd en worden fail-closed geweigerd, niet via legacyfallback uitgevoerd.
+Managerconfigmutaties/UI hebben in deze modus nog geen canonical FS-implementatie.
+Alle flags blijven UIT, geen deploy/calls/mail/datawijzigingen; de 4.062 historische
+FAILED zijn niet ingelezen, overgezet of opnieuw verzonden. Dit is geen totale
+migratievoltooiing of live DEV-E2E-bewijs.
+
 Aanvulling 2026-12-01, uitsluitend broncode: de DEV-only GAS-naar-R15 planning
 bridge is geïntegreerd maar standaard uit. GAS gebruikt
 AMS_DEV_FIRESTORE_PLANNING_GAS_BRIDGE_ENABLED; R15 gebruikt

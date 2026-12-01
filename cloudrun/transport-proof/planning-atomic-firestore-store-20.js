@@ -6,6 +6,7 @@
  */
 import {createHash} from 'node:crypto';
 import {isValidRotationRealizedAudit20,rotationRealizedAuditDocumentId20} from './rotation-realized-audit-firestore-20.mjs';
+import {validateNotificationPolicy20,notificationPayloadDigest20} from './notification-firestore-runtime-20.js';
 const clone=x=>structuredClone(x);
 const str=x=>String(x??'').trim();
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!=='.'&&x!=='..';
@@ -95,10 +96,12 @@ function claimsFor(blocks,auditorId){
  }
  return [...result.values()].sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
-export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev'}={}){
+export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',notificationWriter}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||'')||typeof getToken!=='function'||!validId(prefix)||!databaseId)throw Error('PLANNING_FIRESTORE_CONFIG_INVALID');
  const base='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
- const coll={audit:prefix+'_audits',claim:prefix+'_claims',outbox:prefix+'_outbox',rotation:'ams_rotation_realized_audit_events_20_dev'};
+ if(notificationWriter!==undefined&&typeof notificationWriter!=='function')throw Error('PLANNING_NOTIFICATION_WRITER_INVALID');
+ const coll={audit:prefix+'_audits',claim:prefix+'_claims',outbox:prefix+'_outbox',rotation:'ams_rotation_realized_audit_events_20_dev',
+  notification:prefix+'_notifications',notificationPolicy:prefix+'_notification_policy'};
  const doc=(type,id)=>{if(!coll[type]||!validId(id))throw Error('PLANNING_FIRESTORE_ID_INVALID');return base+'/'+coll[type]+'/'+encodeURIComponent(id)};
  // Firestore Write.update.name / Write.delete require a resource name, not an HTTP URL.
  const writeName=(type,id)=>{
@@ -303,6 +306,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    const nextRevision=expectedRevision+1,now=new Date().toISOString();
    const canonical={auditId,revision:nextRevision,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),claimIds:newIds,pendingOperationId:operationId,updatedAt:now,lastOperationId:operationId};
    const outbox={auditId,operationId,actorId,action,revision:nextRevision,requestDigest,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),state:'PENDING',createdAt:now};
+   if(notificationWriter)outbox.notificationContract=await notificationWriter(tx,{operationId,auditId,action,auditorId,snapshot:nextSnapshot});
    tx.set('audit',auditId,canonical);
    for(const id of oldIds.filter(id=>!newIds.includes(id)))tx.remove('claim',id);
    for(const c of nextClaims)tx.set('claim',c.claimId,{...c,auditId,revision:nextRevision,operationId});
@@ -393,7 +397,10 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    for(const e of sorted)for(const c of newClaimGroups.get(e.auditId))tx.set('claim',c.claimId,{...c,auditId:e.auditId,revision:receipts.find(x=>x.auditId===e.auditId).revision,operationId});
    // The public operation identity is the initiating audit, not the lexically
    // first sorted audit. Sorting is only a deadlock-prevention detail.
-   tx.set('outbox',operationId,{operationId,auditId:entities[0].auditId,auditIds,entities:receipts,actorId,action,requestDigest:digest,snapshot:clone(projectionPlan),state:'PENDING',createdAt:now,multi:true});
+   const notificationContract=notificationWriter?await notificationWriter(tx,{operationId,auditId:entities[0].auditId,action,
+    auditorId:entities[0].auditorId,snapshot:projectionPlan}):undefined;
+   tx.set('outbox',operationId,{operationId,auditId:entities[0].auditId,auditIds,entities:receipts,actorId,action,requestDigest:digest,snapshot:clone(projectionPlan),state:'PENDING',createdAt:now,multi:true,
+    ...(notificationWriter?{notificationContract}:{})});
    return {operationId,replayed:false,state:'PENDING',entities:receipts};
   });
  }
@@ -416,6 +423,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     throw Error('STALE_REALIZED_HOURS');
    const revision=(expectedRevision??-1)+1,now=new Date().toISOString();
    const archived=current??{auditId,removed:true,auditorId:null,blocks:[],claimIds:[],snapshot:{auditId,status:'Completed'}};
+   if(notificationWriter)await notificationWriter(tx,{operationId,auditId,action,auditorId:current?.auditorId,snapshot:projectionPlan});
    tx.set('audit',auditId,{...archived,revision,snapshot:{...archived.snapshot,hoursDedicated:newHours},pendingOperationId:operationId,lastOperationId:operationId,updatedAt:now});
    tx.set('outbox',operationId,{auditId,operationId,actorId,action,revision,requestDigest,snapshot:clone(projectionPlan),state:'PENDING',createdAt:now});
    return {operationId,replayed:false,state:'PENDING',revision};
@@ -496,5 +504,45 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    return {state:'UNCERTAIN',replayed:false};
   });
  }
- return Object.freeze({readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain});
+ async function readNotification(id){return clone((await get('notification',id))?.value??null);}
+ async function readNotificationPolicy(){return clone((await get('notificationPolicy','active'))?.value??null);}
+ async function changeNotification(id,transform,{policyVersion}={}){
+  if(typeof transform!=='function')throw Error('NOTIFICATION_TRANSFORM_REQUIRED');
+  const result=await transaction(async tx=>{
+   const previous=await tx.get('notification',id);
+   if(!previous)throw Error('NOTIFICATION_RECORD_MISSING');
+   if(policyVersion!==undefined){
+    const policy=validateNotificationPolicy20((await tx.get('notificationPolicy','active'))?.value);
+    if(policy.version!==policyVersion||previous.value.envelope?.to?.length!==1||
+       previous.value.envelope.to[0]!==policy.testRecipient)throw Error('NOTIFICATION_POLICY_CHANGED');
+   }
+   const next=transform(clone(previous.value));
+   if(!next)return {replayed:true,record:null};
+   if(next.id!==id||next.payloadDigest!==previous.value.payloadDigest||
+      notificationPayloadDigest20(next)!==next.payloadDigest)
+    throw Error('NOTIFICATION_MUTATION_IDENTITY_CONFLICT');
+   tx.set('notification',id,next);
+   return {record:next};
+  }).catch(error=>{
+   if(error.message==='PLANNING_TRANSACTION_CONFLICT')return {record:null};
+   throw error;
+  });
+  return result.record;
+ }
+ async function listNotifications({pageSize=50,pageToken=''}={}){
+  if(!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>100||typeof pageToken!=='string')throw Error('NOTIFICATION_SCAN_INPUT_INVALID');
+  const url=new URL(base+'/'+coll.notification);
+  url.searchParams.set('pageSize',String(pageSize));
+  if(pageToken)url.searchParams.set('pageToken',pageToken);
+  const response=await request(url.toString());
+  if(!response.ok)throw Error('NOTIFICATION_SCAN_'+response.status);
+  const data=await response.json(),entries=(data.documents||[]).map(raw=>{
+   const entry=decodeDoc(raw).value;
+   if(!validId(entry.id)||raw.name?.split('/').at(-1)!==entry.id)throw Error('NOTIFICATION_SCAN_CORRUPT');
+   return entry;
+  });
+  return {entries,nextPageToken:data.nextPageToken||null};
+ }
+ return Object.freeze({readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain,
+  readNotification,readNotificationPolicy,changeNotification,listNotifications});
 }

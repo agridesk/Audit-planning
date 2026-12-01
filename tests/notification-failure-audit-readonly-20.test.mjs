@@ -201,8 +201,10 @@ const encoded=value=>{
 };
 const document=(value,updateTime='2026-01-01T10:00:00Z')=>({updateTime,fields:{payload:encoded(value)}});
 async function canonicalFixture({missingCompany=false,missingMps=false,missingObligation=false,
- stateMismatch=false,changed=false,stale=false,metaChanged=false,httpStatus=200}={}){
- let obligationReads=0,metaReads=0;const calls=[];
+ stateMismatch=false,changed=false,stale=false,metaChanged=false,httpStatus=200,
+ missingPlanning=false,planningCompany='private-company',changedPlanning=false,duplicateCompanyHeader=false,
+ planningIdMismatch=false}={}){
+ let obligationReads=0,metaReads=0,planningReads=0;const calls=[];
  const companyHeaders=['Company_UID','Number'];
  const fetchImpl=async(url,options)=>{
   const parsed=new URL(url);
@@ -232,6 +234,13 @@ async function canonicalFixture({missingCompany=false,missingMps=false,missingOb
   }else if(path==='ams_scope_extension_20_dev_auditcontext/private-audit-id'){
    result=document({auditId:'private-audit-id',companyUid:'private-company',
     obligationIds:['private-obligation'],writerFenceVerified:false});
+  }else if(path==='ams_planning_20_dev_audits/private-audit-id'){
+   planningReads++;
+   if(missingPlanning)return{ok:false,status:404};
+   result=document({auditId:'private-audit-id',snapshot:{auditId:planningIdMismatch?'private-other-audit':'private-audit-id',
+    headers:duplicateCompanyHeader?['Company_UID','Company UID']:['Company_UID'],
+    row:duplicateCompanyHeader?[planningCompany,planningCompany]:[planningCompany]}},
+    changedPlanning&&planningReads===2?'2026-01-01T10:01:00Z':undefined);
   }else assert.fail('Unexpected canonical read: '+path);
   return{ok:true,status:200,json:async()=>result};
  };
@@ -247,8 +256,27 @@ assert.equal(proof.extensionStateMatches,true);
 assert.equal(proof.contextWriterFenceMarked,false,'Staged documents are not proof that the legacy writer is fenced');
 assert.equal(proof.currentCanonicalStateVerified,false);
 assert.equal(proof.retryAuthorized,false);
+assert.equal(proof.planningAuditFound,true);
+assert.equal(proof.planningAuditIdentityVerified,true);
+assert.equal(proof.planningAuditCompanyIdentityReadable,true);
+assert.equal(proof.planningAuditCompanyMatchesEvent,true);
+assert.equal(proof.planningAuditCompanyChanged,false);
+assert.equal(proof.planningAuditCompanyPresentInReference,true);
 assert.equal(canonical.result.companyReferenceTableRead,true);
 assert.doesNotMatch(JSON.stringify(canonical.result),/private-|example\.test/);
+const changedCompany=(await canonicalFixture({planningCompany:'private-replaced-company'}))
+ .result.recoveryInventory.groups[0].canonicalInventory;
+assert.equal(changedCompany.planningAuditCompanyChanged,true,'Reused audit IDs must not bind an old event to a replacement company');
+assert.equal(changedCompany.planningAuditCompanyMatchesEvent,false);
+assert.equal(changedCompany.planningAuditCompanyPresentInReference,false);
+assert.equal(changedCompany.retryAuthorized,false);
+assert.equal(changedCompany.writesAuthorized,false);
+assert.doesNotMatch(JSON.stringify(changedCompany),/private-/);
+for(const options of [{missingPlanning:true},{duplicateCompanyHeader:true},{planningIdMismatch:true}]){
+ const result=(await canonicalFixture(options)).result.recoveryInventory.groups[0].canonicalInventory;
+ assert.equal(result.planningAuditCompanyIdentityReadable,false);
+ assert.equal(result.planningAuditCompanyChanged,false,'Unreadable or conflicting identity is not evidence of replacement');
+}
 for(const [options,field] of [
  [{missingCompany:true},'companyIdentityVerified'],[{missingMps:true},'mpsNumberPresent'],
  [{missingObligation:true},'obligationIdentityVerified'],[{stateMismatch:true},'extensionStateMatches']
@@ -259,6 +287,7 @@ for(const [options,field] of [
 }
 for(const [options,error] of [
  [{changed:true},/CANONICAL_CHANGED_DURING_READ/],
+ [{changedPlanning:true},/CANONICAL_CHANGED_DURING_READ/],
  [{metaChanged:true},/REFERENCE_TABLE_CHANGED_DURING_READ/],
  [{stale:true},/REFERENCE_TABLE_STALE/],
  [{httpStatus:403},/REFERENCE_FIRESTORE_READ_403/]

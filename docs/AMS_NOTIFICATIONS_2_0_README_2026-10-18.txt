@@ -126,6 +126,10 @@ immutable event, but its Company_UID is absent from the Firestore Companies
 reference. Extension documents exist but differ from the event state and have
 no writer-fence marker; they are not current-authority proof. No retry or
 master-data fabrication is justified by these observations.
+The optional canonical recovery inventory also double-reads the exact planning
+audit document and compares its snapshot Company_UID with the immutable event.
+It reports only identity/presence flags; a reused audit ID never authorizes
+substitution of a replacement company or reconstruction of a historical payload.
 Cloud Run DEV: ams-transport-proof; project audit-management-system-dev; region europe-west1.
 DEV spreadsheet ID: 1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs
 PROD spreadsheet ID: 1J4ykUsgDQc1gNeZJjyOJmQ-rsYnf8ujdwg9uTACmCNw

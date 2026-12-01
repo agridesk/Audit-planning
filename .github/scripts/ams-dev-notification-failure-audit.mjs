@@ -222,7 +222,8 @@ async function inspectCanonical20(linked,token,fetchImpl){
  const numberColumns=companies.headers.map((value,index)=>String(value).trim()==='Number'?index:-1).filter(index=>index>=0);
  if(uidColumn<0||numberColumns.length!==1)throw Error('NOTIFICATION_AUDIT_COMPANY_SCHEMA_MISMATCH');
  const getDocument=async(kind,id)=>{
-  const response=await readonlyFetch(root+'ams_scope_extension_20_dev_'+kind+'/'+encodeURIComponent(id),
+  const collection=kind==='planningaudit'?'ams_planning_20_dev_audits':'ams_scope_extension_20_dev_'+kind;
+  const response=await readonlyFetch(root+collection+'/'+encodeURIComponent(id),
    {method:'GET',headers:{authorization:'Bearer '+token}});
   if(response.status===404)return null;
   if(!response.ok)throw Error('NOTIFICATION_AUDIT_CANONICAL_HTTP_'+response.status);
@@ -237,11 +238,12 @@ async function inspectCanonical20(linked,token,fetchImpl){
   const matches=companies.rows.filter(row=>row.key===item.companyUid);
   const company=matches.length===1?matches[0]:null;
   const companyIdentityVerified=!!company&&String(company.cells[uidColumn]??'').trim()===item.companyUid;
-  const before=await Promise.all([getDocument('obligation',item.obligationId),getDocument('auditcontext',item.auditId)]);
-  const after=await Promise.all([getDocument('obligation',item.obligationId),getDocument('auditcontext',item.auditId)]);
+  const readDocuments=()=>Promise.all([getDocument('obligation',item.obligationId),
+   getDocument('auditcontext',item.auditId),getDocument('planningaudit',item.auditId)]);
+  const before=await readDocuments(),after=await readDocuments();
   if(before.some((doc,index)=>doc?.updateTime!==after[index]?.updateTime))
    throw Error('NOTIFICATION_AUDIT_CANONICAL_CHANGED_DURING_READ');
-  const [obligation,context]=after,ids=context?.fields.obligationIds?.arrayValue?.values;
+  const [obligation,context,planning]=after,ids=context?.fields.obligationIds?.arrayValue?.values;
   const obligationIdentityVerified=!!obligation&&text(obligation,'obligationId')===item.obligationId&&
    text(obligation,'auditId')===item.auditId&&text(obligation,'companyUid')===item.companyUid&&
    text(obligation,'scopeCode')===item.scopeCode&&text(obligation,'linkState')==='ACTIVE';
@@ -250,6 +252,16 @@ async function inspectCanonical20(linked,token,fetchImpl){
    ids.every(value=>typeof value.stringValue==='string'&&referenceKeyValid20(value.stringValue))&&
    new Set(ids.map(value=>value.stringValue)).size===ids.length&&
    ids.some(value=>value.stringValue===item.obligationId);
+  const snapshot=planning?.fields.snapshot?.mapValue?.fields;
+  const planningHeaders=snapshot?.headers?.arrayValue?.values,planningRow=snapshot?.row?.arrayValue?.values;
+  const planningIdentityVerified=!!planning&&text(planning,'auditId')===item.auditId&&
+   snapshot?.auditId?.stringValue===item.auditId;
+  const companyColumns=Array.isArray(planningHeaders)?planningHeaders.flatMap((header,index)=>
+   typeof header.stringValue==='string'&&header.stringValue.trim().toLowerCase().replace(/[\s_-]+/g,'')==='companyuid'?[index]:[]):[];
+  const planningCompany=planningIdentityVerified&&Array.isArray(planningRow)&&
+   planningRow.length===planningHeaders?.length&&companyColumns.length===1?
+   String(planningRow[companyColumns[0]]?.stringValue??'').trim():'';
+  const planningCompanyReadable=referenceKeyValid20(planningCompany);
   item.group.canonicalInventory={source:'FIRESTORE_DEV',companyReferenceRevisionStable:true,
    companyMatches:matches.length,companyIdentityVerified,
    mpsNumberPresent:companyIdentityVerified&&String(company.cells[numberColumns[0]]??'').trim()!=='',
@@ -257,6 +269,16 @@ async function inspectCanonical20(linked,token,fetchImpl){
    extensionStateMatches:obligationIdentityVerified&&typeof obligation.fields.extensionApplied?.booleanValue==='boolean'&&
     obligation.fields.extensionApplied.booleanValue===(item.stateAfter==='APPLIED'),
    contextWriterFenceMarked:context?.fields.writerFenceVerified?.booleanValue===true,
+   planningAuditFound:!!planning,planningAuditIdentityVerified:planningIdentityVerified,
+   planningAuditCompanyIdentityReadable:planningCompanyReadable,
+   planningAuditCompanyMatchesEvent:planningCompanyReadable&&planningCompany===item.companyUid,
+   planningAuditCompanyChanged:planningCompanyReadable&&planningCompany!==item.companyUid,
+   planningAuditCompanyPresentInReference:planningCompanyReadable&&companies.rows.some(row=>
+    row.key===planningCompany&&String(row.cells[uidColumn]??'').trim()===planningCompany),
+   planningAuditUsesTestPrefix:planningIdentityVerified&&item.auditId.startsWith('TEST_'),
+   planningAuditLegacyUnverified:snapshot?.legacyUnverified?.booleanValue===true,
+   planningAuditRemoved:planning?.fields.removed?.booleanValue===true||snapshot?.identityRetired?.booleanValue===true,
+   planningAuditPendingOperation:!!text(planning,'pendingOperationId'),
    pendingProjection:!!text(obligation,'pendingProjectionId'),cutoverConfigurationVerified:false,
    currentCanonicalStateVerified:false,providerDeliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
  }

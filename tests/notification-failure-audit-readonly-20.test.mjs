@@ -213,7 +213,7 @@ const document=(value,updateTime='2026-01-01T10:00:00Z')=>({updateTime,fields:{p
 async function canonicalFixture({missingCompany=false,missingMps=false,missingObligation=false,
  stateMismatch=false,changed=false,stale=false,metaChanged=false,httpStatus=200,
  missingPlanning=false,planningCompany='private-company',changedPlanning=false,duplicateCompanyHeader=false,
- planningIdMismatch=false}={}){
+ planningIdMismatch=false,trailingBlankHeaders=false}={}){
  let obligationReads=0,metaReads=0,planningReads=0;const calls=[];
  const companyHeaders=['Company_UID','Number'];
  const fetchImpl=async(url,options)=>{
@@ -248,7 +248,8 @@ async function canonicalFixture({missingCompany=false,missingMps=false,missingOb
    planningReads++;
    if(missingPlanning)return{ok:false,status:404};
    result=document({auditId:'private-audit-id',snapshot:{auditId:planningIdMismatch?'private-other-audit':'private-audit-id',
-    headers:duplicateCompanyHeader?['Company_UID','Company UID']:['Company_UID'],
+    headers:duplicateCompanyHeader?['Company_UID','Company UID']:
+     trailingBlankHeaders?['Company_UID','Unused trailing column']:['Company_UID'],
     row:duplicateCompanyHeader?[planningCompany,planningCompany]:[planningCompany]}},
     changedPlanning&&planningReads===2?'2026-01-01T10:01:00Z':undefined);
   }else assert.fail('Unexpected canonical read: '+path);
@@ -276,6 +277,9 @@ assert.equal(proof.planningAuditCompanyChanged,false);
 assert.equal(proof.planningAuditCompanyPresentInReference,true);
 assert.equal(canonical.result.companyReferenceTableRead,true);
 assert.doesNotMatch(JSON.stringify(canonical.result),/private-|example\.test/);
+const shortRow=(await canonicalFixture({trailingBlankHeaders:true})).result.recoveryInventory.groups[0].canonicalInventory;
+assert.equal(shortRow.planningAuditCompanyIdentityReadable,true,'Omitted trailing empty cells do not erase a populated company UID');
+assert.equal(shortRow.planningAuditCompanyMatchesEvent,true);
 const changedCompany=(await canonicalFixture({planningCompany:'private-replaced-company'}))
  .result.recoveryInventory.groups[0].canonicalInventory;
 assert.equal(changedCompany.planningAuditCompanyChanged,true,'Reused audit IDs must not bind an old event to a replacement company');

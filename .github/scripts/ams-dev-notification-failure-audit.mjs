@@ -262,9 +262,9 @@ async function inspectCanonical20(linked,token,fetchImpl){
    snapshot?.auditId?.stringValue===item.auditId;
   const companyColumns=Array.isArray(planningHeaders)?planningHeaders.flatMap((header,index)=>
    typeof header.stringValue==='string'&&header.stringValue.trim().toLowerCase().replace(/[\s_-]+/g,'')==='companyuid'?[index]:[]):[];
-  const planningCompany=planningIdentityVerified&&Array.isArray(planningRow)&&
-   planningRow.length===planningHeaders?.length&&companyColumns.length===1?
-   String(planningRow[companyColumns[0]]?.stringValue??'').trim():'';
+  const planningCompanyField=planningIdentityVerified&&Array.isArray(planningRow)&&companyColumns.length===1?
+   planningRow[companyColumns[0]]:null;
+  const planningCompany=typeof planningCompanyField?.stringValue==='string'?planningCompanyField.stringValue.trim():'';
   const planningCompanyReadable=referenceKeyValid20(planningCompany);
   item.group.canonicalInventory={source:'FIRESTORE_DEV',companyReferenceRevisionStable:true,
    companyMatches:matches.length,companyIdentityVerified,

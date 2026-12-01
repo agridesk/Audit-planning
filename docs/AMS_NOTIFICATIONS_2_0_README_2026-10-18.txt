@@ -111,7 +111,7 @@ success=true and readOnly=true: 560 SENT_DEV_REDIRECT, 379 AUDIT_TRAIL, 2 SENT,
 2 SENT_SIMULATED and 4,062 FAILED. Its 20 recent failures exposed errorCategory
 only, not raw errors. Runtime readiness returned 200, confirmed 00447 and
 byte-identical R4 and portal hashes; atomic write health returned 200 with DEV,
-readOnly=true, safeToPlan=true and locked=false.
+readonly=true, safeToPlan=true and locked=false.
 GET /api/v1/manager/open, GET /api/v1/notifications-manager-20/send-test and
 POST /_readonly-candidate-probe returned 421. The POST probe is a nonexistent
 route: no actual business write or send retry was tested or performed. All

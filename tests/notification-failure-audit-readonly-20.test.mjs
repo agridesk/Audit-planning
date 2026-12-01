@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {auditDevNotificationFailures20} from '../.github/scripts/ams-dev-notification-failure-audit.mjs';
+
+const headers=['TimestampCreated','Status','Type','Recipient','Audit ID','Company','Subject',
+ 'Body','Attempts','LastError','PayloadHash','TimestampSent','Reserved'];
+function fixture({rows,queueHeaders=headers,syntheticRows=0,httpStatus=200,incomplete=false,malformed=false}={}){
+ const calls=[];
+ return{calls,fetchImpl:async(url,options)=>{
+  assert.equal(options.method,'GET','No sends, appends or Firestore writes');
+  assert.equal(options.redirect,'error');
+  assert.equal(options.headers.authorization,'Bearer synthetic-token');
+  const parsed=new URL(url);
+  assert.equal(parsed.origin,'https://sheets.googleapis.com');
+  assert.equal(parsed.pathname,'/v4/spreadsheets/1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs/values:batchGet');
+  const ranges=parsed.searchParams.getAll('ranges');calls.push(...ranges);
+  const valueRanges=ranges.map(range=>{
+   if(range==="'Notification Queue'!A1:M1")return{range,values:[queueHeaders]};
+   const match=/^'Notification Queue'!([BCIJL])2:([BCIJL])50001$/.exec(range);
+   assert.ok(match,'Only permitted diagnostic columns, never recipients or message bodies: '+range);
+   assert.equal(match[1],match[2]);
+   if(malformed)return{range,values:['not-a-row-array']};
+   if(syntheticRows)return{range,values:Array.from({length:syntheticRows},()=>['x'])};
+   const index=match[1].charCodeAt(0)-65;
+   return{range,values:rows.map(row=>[row[index]??''])};
+  });
+  return{ok:httpStatus===200,status:httpStatus,json:async()=>({valueRanges:incomplete?[]:valueRanges})};
+ }};
+}
+const queueRow=(status,type,error,attempts=1,sent='')=>{
+ const row=Array(13).fill('private-content');
+ row[1]=status;row[2]=type;row[8]=attempts;row[9]=error;row[11]=sent;
+ return row;
+};
+const rows=[
+ queueRow('FAILED','AUDIT_ACCEPTED','NotificationMailGateway Resend send failed HTTP 429: recipient=private@example.test token=secret'),
+ queueRow('FAILED','ECAS_AUDIT_CHANGED_DIGEST','NotificationMailGateway: missing Script Property RESEND_API_KEY or NOTIFICATION_RESEND_API_KEY.'),
+ queueRow('FAILED','AUDIT_ACCEPTED','NB_missing_ is not defined',2,'old-sent-stamp'),
+ queueRow('FAILED','AUDIT_ACCEPTED','secretCredential is not defined',3),
+ queueRow('FAILED','AUDIT_ACCEPTED','provider replied for private@example.test',-1),
+ queueRow('FAILED','AUDIT_PRIVATE_TOKEN_SECRET','',null),
+ queueRow('SENT_DEV_REDIRECT','AUDIT_ACCEPTED','',1),
+ queueRow('DELIVERY_UNCONFIRMED','AUDIT_ACCEPTED','',1),
+ queueRow('RECEIPT_REPAIR_REQUIRED','AUDIT_ACCEPTED','',1)
+];
+const setup=fixture({rows});
+const report=await auditDevNotificationFailures20({
+ getToken:async()=> 'synthetic-token',fetchImpl:setup.fetchImpl,knownReferences:new Set(['NB_missing_']),
+ knownEventTypes:new Set(['AUDIT_ACCEPTED','ECAS_AUDIT_CHANGED_DIGEST'])
+});
+assert.equal(setup.calls.length,6,'One header read plus five fixed diagnostic columns');
+assert.equal(report.scannedRows,9);
+assert.equal(report.statusCounts.FAILED,6);
+assert.equal(report.failureCauses.MAIL_PROVIDER_HTTP_429,1);
+assert.equal(report.failureCauses.MAIL_PROVIDER_KEY_MISSING,1);
+assert.equal(report.failureCauses.RUNTIME_REFERENCE_MISSING,2);
+assert.equal(report.failureCauses.NO_ERROR_TEXT,1);
+assert.equal(report.failedWithSentTimestamp,1,'Timestamp evidence is counted without claiming delivery');
+assert.deepEqual({...report.missingReferences},{NB_missing_:1});
+assert.equal(report.attemptBuckets.INVALID,1);
+assert.equal(report.attemptBuckets.MISSING,1);
+assert.equal(report.failedEventTypes.OTHER_EVENT,1);
+assert.equal(report.failureGroups.reduce((total,group)=>total+group.rows,0),6);
+assert.equal(report.deliveryVerified,false);
+assert.equal(report.writesAuthorized,false);
+assert.equal(report.retryAuthorized,false);
+assert.doesNotMatch(JSON.stringify(report),/private@example|private-content|secretCredential|token=secret|old-sent-stamp|AUDIT_PRIVATE_TOKEN_SECRET/);
+for(const [error,expected] of [
+ ['NotificationMailGateway Resend acceptance ID missing or invalid after HTTP 200','MAIL_PROVIDER_RECEIPT_INVALID'],
+ ['NotificationMailGateway Resend fetch failed: private@example.test','MAIL_PROVIDER_FETCH_FAILED'],
+ ['Error: message private@example.test failed PERMISSION_DENIED','AUTHORIZATION']
+]){
+ const f=fixture({rows:[queueRow('FAILED','AUDIT_ACCEPTED',error)]});
+ const result=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:f.fetchImpl});
+ assert.deepEqual({...result.failureCauses},{[expected]:1});
+ assert.doesNotMatch(JSON.stringify(result),/private@example/);
+}
+const empty=fixture({rows:[]});
+const emptyReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:empty.fetchImpl});
+assert.equal(emptyReport.scannedRows,0);
+assert.deepEqual({...emptyReport.statusCounts},{});
+const inheritedName=fixture({rows:[queueRow('FAILED','AUDIT_ACCEPTED','toString is not defined')]});
+const inheritedReport=await auditDevNotificationFailures20({
+ getToken:async()=> 'synthetic-token',fetchImpl:inheritedName.fetchImpl,knownReferences:new Set(['toString'])
+});
+assert.equal(inheritedReport.missingReferences.toString,1);
+const withinLimit=fixture({syntheticRows:49999});
+const withinLimitReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:withinLimit.fetchImpl});
+assert.equal(withinLimitReport.scannedRows,49999);
+assert.equal(withinLimitReport.statusCounts.UNKNOWN_STATUS,49999);
+for(const input of [
+ {syntheticRows:50000,expected:/SOURCE_TRUNCATED/},
+ {rows,queueHeaders:headers.map(h=>h==='LastError'?'Wrong':h),expected:/SCHEMA_MISMATCH/},
+ {rows,httpStatus:403,expected:/HTTP_403/},
+ {rows,incomplete:true,expected:/SOURCE_INCOMPLETE/},
+ {rows,malformed:true,expected:/SOURCE_INCOMPLETE/}
+]){
+ const f=fixture(input);
+ await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:f.fetchImpl}),input.expected);
+}
+let requests=0;
+await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=>'',fetchImpl:async()=>{requests++;}}),/TOKEN_MISSING/);
+assert.equal(requests,0);
+const workflow=readFileSync(new URL('../.github/workflows/ams-dev-notification-failure-audit.yml',import.meta.url),'utf8');
+assert.match(workflow,/github\.ref == 'refs\/heads\/dev'/);
+assert.match(workflow,/"scope":\["https:\/\/www\.googleapis\.com\/auth\/spreadsheets\.readonly"\]/);
+assert.doesNotMatch(workflow,/gcloud (?:run deploy|.*add-iam-policy-binding)|auth\/datastore|clasp|DEPLOY_TOKEN.*node/);
+assert.match(workflow,/if \[\[ "\$code" != 200 \]\]; then exit 1; fi/,'No alternative-principal fallback');
+console.log('Notification failure audit: read-only scope, complete counts, redaction and fail-closed bounds passed');

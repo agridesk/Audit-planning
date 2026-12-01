@@ -1,0 +1,118 @@
+/** Fixed DEV source; GET-only diagnostics. Never return raw errors or mail data. */
+import {readFileSync,readdirSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const spreadsheet='1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs';
+const tab="'Notification Queue'",limit=50000;
+const statuses=new Set(['PENDING','RESERVED','FAILED','SENT','SENT_DEV_REDIRECT','SENT_SIMULATED',
+ 'SENT_SUPPRESSED','AUDIT_TRAIL','DELIVERY_UNCONFIRMED','RECEIPT_REPAIR_REQUIRED']);
+const increment=(counts,key)=>{counts[key]=(counts[key]||0)+1;};
+
+function failureCause(error,knownReferences){
+ const http=/NotificationMailGateway Resend send failed HTTP\s+([1-5]\d{2})\b/i.exec(error);
+ if(http)return{code:'MAIL_PROVIDER_HTTP_'+http[1]};
+ if(/NotificationMailGateway.*missing Script Property.*RESEND_API_KEY/i.test(error))
+  return{code:'MAIL_PROVIDER_KEY_MISSING'};
+ if(/NotificationMailGateway.*fetch failed/i.test(error))return{code:'MAIL_PROVIDER_FETCH_FAILED'};
+ if(/NotificationMailGateway.*acceptance ID missing or invalid/i.test(error))return{code:'MAIL_PROVIDER_RECEIPT_INVALID'};
+ const reference=/\b([A-Za-z_$][A-Za-z0-9_$]{0,100}) is not defined\b/.exec(error);
+ if(reference)return{code:'RUNTIME_REFERENCE_MISSING',
+  ...(knownReferences.has(reference[1])?{reference:reference[1]}:{})};
+ if(/refused partial digest/i.test(error))return{code:'RENDERER_INCOMPLETE_DIGEST'};
+ if(/CB_NOTIFICATION_/.test(error))return{code:'CB_NOTIFICATION_GUARD'};
+ if(/NotificationDeliveryGuard/.test(error))return{code:'DELIVERY_GUARD'};
+ if(/\b429\b|RESOURCE_EXHAUSTED|QUOTA|RATE[_ -]?LIMIT/i.test(error))return{code:'QUOTA_OR_RATE_LIMIT'};
+ if(/\b401\b|\b403\b|UNAUTHENTICATED|UNAUTHORIZED|PERMISSION_DENIED|FORBIDDEN/i.test(error))return{code:'AUTHORIZATION'};
+ if(/\b408\b|\b504\b|TIMEOUT|TIMED OUT|DEADLINE_EXCEEDED/i.test(error))return{code:'TIMEOUT'};
+ if(/\b5\d{2}\b|UNAVAILABLE|INTERNAL|SERVER_ERROR/i.test(error))return{code:'SERVICE_ERROR'};
+ if(/\b4\d{2}\b|INVALID_ARGUMENT|NOT_FOUND|CONFLICT|VALIDATION/i.test(error))return{code:'REQUEST_OR_VALIDATION'};
+ return{code:error?'OTHER':'NO_ERROR_TEXT'};
+}
+
+export async function auditDevNotificationFailures20({
+ getToken,fetchImpl=fetch,knownReferences=new Set(),knownEventTypes=new Set()
+}={}){
+ if(typeof getToken!=='function'||typeof fetchImpl!=='function'||
+  !(knownReferences instanceof Set)||!(knownEventTypes instanceof Set))
+  throw Error('NOTIFICATION_AUDIT_INPUT_INVALID');
+ const token=await getToken();
+ if(typeof token!=='string'||!token.trim())throw Error('NOTIFICATION_AUDIT_TOKEN_MISSING');
+ async function read(ranges){
+  const url=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+spreadsheet+'/values:batchGet');
+  for(const range of ranges)url.searchParams.append('ranges',range);
+  url.searchParams.set('valueRenderOption','UNFORMATTED_VALUE');
+  url.searchParams.set('dateTimeRenderOption','FORMATTED_STRING');
+  const response=await fetchImpl(url,{method:'GET',headers:{authorization:'Bearer '+token},
+   redirect:'error',signal:AbortSignal.timeout(20000)});
+  if(!response.ok)throw Error('NOTIFICATION_AUDIT_HTTP_'+response.status);
+  const values=(await response.json()).valueRanges;
+  if(!Array.isArray(values)||values.length!==ranges.length||
+   values.some(item=>!item||typeof item.range!=='string'||
+    (item.values!==undefined&&(!Array.isArray(item.values)||
+     item.values.some(row=>!Array.isArray(row))))))
+   throw Error('NOTIFICATION_AUDIT_SOURCE_INCOMPLETE');
+  return values.map(item=>item.values||[]);
+ }
+ const headers=(await read([tab+'!A1:M1']))[0][0]||[];
+ for(const [index,name] of [[1,'Status'],[2,'Type'],[8,'Attempts'],[9,'LastError'],[11,'TimestampSent']])
+  if(headers[index]!==name)throw Error('NOTIFICATION_AUDIT_SCHEMA_MISMATCH');
+ const columns=['B','C','I','J','L'];
+ const values=await read(columns.map(column=>tab+'!'+column+'2:'+column+(limit+1)));
+ const rows=Math.max(...values.map(column=>column.length));
+ if(rows>=limit)throw Error('NOTIFICATION_AUDIT_SOURCE_TRUNCATED');
+ const cell=(column,row)=>String(values[columns.indexOf(column)][row]?.[0]??'').trim();
+ const statusCounts=Object.create(null),failureCauses=Object.create(null),failedEventTypes=Object.create(null);
+ const attemptBuckets=Object.create(null),missingReferences=Object.create(null),failureGroups=new Map();
+ let failedWithSentTimestamp=0;
+ for(let row=0;row<rows;row++){
+  const status=cell('B',row).toUpperCase();
+  increment(statusCounts,statuses.has(status)?status:'UNKNOWN_STATUS');
+  if(status!=='FAILED')continue;
+  const type=cell('C',row).toUpperCase();
+  const eventType=knownEventTypes.has(type)?type:'OTHER_EVENT';
+  increment(failedEventTypes,eventType);
+  const cause=failureCause(cell('J',row),knownReferences);
+  increment(failureCauses,cause.code);
+  if(cause.reference)increment(missingReferences,cause.reference);
+  const key=JSON.stringify([eventType,cause.code,cause.reference||'']);
+  if(!failureGroups.has(key))failureGroups.set(key,{eventType,...cause,rows:0,firstSheetRow:row+2,lastSheetRow:row+2});
+  const group=failureGroups.get(key);group.rows++;group.lastSheetRow=row+2;
+  const rawAttempts=cell('I',row),attempts=Number(rawAttempts);
+  const bucket=!rawAttempts?'MISSING':!Number.isSafeInteger(attempts)||attempts<0?'INVALID':
+   attempts<=2?String(attempts):attempts<=10?'3_TO_10':attempts<=100?'11_TO_100':'OVER_100';
+  increment(attemptBuckets,bucket);
+  if(cell('L',row))failedWithSentTimestamp++;
+ }
+ return{ok:true,environment:'DEV',readOnly:true,complete:true,generatedAt:new Date().toISOString(),
+  scannedRows:rows,statusCounts,failureCauses,failedEventTypes,attemptBuckets,missingReferences,
+  failureGroups:[...failureGroups.values()].sort((a,b)=>b.rows-a.rows),
+  failedWithSentTimestamp,rawErrorsReturned:false,recipientsRead:false,messageBodiesRead:false,
+  classification:'ERROR_TEXT_CATEGORIES_NOT_DELIVERY_PROOF',
+  deliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
+}
+
+async function main(){
+ // Only source-code function/call names may be reported, never an arbitrary
+ // identifier extracted from a potentially sensitive provider error.
+ const root=new URL('../../',import.meta.url),knownReferences=new Set(),knownEventTypes=new Set();
+ for(const name of readdirSync(root).filter(name=>/^Notification.*\.js$/.test(name))){
+  const source=readFileSync(new URL(name,root),'utf8');
+  for(const match of source.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{0,100})\s*\(/g))
+   knownReferences.add(match[1]);
+  for(const match of source.matchAll(/['"]((?:AUDIT_|ECAS_|CB_EXTENSION_|WEEKLY_)[A-Z0-9_]{1,100})['"]/g))
+   knownEventTypes.add(match[1]);
+ }
+ const result=await auditDevNotificationFailures20({
+  getToken:async()=>process.env.AMS_DEV_SHEETS_READ_TOKEN,knownReferences,knownEventTypes
+ });
+ console.log(JSON.stringify(result,null,2));
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+ try{await main();}
+ catch(error){
+  const code=String(error?.message||'');
+  console.error(/^NOTIFICATION_AUDIT_[A-Z0-9_]+$/.test(code)?code:'NOTIFICATION_AUDIT_FAILED');
+  process.exitCode=1;
+ }
+}

@@ -19,6 +19,14 @@ recipientMode/recipientTarget/requireReason/includeComment. Expliciet uitgezette
 events worden SUPPRESSED, niet verzonden; ontbrekende policy stopt de commit.
 PLAN, APPROVE, manager-ACCEPT en CANCEL/REJECT bewaren nieuwe frozen intents;
 auditor-ACCEPT bewaart de bestaande trail zonder mail te verzinnen.
+Gewone COMPLETE bewaart zijn trail met de vorige canonical Auditor_UID, ook
+wanneer de terminale auditrij/assignment/claims worden gewist. Het bestaande
+realized-audit-ownerbewijs moet dezelfde UID dragen; mismatch stopt de commit.
+Realized-hoursbeheer schrijft in deze modus geen nieuwe notificationevents of
+Notification Queue-rijen. De ondertekende administratieve trail met actorUid
+blijft atomair in de Firestore-planningoutbox onder administrativeTrail bewaard;
+de batchprojector wijzigt uitsluitend de afgeleide realized-hourscel. Legacy-uit
+behoudt de bestaande gecombineerde archive-/Notification Queue-batch.
 EVENT.createdAt en DIGEST.createdAt zijn immutable epoch-ms voor recente reads.
 Compact lifecycle- en ECAS-digests worden met leden, frozen envelope en digesthead
 atomair in dezelfde planningtransactie ingeschreven. ECAS/operational windows
@@ -57,11 +65,19 @@ Postcommit-dispatch voor PLAN en lifecycle loopt na vrijgave van planninglock
 binnen het bestaande geautoriseerde request, ook voor al vervallen digestgroepen.
 Startup/interval alleen biedt bij request-based CPU en
 scale-to-zero GEEN wakeupgarantie; duurzame recovery/wakeup blijft operationele gate.
-Lokale echte-functiefakes bewijzen PLAN -> APPROVE/ACCEPT -> CANCEL/REJECT,
+Lokale echte-functiefakes bewijzen PLAN -> APPROVE/ACCEPT -> CANCEL/REJECT/COMPLETE,
+completionreplay/UID-conflict en aansluitende notification-vrije urencorrectie,
 de werkelijke R4 APPROVE-payload, digestaggregatie, policy/UID/provenance,
 claimconcurrentie, membershipraces, providerfouten, receiptverlies en restart.
 Een expliciete genuine-receiptfixture test followupvalidatie, niet echte DIRECT-mail.
-OPEN: CB-extension-/overige niet-ondersteunde intake blijft fail-closed; dit is
+OPEN: CB-extension-/overige niet-ondersteunde intake blijft fail-closed.
+De bestaande scope-extensionstore bezit een eigen runAtomic/obligationrevision/
+pendingProjectionId/outbox. Een gezamenlijke planningtransactie vereist staging
+van DIEZELFDE obligationstore en gezamenlijke projectieafwikkeling/recovery;
+geen tweede obligationkopie of authority in de planning-audit. De legacy EXT-
+preflight gebruikt bovendien andere provenancevelden en verbiedt de scope-
+Firestore-ownerflags. Deze bronkoppeling ontbreekt nog: geen Sheets-expiry als
+historische waarheid, geen claim dat uitsluitend provisioning resteert. Dit is
 geen volledige migratie van alle completion/extension/realized-hoursflows.
 Managerconfig/send/adminmutaties blijven 409; GET/overview is een aparte bronunit.
 Afzonderlijke RESEND_API_KEY-binding, policyprovisioning, gecoördineerde GAS-fences/

@@ -709,6 +709,7 @@ function _td_seedAuditorAvailability_(ss, records) {
 }
 
 function _td_seedNotificationQueue_(ss, records) {
+  Notification20_assertLegacyWriteAuthority_();
   var sh = ss.getSheetByName('Notification Queue');
   if (!sh) return 0;
 

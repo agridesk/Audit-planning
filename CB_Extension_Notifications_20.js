@@ -96,8 +96,9 @@ function CBN20_validateRecipient_(context,event,requireDelivery){
   state:CBN20_yes_(context.obligations.get(obligation,'Extension_Applied'))?'APPLIED':'NOT_APPLIED'};
 }
 function CBN20_noticeKey_(state){return state==='APPLIED'?'CB_EXTENSION_APPLIED':'CB_EXTENSION_UNDONE'}
-function CBN20_set_(table,rowNumber,name,value){table.sheet.getRange(rowNumber,table.col(name)+1).setValue(value);}
+function CBN20_set_(table,rowNumber,name,value){Notification20_assertLegacyWriteAuthority_();table.sheet.getRange(rowNumber,table.col(name)+1).setValue(value);}
 function CBN20_suppressQueue_(ctx,eventId,reason){
+ Notification20_assertLegacyWriteAuthority_();
  for(var i=1;i<ctx.queue.values.length;i++){
   var row=ctx.queue.values[i],id=CBN20_eventIdFromQueue_(row),st=ctx.queue.get(row,'Status');
   if(id===eventId&&(st==='PENDING'||st==='RESERVED')){
@@ -120,6 +121,7 @@ function CBN20_inDev_(){
  return map.ENV==='DEV';
 }
 function CB_Extension_Outbox_ReconcileLocked_(){
+  Notification20_assertLegacyWriteAuthority_();
  // Cloud Run directly writes only isolated DEV. Never touch PROD via this GAS handler.
  if(!CBN20_inDev_())return{ok:true,skipped:'NON_DEV'};
  var ss=SpreadsheetApp.getActiveSpreadsheet(),ctx=CBN20_context_(ss),h=ctx.outbox.head,byOb={};
@@ -286,6 +288,7 @@ function CB_Extension_Outbox_PreflightSend_(items,recipient){
  return{ok:true,eventId:eventId};
 }
 function CB_Extension_Outbox_RecordDelivery_(items,deliveryStatus,sentAt){
+  Notification20_assertLegacyWriteAuthority_();
  if(!Array.isArray(items))return;
  var ss=SpreadsheetApp.getActiveSpreadsheet(),sh=ss.getSheetByName(CBN20_OUTBOX);
  if(!sh)return;

@@ -2,6 +2,7 @@
 // Confirm GET /emails/{id} last_event=delivered and actual recipient before
 // writing the audit planning fingerprint for SWAP/ECAS verification.
 function RUN_RECONCILE_ECAS20_RESEND_DELIVERY_DEV_20261022(){
+  Notification20_assertLegacyWriteAuthority_();
  var props=PropertiesService.getScriptProperties();
  if(String(props.getProperty('AMS_ENV')||'').toUpperCase()!=='DEV')
   throw Error('ECAS delivery reconciliation is DEV only');

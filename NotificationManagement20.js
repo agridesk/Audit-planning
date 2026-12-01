@@ -4,6 +4,7 @@
  * Run under an authorized GAS execution identity, never from a public web app.
  */
 function NotificationManagement20_UpdateEvent(eventKey, changes, expected) {
+  Notification20_assertLegacyWriteAuthority_();
   if(typeof SYS_getEnv_!=='function'||SYS_getEnv_()!=='DEV')throw new Error('DEV_ONLY');
   var key=String(eventKey||'').trim().toUpperCase();
   if(!/^[A-Z][A-Z0-9_]{1,100}$/.test(key))throw new Error('INVALID_EVENT_KEY');
@@ -59,6 +60,7 @@ function NotificationManagement20_UpdateEvent(eventKey, changes, expected) {
  * consume current configuration on reservation.
  */
 function NotificationManagement20_UpdateDigestBuffer(eventKey, minutes, expected, actorEmail) {
+  Notification20_assertLegacyWriteAuthority_();
   if(typeof SYS_getEnv_!=='function'||SYS_getEnv_()!=='DEV')throw new Error('DEV_ONLY');
   var key=String(eventKey||'').trim().toUpperCase();
   if(!/^[A-Z][A-Z0-9_]{1,100}$/.test(key))throw new Error('INVALID_EVENT_KEY');
@@ -94,6 +96,7 @@ function NotificationManagement20_UpdateDigestBuffer(eventKey, minutes, expected
 
 /** Manager-controlled DEV mail mode. Never modifies PROD or recipient address. */
 function NotificationManagement20_UpdateDevMode(mode, expected, actorEmail) {
+  Notification20_assertLegacyWriteAuthority_();
   if(typeof SYS_getEnv_!=='function'||SYS_getEnv_()!=='DEV')throw new Error('DEV_ONLY');
   mode=String(mode||'').trim().toUpperCase();
   expected=String(expected||'').trim().toUpperCase();
@@ -136,6 +139,7 @@ function NotificationManagement20_UpdateDevMode(mode, expected, actorEmail) {
  * rules are deliberately excluded. DEV only, optimistic concurrency and audit log.
  */
 function NotificationManagement20_UpdateRule(ruleKey, value, expected, actorEmail) {
+  Notification20_assertLegacyWriteAuthority_();
   if(typeof SYS_getEnv_!=='function'||SYS_getEnv_()!=='DEV')throw new Error('DEV_ONLY');
   var key=String(ruleKey||'').trim().toUpperCase();
   var days=['COMING_UP_DAYS','PENDING_PLANNING_UPCOMING_DAYS','PENDING_PLANNING_URGENT_DAYS','PENDING_PLANNING_CRITICAL_DAYS'];

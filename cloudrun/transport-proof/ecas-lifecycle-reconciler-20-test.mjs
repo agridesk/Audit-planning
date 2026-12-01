@@ -6,7 +6,7 @@ const qh=['TimestampCreated','Status','Type','Recipient','Audit ID','Company','S
 const trail=(action,reason)=>['','AUDIT_TRAIL','LIFECYCLE_STATUS_CHANGED','','A','','','','','','','',''+JSON.stringify({payload:{action,auditId:'A',reason}})];
 function execute(env,enabled,queue){const calls=[];
  const sheets={'Notification Queue':queue,'Audit planning':[['Audit ID','Status'],['A','Pending Planning']],'Rejected audits':[['Audit ID']]};
- const sandbox={PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='AMS_ENV'?env:k==='ECAS20_CHANGE_CANCEL_ENABLED'?(enabled?'YES':'NO'):''})},SpreadsheetApp:{getActiveSpreadsheet:()=>({getSheetByName:n=>sheets[n]?{getDataRange:()=>({getValues:()=>sheets[n]})}:null})},ECAS20_QueueCommittedLifecycle_:(...args)=>{calls.push(args);return{queued:true}},Map,Set,Error,String};
+ const sandbox={Notification20_assertLegacyWriteAuthority_:()=>{},PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='AMS_ENV'?env:k==='ECAS20_CHANGE_CANCEL_ENABLED'?(enabled?'YES':'NO'):''})},SpreadsheetApp:{getActiveSpreadsheet:()=>({getSheetByName:n=>sheets[n]?{getDataRange:()=>({getValues:()=>sheets[n]})}:null})},ECAS20_QueueCommittedLifecycle_:(...args)=>{calls.push(args);return{queued:true}},Map,Set,Error,String};
  vm.createContext(sandbox);vm.runInContext(code,sandbox);
  if(env!=='DEV'){assert.throws(()=>sandbox.RUN_ECAS20_RECONCILE_DEV_(),/ECAS_RECONCILE_DEV_ONLY/);return;}
  const result=sandbox.RUN_ECAS20_RECONCILE_DEV_();return{result,calls};}

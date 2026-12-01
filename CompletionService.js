@@ -405,6 +405,7 @@ function completionService_commitCompletion_(payload) {
 
     var auditTrail = { success:true, skipped:true };
     try {
+      if (mode === 'MANAGER_ON_BEHALF') Notification20_assertLegacyWriteAuthority_();
       var shNotif = ss.getSheetByName(typeof SHEET_NOTIFICATION_QUEUE !== 'undefined' ? SHEET_NOTIFICATION_QUEUE : 'Notification Queue');
       if (shNotif && mode === 'MANAGER_ON_BEHALF' && typeof managerV5_appendAuditTrailToNotificationQueue_ === 'function') {
         managerV5_appendAuditTrailToNotificationQueue_(shNotif, {
@@ -641,6 +642,7 @@ function completionService_invalidateRealizedReadModels_(auditId, auditorEmail) 
 function completionService_appendHoursAuditTrail_(ss, payload) {
   payload = payload || {};
   try {
+    Notification20_assertLegacyWriteAuthority_();
     var shNotif = ss && ss.getSheetByName(typeof SHEET_NOTIFICATION_QUEUE !== 'undefined' ? SHEET_NOTIFICATION_QUEUE : 'Notification Queue');
     if (!shNotif || typeof managerV5_appendAuditTrailToNotificationQueue_ !== 'function') {
       return { success:true, skipped:true, reason:'AUDIT_TRAIL_HOOK_UNAVAILABLE' };

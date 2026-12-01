@@ -50,6 +50,7 @@ var NRM2_SHEET_SCOPE_CONFIG = 'Config_Scopes';
 var NRM2_SHEET_COMPANIES = 'Companies';
 
 function runManagerWeeklyAlert(options) {
+  Notification20_assertLegacyWriteAuthority_();
   options=options||{};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(NRM2_SHEET_AUDIT_PLANNING);
@@ -234,6 +235,7 @@ function runManagerWeeklyAlert(options) {
 
 
 function nrm2_queueWeeklyMail_(ss, mail) {
+  Notification20_assertLegacyWriteAuthority_();
   mail = mail || {};
   var recipient = String(mail.recipient || '').trim();
   if (!recipient) return { ok:false, error:'MISSING_RECIPIENT' };
@@ -358,6 +360,7 @@ function nrm2_weeklyAuditorDisplay_(value,names) {
 }
 
 function RUN_PREVIEW_WEEKLY_MANAGER_DEV_20261021() {
+  Notification20_assertLegacyWriteAuthority_();
   var props=PropertiesService.getScriptProperties();
   var env=String(props.getProperty('AMS_ENV')||props.getProperty('ENVIRONMENT')||'').toUpperCase();
   if(env==='PROD'||env==='PRODUCTION')throw new Error('DEV_ONLY_WEEKLY_PREVIEW');
@@ -411,6 +414,7 @@ function RUN_DIAG_WEEKLY_STATUS_CONSISTENCY_DEV_20261021() {
 }
 
 function RUN_PREVIEW_WEEKLY_AUDITORS_DEV_20261021() {
+  Notification20_assertLegacyWriteAuthority_();
   var props=PropertiesService.getScriptProperties();
   var env=String(props.getProperty('AMS_ENV')||props.getProperty('ENVIRONMENT')||'').toUpperCase();
   if(env==='PROD'||env==='PRODUCTION')throw new Error('DEV_ONLY_WEEKLY_PREVIEW');
@@ -729,6 +733,7 @@ function nrm2_renderScopes_(scopes, scopeStyleMap) {
 }
 
 function nrm2_sendEmailRespectingSystemConfig_(recipient, subject, body, options) {
+  Notification20_assertLegacyWriteAuthority_();
   var delivery = null;
   if (typeof NotificationSender_ResolveDelivery === 'function') delivery = NotificationSender_ResolveDelivery(recipient);
   else if (typeof ns_resolveNotificationDelivery_ === 'function') delivery = ns_resolveNotificationDelivery_(recipient);
@@ -860,6 +865,7 @@ var NRA2_SHEET_COMPANIES = 'Companies';
 // ============================================================
 
 function runAuditorWeeklyAlert(options) {
+  Notification20_assertLegacyWriteAuthority_();
   options=options||{};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(NRA2_SHEET_AUDIT_PLANNING);
@@ -1704,6 +1710,7 @@ function nra2_nameFromEmail_(email) {
 
 
 function nra2_sendEmailRespectingSystemConfig_(recipient, subject, body, options) {
+  Notification20_assertLegacyWriteAuthority_();
   var delivery = null;
   if (typeof NotificationSender_ResolveDelivery === 'function') {
     delivery = NotificationSender_ResolveDelivery(recipient);

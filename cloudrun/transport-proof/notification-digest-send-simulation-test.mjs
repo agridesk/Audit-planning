@@ -11,6 +11,7 @@ const reservation=(audit,group,due)=>JSON.stringify({payload:{config:cfg},window
 const row=(id,recipient,group,due)=>[new Date(now-180000),'RESERVED','AUDIT_PLANNED_BY_MANAGER',recipient,id,'Company '+id,'Subject','Body',0,'','','',reservation(id,group,due)];
 const rows=[['TimestampCreated','Status','Event','Recipient','Audit ID'],row('AUD_ONE','info@agridesk.com','info@agridesk.com|AUDITOR_OPERATIONAL|first',now-1000),row('AUD_TWO','info@agridesk.com','info@agridesk.com|AUDITOR_OPERATIONAL|first',now-1000),row('AUD_THREE','isalia@agriqa.es','isalia@agriqa.es|AUDITOR_OPERATIONAL|first',now-1000),row('AUD_FUTURE','info@agridesk.com','info@agridesk.com|AUDITOR_OPERATIONAL|future',now+60000)];
 const ctx={
+Notification20_assertLegacyWriteAuthority_:()=>{},
 Date,JSON,String,Number,Object,Math,Array,
 NS_DEFAULT_FROM_NAME:'AMS',NS_DEFAULT_FROM_EMAIL:'planning@agriqa.es',
 ns_parseReserved_:v=>JSON.parse(v),ns_toMs_:v=>new Date(v).getTime(),
@@ -178,6 +179,7 @@ const staleStart=source.indexOf('function ns_resetStaleReserved_(');
 const staleEnd=source.indexOf('function ns_buildDigestEmail_(',staleStart);
 assert.ok(staleStart>0&&staleEnd>staleStart);
 const staleCtx={Date,Number,Math,isFinite,JSON,String,
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  NS_STALE_RESERVED_MINUTES:60,
  ns_parseReserved_:v=>JSON.parse(v),
  ns_toMs_:v=>new Date(v).getTime(),
@@ -238,6 +240,7 @@ for(const scenario of [
 ]){
  const queue={getDataRange:()=>({getValues:()=>[['header'],['data']]})};
  const runtime={
+  Notification20_assertLegacyWriteAuthority_:()=>{},
   LockService:{getScriptLock:()=>({waitLock:()=>{},releaseLock:()=>{}})},
   SpreadsheetApp:{getActiveSpreadsheet:()=>({getSheetByName:()=>queue})},
   Logger:{log:()=>{}},

@@ -18,6 +18,7 @@ const configSheet={
 };
 const logSheet={appendRow:entry=>changes.push(entry)};
 const context={
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  SYS_getEnv_:()=>environment,
  SpreadsheetApp:{getActiveSpreadsheet:()=>({
   getSheetByName:name=>name==='Notification_Config'?configSheet:name==='Notification_Change_Log'?logSheet:null

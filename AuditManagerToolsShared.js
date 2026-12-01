@@ -293,6 +293,7 @@ function m5t_setWarning_(headerMap, rowValues, flagOn, reason) {
  * If sheet/columns missing -> does nothing (no regression).
  */
 function m5t_enqueueScopeReplanNotification_(ss, info) {
+  Notification20_assertLegacyWriteAuthority_();
   var sh = ss.getSheetByName(m5t_const_().SHEETS.NOTIFICATION_QUEUE);
   if (!sh) return;
 

@@ -31,6 +31,7 @@ function RUN_NC_CANON_APPLY() {
 }
 
 function NCC_run_(applyChanges) {
+  if (applyChanges) Notification20_assertLegacyWriteAuthority_();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(NCC_SHEET);
   if (!sh) throw new Error('Missing sheet: ' + NCC_SHEET);

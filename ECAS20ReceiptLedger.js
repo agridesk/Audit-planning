@@ -15,6 +15,7 @@ function ECAS20_recordLegacyProviderAcceptance_(groupItems,sentStamp,finalStatus
  return {ok:false,recorded:0,reason:'RESEND_DELIVERY_VERIFICATION_REQUIRED'};
 }
 function RUN_SETUP_ECAS20_RECEIPT_LEDGER_DEV_20261021(){
+  Notification20_assertLegacyWriteAuthority_();
  var p=PropertiesService.getScriptProperties();
  if(String(p.getProperty('AMS_ENV')||'').toUpperCase()!=='DEV'||String(p.getProperty('V5_SSOT_SPREADSHEET_ID')||'')!=='1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs')throw Error('DEV_ONLY_RECEIPT_LEDGER');
  var ss=SpreadsheetApp.openById(p.getProperty('V5_SSOT_SPREADSHEET_ID'));

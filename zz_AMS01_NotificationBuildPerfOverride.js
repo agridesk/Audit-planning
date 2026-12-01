@@ -68,6 +68,7 @@ function AMS01_NB_renderNormalized_(n){
 }
 
 function NB_queueNotification_(recipientEmail,eventType,data){
+  Notification20_assertLegacyWriteAuthority_();
   var t0=Date.now(),timing={build:AMS01_NOTIFICATION_BUILD_PERF_ZZ_BUILD};
   data=AMS01_NB_enrichPlanContext_(data||{});
   timing.planContextReused=!!data.__ams01PlanContextReused;

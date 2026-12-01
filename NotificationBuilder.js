@@ -255,7 +255,20 @@ function NB_buildPayloadForQueue_(eventType, data) {
   };
 }
 
+function Notification20_assertLegacyWriteAuthority_() {
+  var props = PropertiesService.getScriptProperties();
+  var owner = props.getProperty('AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20');
+  if (owner == null || owner === '' || owner === 'SHEETS') return;
+  if (owner !== 'FIRESTORE') throw new Error('NOTIFICATION_AUTHORITY_INVALID');
+  if (ScriptApp.getScriptId() !== '1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_au-WFzN3fh4M0L8ezHnfH93xb')
+    throw new Error('NOTIFICATION_AUTHORITY_SCRIPT_MISMATCH');
+  if (String(props.getProperty('AUDIT_RUNTIME_ENV') || '').trim().toUpperCase() !== 'DEV')
+    throw new Error('NOTIFICATION_AUTHORITY_ENV_MISMATCH');
+  throw new Error('NOTIFICATION_GAS_WRITER_FENCED');
+}
+
 function NB_queueNotification_(recipientEmail, eventType, data) {
+  Notification20_assertLegacyWriteAuthority_();
   var eventCode = NB_eventCode_(eventType);
   var cfg = NB_getEventConfig_(eventCode);
   if (!cfg.active) {
@@ -439,6 +452,7 @@ function NB_queueFormatDateNl_(iso) {
 }
 
 function NB_getQueueSheet_(ss, createIfMissing) {
+  if (createIfMissing) Notification20_assertLegacyWriteAuthority_();
   ss = ss || SpreadsheetApp.getActiveSpreadsheet();
   var configuredName = NB_getQueueSheetName_();
   var primary = ss.getSheetByName(configuredName);
@@ -543,6 +557,7 @@ function NB_dateMs_(value) {
 }
 
 function NB_mergeLegacyQueueIntoPrimary_(deleteLegacyAfterMerge) {
+  Notification20_assertLegacyWriteAuthority_();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var primaryName = NB_getQueueSheetName_();
   var primary = NB_getQueueSheet_(ss, true);
@@ -576,6 +591,7 @@ function NB_mergeLegacyQueueIntoPrimary_(deleteLegacyAfterMerge) {
  * ============================================================ */
 
 function managerV5_appendAuditTrailToNotificationQueue_(shNotif, payload) {
+  Notification20_assertLegacyWriteAuthority_();
   if (!shNotif) throw new Error('managerV5_appendAuditTrailToNotificationQueue_: missing sheet handle');
   payload = payload || {};
 

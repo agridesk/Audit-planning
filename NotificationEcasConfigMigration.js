@@ -1,5 +1,6 @@
 // AMS #88: explicit DEV-only preparation, never activates email delivery.
 function RUN_PREPARE_ECAS20_REJECTED_CONFIG_DEV_(){
+  Notification20_assertLegacyWriteAuthority_();
  var props=PropertiesService.getScriptProperties();
  var env=String(props.getProperty('AMS_ENV')||props.getProperty('ENVIRONMENT')||'').trim().toUpperCase();
  if(env!=='DEV')throw Error('ECAS_CONFIG_PREPARE_DEV_ONLY');

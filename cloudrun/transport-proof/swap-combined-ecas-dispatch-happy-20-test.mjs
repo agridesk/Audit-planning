@@ -22,6 +22,7 @@ const sheet={getLastRow:()=>row?2:1,getRange:()=>({createTextFinder:()=>({
  getValues:()=>[[null,row?.status,'ECAS_AUDIT_CHANGED_DIGEST',null,'SWAP_'+op,
  null,null,null,null,null,null,null,JSON.stringify({payload:row?.payload})]]})};
 const ctx={String,JSON,Date,Number,Array,Object,Error,
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  PropertiesService:{getScriptProperties:()=>({getProperty:k=>mem[k]||'',setProperty:(k,v)=>{mem[k]=v;}})},
  SpreadsheetApp:{openById:()=>({getSheetByName:name=>name==='AMS_ECAS_Communication_Receipts'?receiptSheet:sheet})},
  NotificationConfig_GetQueueSheetName:()=> 'Notification Queue',

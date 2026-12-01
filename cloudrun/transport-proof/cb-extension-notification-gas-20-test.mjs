@@ -30,7 +30,7 @@ const setup=(events,applied,enabled,options={})=>{
  'Notification Queue':createSheet([['TimestampCreated','Status','Type','Recipient','Audit ID','Company','Subject','Body','Attempts','LastError','PayloadHash','TimestampSent','Reserved']])
  };
  const ss={getId:()=> '1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs',getSheetByName:name=>sheets[name]||null,getSpreadsheetTimeZone:()=>'Europe/Amsterdam'};
- const runtime={SpreadsheetApp:{getActiveSpreadsheet:()=>ss},
+ const runtime={Notification20_assertLegacyWriteAuthority_:()=>{},SpreadsheetApp:{getActiveSpreadsheet:()=>ss},
  StatusNotificationBridge_LoadMpsNumberFromCompaniesByUid_:(_ss,uid)=>{
   assert.equal(uid,'COMP');
   return Object.hasOwn(options,'mpsNumber')?options.mpsNumber:'913496';

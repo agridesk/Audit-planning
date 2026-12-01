@@ -6,6 +6,7 @@ function Swap20_notificationIntentKey_(operationId) {
  return 'AMS_SWAP20_ECAS_INTENT_'+id;
 }
 function Swap20_recordNotificationIntentLocked_(proposal) {
+ Notification20_assertLegacyWriteAuthority_();
  var props=PropertiesService.getScriptProperties();
  if(String(props.getProperty('AMS_ENV')||'').toUpperCase()!=='DEV')throw Error('DEV only SWAP intent');
  if(!proposal||!proposal.operationId)throw Error('Missing SWAP proposal');
@@ -34,6 +35,7 @@ function Swap20_recordNotificationIntentLocked_(proposal) {
 // Call after the transaction has been durably APPLIED, under the same script lock.
 // It does not queue or send, since earlier communication receipts are not yet proven.
 function Swap20_stageNotificationAfterCommitLocked_(operationId) {
+ Notification20_assertLegacyWriteAuthority_();
  var intent=Swap20_recordNotificationIntentLocked_(Swap20Store_read_(operationId));
  var flags=PropertiesService.getScriptProperties();
  if(String(flags.getProperty('ECAS20_CHANGE_CANCEL_ENABLED')||'').toUpperCase()!=='YES')

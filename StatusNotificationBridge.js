@@ -102,6 +102,7 @@ function StatusNotificationBridge_Diag_(eventType, auditId, action, actor, befor
  * The lock is held only around NB_queueNotification_, not around briefing loads.
  */
 function StatusNotificationBridge_QueueWithLock_(recipientEmail, eventCode, queuePayload, auditId) {
+  Notification20_assertLegacyWriteAuthority_();
   var __perfT0 = Date.now();
   var lock = LockService.getScriptLock();
   var acquired = false;
@@ -238,6 +239,7 @@ function StatusNotificationBridge_QueueWithLock_(recipientEmail, eventCode, queu
 }
 
 function StatusNotificationBridge_Dispatch_(action, actor, ctx, payload, result) {
+  Notification20_assertLegacyWriteAuthority_();
   var __dispatchT0 = Date.now();
   var __dispatchPerf = {};
   function __dp(name){ __dispatchPerf[name] = Date.now() - __dispatchT0; }
@@ -530,6 +532,7 @@ function RUN_DIAG_ECAS_CHANGE_CANCEL_CONTRACT_DEV_20261021() {
 }
 
 function StatusNotificationBridge_QueueAcceptedExternalDigest_(recipientEmail, queuePayload) {
+  Notification20_assertLegacyWriteAuthority_();
   var auditId = '';
   try {
     if (typeof NB_queueNotification_ !== 'function') {

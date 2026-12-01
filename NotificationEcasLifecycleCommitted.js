@@ -8,6 +8,7 @@ function ECAS20_SentEpoch_(value){
  return NaN;
 }
 function ECAS20_QueueCommittedLifecycle_(action,ctx,payload,result){
+  Notification20_assertLegacyWriteAuthority_();
   action=String(action||'').trim().toUpperCase();ctx=ctx||{};payload=payload||{};result=result||{};
   var auditId=String(ctx.auditId||'').trim(),reason=String(payload.reason||payload.comment||'').trim();
   if(action!=='CANCEL'&&action!=='REJECT')return {ok:false,queued:false,reason:'UNSUPPORTED_ACTION'};

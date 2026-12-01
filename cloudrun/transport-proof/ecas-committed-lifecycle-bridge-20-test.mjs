@@ -24,7 +24,7 @@ const row=(state,receiptHash)=>['',state,'ECAS_AUDIT_APPROVAL_DIGEST','ecas@exam
 function run(rows){
  const ss={getSheetByName:()=>({getLastRow:()=>rows.length,getDataRange:()=>({getValues:()=>rows})})};
  const calls=[];
- const sandbox={SpreadsheetApp:{getActiveSpreadsheet:()=>ss},StatusNotificationBridge_GetEcasRecipientEmail_:()=> 'ecas@example.invalid',ECAS20_SubmitVerifiedChangeCancel_:x=>{calls.push(x);return{ok:true,queued:true}},JSON,String,Array,Object,Number};
+ const sandbox={Notification20_assertLegacyWriteAuthority_:()=>{},SpreadsheetApp:{getActiveSpreadsheet:()=>ss},StatusNotificationBridge_GetEcasRecipientEmail_:()=> 'ecas@example.invalid',ECAS20_SubmitVerifiedChangeCancel_:x=>{calls.push(x);return{ok:true,queued:true}},JSON,String,Array,Object,Number};
  vm.createContext(sandbox);vm.runInContext(adapter,sandbox);
  const out=sandbox.ECAS20_QueueCommittedLifecycle_('REJECT',{auditId:'A'},{reason:'Client refused'},{success:true,afterStatus:'REJECTED'});
  return{out,calls};

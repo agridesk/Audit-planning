@@ -11,6 +11,7 @@ assert.match(entry,/finally\{AMS_EXTERNAL_MANAGER_ACTION_LOCK_HELD_=false;manage
 function run(manager,auditor,canAcquire){
  let tryCount=0,releaseCount=0,enqueueCount=0;
  const context=vm.createContext({Date,Utilities:{getUuid:()=> 'ID'},Logger:{log:()=>{}},
+   Notification20_assertLegacyWriteAuthority_:()=>{},
    AMS_EXTERNAL_MANAGER_ACTION_LOCK_HELD_:manager,AMS_EXTERNAL_AUDITOR_ACTION_LOCK_HELD_:auditor,
    StatusNotificationBridge_Diag_:()=>{},
    NB_queueNotification_:()=>{enqueueCount++;return{success:true,queueRow:9}},

@@ -18,6 +18,7 @@ var AMS01_COMPANY_NUMBER_CACHE_KEY = 'AMS01_COMPANY_NUMBER_BY_UID_V1';
 var AMS01_COMPANY_NUMBER_EXEC_CACHE = null;
 
 function StatusNotificationBridge_QueueWithLock_(recipientEmail, eventCode, queuePayload, auditId) {
+  Notification20_assertLegacyWriteAuthority_();
   var lock = LockService.getScriptLock();
   var acquired = false;
   var txStarted = Date.now();
@@ -50,6 +51,7 @@ function StatusNotificationBridge_QueueWithLock_(recipientEmail, eventCode, queu
 }
 
 function StatusNotificationBridge_QueueAcceptedExternalDigest_(recipientEmail, queuePayload) {
+  Notification20_assertLegacyWriteAuthority_();
   var auditId='';
   try {
     if(typeof NB_queueNotification_!=='function') return null;

@@ -9,6 +9,7 @@ function MCCVT20_hash_(input){
  return out;
 }
 function ModelCCombinedVisitTrail20_emit(input){
+  Notification20_assertLegacyWriteAuthority_();
  input=input||{};
  var id=MCCVT20_clean_(input.targetAuditId),sources=Array.isArray(input.sourceAuditIds)?input.sourceAuditIds.map(MCCVT20_clean_).filter(Boolean):[],
   obligations=Array.isArray(input.obligationIds)?input.obligationIds.map(MCCVT20_clean_).filter(Boolean):[],

@@ -13,6 +13,7 @@ const end=src.indexOf('function ns_sendDueReserved_(',start);
 assert.ok(start>=0&&end>start,'Sender reservation contract found');
 const events=[];
 const c={
+  Notification20_assertLegacyWriteAuthority_:()=>{},
   NS_DEFAULT_CONSOLIDATION_MINUTES:5,
   ns_parseReserved_:v=>{try{return JSON.parse(v||'{}')}catch{return {}}},
   ns_toMs_:v=>v instanceof Date?v.getTime():Date.parse(v),

@@ -80,6 +80,7 @@ function RUN_NOTIFICATION_QUEUE_DOCTOR_RESERVED() {
 }
 
 function RUN_NOTIFICATION_QUEUE_DOCTOR_RESET_RESERVED_DEV() {
+  Notification20_assertLegacyWriteAuthority_();
   NQ_DOCTOR_assertDev_();
 
   var sh = NQ_DOCTOR_getQueueSheet_();
@@ -128,6 +129,7 @@ function RUN_NOTIFICATION_QUEUE_DOCTOR_RESET_RESERVED_DEV() {
 }
 
 function RUN_NOTIFICATION_QUEUE_DOCTOR_FORCE_RESERVED_DUE_DEV() {
+  Notification20_assertLegacyWriteAuthority_();
   NQ_DOCTOR_assertDev_();
 
   var sh = NQ_DOCTOR_getQueueSheet_();

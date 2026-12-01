@@ -15,6 +15,7 @@ const table=[
 ];
 const testedLookups=[];
 const ctx={
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  SpreadsheetApp:{getActiveSpreadsheet:()=>({getSheetByName:()=>({getDataRange:()=>({getValues:()=>table})})})},
  ns_yesLike_:v=>['YES','TRUE','ON','1'].includes(String(v||'').toUpperCase()),
  ns_parseReserved_:v=>{try{return JSON.parse(v||'{}')}catch{return {}}},

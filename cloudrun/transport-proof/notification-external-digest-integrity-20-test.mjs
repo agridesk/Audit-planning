@@ -59,6 +59,7 @@ const now=Date.now();
 const row=(audit)=>[new Date(now-180000),'RESERVED','ECAS_AUDIT_APPROVAL_DIGEST','ecas@example.org',audit,'Company','Subject','Body',0,'','','',JSON.stringify({payload:{},windowKey:'ECAS_WINDOW',groupKey:'ecas@example.org|ECAS_WINDOW',windowDueAtMs:now-1000})];
 const rows=[['header'],row('AUD_VALID'),row('AUD_INCOMPLETE')];
 const context={
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  ns_parseReserved_:x=>JSON.parse(x),
  ns_toMs_:x=>new Date(x).getTime(),
  ns_normalizeBody_:x=>String(x??''),

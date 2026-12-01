@@ -14,6 +14,7 @@ var AMS01_COMPANY_NUMBER_EXEC_CACHE=null;
 var AMS01_ACCEPT_BRIEFING_EXEC_CACHE={};
 
 function StatusNotificationBridge_QueueWithLock_(recipientEmail,eventCode,queuePayload,auditId){
+  Notification20_assertLegacyWriteAuthority_();
   var txStarted=Date.now(),txId=Utilities.getUuid();
   var action=queuePayload&&queuePayload.action?String(queuePayload.action).trim().toUpperCase():'';
   var actorRole=queuePayload&&queuePayload.actorRole?String(queuePayload.actorRole):'';
@@ -64,6 +65,7 @@ function StatusNotificationBridge_QueueWithLock_(recipientEmail,eventCode,queueP
 }
 
 function StatusNotificationBridge_QueueAcceptedExternalDigest_(recipientEmail,queuePayload){
+  Notification20_assertLegacyWriteAuthority_();
   var auditId='';
   try{
     if(typeof NB_queueNotification_!=='function')return null;

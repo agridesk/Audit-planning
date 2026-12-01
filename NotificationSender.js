@@ -40,6 +40,7 @@ function NotificationSender_RunDigest10M() {
 }
 
 function NotificationSender_RunDigest() {
+  Notification20_assertLegacyWriteAuthority_();
   var lock = LockService.getScriptLock();
 
   try {
@@ -574,6 +575,7 @@ function ns_currentEmailPermissions_() {
   return result;
 }
 function ns_suppressDisabledQueueRows_(sheet,rows,policy){
+  Notification20_assertLegacyWriteAuthority_();
   var n=0;
   for(var i=1;i<rows.length;i++){
     var status=String(rows[i][1]||'').trim();
@@ -589,6 +591,7 @@ function ns_suppressDisabledQueueRows_(sheet,rows,policy){
 }
 
 function ns_reservePending_(nqSheet, values) {
+  Notification20_assertLegacyWriteAuthority_();
   if (!values || values.length < 2) return 0;
 
   var touched = 0;
@@ -759,6 +762,7 @@ function ns_isRollingExternalDigestGroup_(digestGroupKey) {
  * ============================================================ */
 
 function ns_sendDueReserved_(nqSheet, values) {
+  Notification20_assertLegacyWriteAuthority_();
   if (!values || values.length < 2) {
     return { processedGroups:0, sentGroups:0, failedGroups:0, sentRows:0, failedRows:0 };
   }
@@ -1079,6 +1083,7 @@ function ns_sendDueReserved_(nqSheet, values) {
  * ============================================================ */
 
 function ns_resetStaleReserved_(nqSheet, values) {
+  Notification20_assertLegacyWriteAuthority_();
   var nowMs = Date.now();
   var maxAgeMs = NS_STALE_RESERVED_MINUTES * 60 * 1000;
   var reset = 0;

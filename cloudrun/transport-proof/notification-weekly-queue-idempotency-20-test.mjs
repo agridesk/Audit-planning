@@ -11,6 +11,7 @@ const rows=[];
 const queue={appendRow:row=>rows.push(row),getLastRow:()=>rows.length+1};
 const spreadsheet={getSheetByName:()=>queue};
 const ctx={
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  NotificationConfig_GetQueueSheetName:()=> 'Notification Queue',
  Utilities:{
   DigestAlgorithm:{SHA_256:'SHA_256'},

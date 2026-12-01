@@ -2183,6 +2183,7 @@ function auditorV5_normHeader_(h) {
   return String(h||"").trim().toLowerCase().replace(/\s+/g, " ");
 }
 function auditorV5_queueNotification_(to, type, auditId, company, subject, body) {
+  Notification20_assertLegacyWriteAuthority_();
   if (to && typeof to === 'object' && to.email) to = to.email;
   to = String(to || "").trim();
   if (!to) throw new Error("Missing recipient email");

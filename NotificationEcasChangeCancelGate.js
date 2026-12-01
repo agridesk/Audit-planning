@@ -4,6 +4,7 @@
 // The authoritative scheduling owner must explicitly provide the last
 // communicated ECAS snapshot and its persisted communication receipt.
 function ECAS20_SubmitVerifiedChangeCancel_(input) {
+  Notification20_assertLegacyWriteAuthority_();
   input=input||{};
   var key=String(input.eventKey||'').trim();
   if(!['ECAS_AUDIT_CHANGED_DIGEST','ECAS_AUDIT_CANCELLED_DIGEST','ECAS_AUDIT_REJECTED_DIGEST'].includes(key))

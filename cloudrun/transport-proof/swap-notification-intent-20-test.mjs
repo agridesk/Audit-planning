@@ -5,6 +5,7 @@ const src=readFileSync(new URL('../../Swap20NotificationIntent.js',import.meta.u
 const proposal={operationId:'operation-123',status:'APPLIED',canonicalCommitVerified:true,auditA:'A',auditB:'B',ecasComment:'Combined schedule update'};
 const memory={AMS_ENV:'DEV'};
 const ctx={String,JSON,Date,Error,
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  PropertiesService:{getScriptProperties:()=>({getProperty:k=>memory[k]||'',setProperty:(k,v)=>{memory[k]=v;}})},
  Swap20Store_read_:()=>proposal,
  Swap20Journal_history_:()=>[{stage:'PREPARED'},{stage:'WRITING'},{stage:'COMMITTED'}]

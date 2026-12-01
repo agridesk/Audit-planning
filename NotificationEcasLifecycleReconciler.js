@@ -1,6 +1,7 @@
 // AMS #88: explicit DEV-only replay of durable lifecycle trail to ECAS outbox.
 // Does not enable flags or send email directly.
 function RUN_ECAS20_RECONCILE_DEV_(){
+  Notification20_assertLegacyWriteAuthority_();
  var props=PropertiesService.getScriptProperties(),env=String(props.getProperty('AMS_ENV')||props.getProperty('ENVIRONMENT')||'').trim().toUpperCase();
  if(env!=='DEV')throw Error('ECAS_RECONCILE_DEV_ONLY');
  if(String(props.getProperty('ECAS20_CHANGE_CANCEL_ENABLED')||'').toUpperCase()!=='YES')return{ok:true,skipped:true,reason:'FEATURE_DISABLED'};

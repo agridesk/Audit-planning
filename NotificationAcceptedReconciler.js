@@ -135,6 +135,7 @@ function RUN_ACCEPTED_NOTIFICATION_RECONCILER_HEALTH_2D() {
 }
 
 function AcceptedNotificationReconciler_Run_(opts) {
+  Notification20_assertLegacyWriteAuthority_();
   opts = opts || {};
 
   var startedMs = Date.now();

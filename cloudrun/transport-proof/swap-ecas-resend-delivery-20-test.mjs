@@ -13,6 +13,7 @@ const q={getLastRow:()=>queue.length,getRange:(r,c,h)=>range(queue,r,h)};
 const ledger={getLastRow:()=>evidence.length,getRange:(r,c,h)=>range(evidence,r,h),appendRow:x=>evidence.push(x)};
 const props={AMS_ENV:'DEV',V5_SSOT_SPREADSHEET_ID:'dev'};
 const ctx={String,Number,Array,Object,JSON,Date,Error,encodeURIComponent,
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]||''})},
  SpreadsheetApp:{openById:()=>({getSheetByName:()=>q})},
  NotificationConfig_GetQueueSheetName:()=> 'Notification Queue',

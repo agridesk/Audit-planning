@@ -276,6 +276,7 @@ function Lifecycle_emitAuditTrail_(ctx, stampOpt) {
   ctx = ctx || {};
 
   try {
+    Notification20_assertLegacyWriteAuthority_();
     if (typeof managerV5_appendAuditTrailToNotificationQueue_ !== 'function') {
       return { success:true, skipped:true, reason:'audit trail hook unavailable' };
     }

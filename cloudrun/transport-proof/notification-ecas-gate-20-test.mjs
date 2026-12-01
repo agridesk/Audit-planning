@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const source=readFileSync(new URL('../../NotificationEcasChangeCancelGate.js',import.meta.url),'utf8');
+const source='function Notification20_assertLegacyWriteAuthority_() {}\n'+readFileSync(new URL('../../NotificationEcasChangeCancelGate.js',import.meta.url),'utf8');
 const gate=new Function('StatusNotificationBridge_PrepareEcasChangeCancel_','PropertiesService','NotificationConfig_GetEvent','StatusNotificationBridge_GetEcasRecipientEmail_','StatusNotificationBridge_QueueWithLock_',source+';return ECAS20_SubmitVerifiedChangeCancel_;');
 let called=0;
 const prepare=(key,before,after,comment)=>({ok:true,payload:{auditId:after.auditId,eventType:key,ecasComment:comment}});

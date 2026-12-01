@@ -4,6 +4,7 @@
  * runAuditorWeeklyAlertSwap20. Do not run both runners.
  */
 function runAuditorWeeklyAlertSwap20(options) {
+  Notification20_assertLegacyWriteAuthority_();
  options=options||{};
  var props=PropertiesService.getScriptProperties();
  if(String(props.getProperty('AMS_ENV')||'').toUpperCase()!=='DEV')throw Error('SWAP20_WEEKLY_DEV_ONLY');

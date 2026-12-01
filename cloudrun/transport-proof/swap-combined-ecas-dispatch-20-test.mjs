@@ -6,6 +6,7 @@ const p={operationId:'swap-123456',status:'APPLIED',canonicalCommitVerified:true
 const props={AMS_ENV:'DEV',ECAS20_CHANGE_CANCEL_ENABLED:'NO',V5_SSOT_SPREADSHEET_ID:'DEV'};
 let attempts=0;
 const ctx={String,JSON,Date,Error,Array,Object,
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]||''})},
  Swap20Store_read_:()=>p,
  Swap20Journal_history_:()=>[{stage:'PREPARED',payload:{canonical:{headers:['Audit ID','Planning JSON'],rows:[{auditId:'A',values:['A','{}']},{auditId:'B',values:['B','{}']}]}}},{stage:'WRITING'},{stage:'COMMITTED'}],

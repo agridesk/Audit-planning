@@ -25,6 +25,7 @@ function NotificationTestMail20_Preview(eventKey) {
   return {eventKey:key,subject:String(rendered.subject),body:String(rendered.body),htmlBody:String(rendered.htmlBody||'')};
 }
 function NotificationTestMail20_Send(eventKey) {
+  Notification20_assertLegacyWriteAuthority_();
   if(typeof SYS_getEnv_!=='function'||SYS_getEnv_()!=='DEV')throw new Error('DEV_ONLY');
   var cfg=SYS_getConfig_();
   var mode=SYS_getResolvedNotificationMode_();

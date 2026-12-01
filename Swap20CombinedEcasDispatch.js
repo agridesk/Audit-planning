@@ -50,6 +50,7 @@ function Swap20_existingCombinedQueueLocked_(operationId){
  return {row:row,status:String(cells[1]||''),payload:payload};
 }
 function Swap20_tryQueueCombinedEcasLocked_(operationId){
+  Notification20_assertLegacyWriteAuthority_();
  var props=PropertiesService.getScriptProperties();
  if(String(props.getProperty('AMS_ENV')||'').toUpperCase()!=='DEV')throw Error('DEV only ECAS queue');
  if(String(props.getProperty('ECAS20_CHANGE_CANCEL_ENABLED')||'').toUpperCase()!=='YES')

@@ -12,6 +12,7 @@ function run({ lockThrows = false } = {}) {
   const rows = [];
   const sh = { getName: () => 'Q' };
   const ctx = {
+    Notification20_assertLegacyWriteAuthority_: () => {},
     LockService: { getScriptLock: () => {
       if (lockThrows) throw new Error('no lock');
       return { waitLock: () => log.push('lock'), releaseLock: () => log.push('unlock') };

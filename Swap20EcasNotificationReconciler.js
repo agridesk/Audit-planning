@@ -9,6 +9,7 @@
  */
 var SWAP20_ECAS_INTENT_PREFIX_='AMS_SWAP20_ECAS_INTENT_';
 function Swap20_reconcileEcasIntentsLocked_(){
+  Notification20_assertLegacyWriteAuthority_();
   var props=PropertiesService.getScriptProperties();
   if(String(props.getProperty('AMS_ENV')||'').trim().toUpperCase()!=='DEV')
     throw Error('SWAP_ECAS_RECONCILE_DEV_ONLY');

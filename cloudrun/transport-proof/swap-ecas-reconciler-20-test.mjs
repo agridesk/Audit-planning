@@ -29,6 +29,7 @@ mem['AMS_SWAP20_ECAS_INTENT_'+op]=JSON.stringify(intent(op));
 let dispatches=[],response={ok:true,queued:true};
 const props={getProperty:k=>mem[k]||'',getProperties:()=>({...mem})};
 const ctx={String,Number,Date,Object,Array,JSON,Error,
+ Notification20_assertLegacyWriteAuthority_:()=>{},
  PropertiesService:{getScriptProperties:()=>props},
  SpreadsheetApp:{getActiveSpreadsheet:()=>({getId:()=> 'DEV_SSOT'})},
  Swap20_notificationIntentKey_:id=>'AMS_SWAP20_ECAS_INTENT_'+id,

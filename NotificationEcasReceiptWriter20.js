@@ -18,6 +18,7 @@ function ECAS20_receiptSheet_(){
  return sh;
 }
 function RUN_SETUP_ECAS20_RECEIPTS_DEV_20261022(){
+  Notification20_assertLegacyWriteAuthority_();
  if(String(PropertiesService.getScriptProperties().getProperty('AMS_ENV')||'').toUpperCase()!=='DEV')
   throw Error('DEV-only receipt setup');
  var id=String(PropertiesService.getScriptProperties().getProperty('V5_SSOT_SPREADSHEET_ID')||'');

@@ -385,6 +385,7 @@ function RUN_NF_SEND() {
  * ============================================================ */
 
 function nf_queueAndSendSmoke_(testName, purpose, jobs, auditIdPrefix) {
+  Notification20_assertLegacyWriteAuthority_();
   nf_require_('NB_queueNotification_');
   nf_require_('NotificationSender_RunDigest10M');
 
@@ -456,6 +457,7 @@ function nf_queueAndSendSmoke_(testName, purpose, jobs, auditIdPrefix) {
 }
 
 function nf_forceSmokeRowsDue_(auditIdPrefix) {
+  Notification20_assertLegacyWriteAuthority_();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var qName = (typeof NB_getQueueSheetName_ === 'function') ? NB_getQueueSheetName_() : 'Notification Queue';
   var sh = ss.getSheetByName(qName);

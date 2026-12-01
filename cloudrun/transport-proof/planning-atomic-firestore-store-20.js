@@ -6,7 +6,7 @@
  */
 import {createHash} from 'node:crypto';
 import {isValidRotationRealizedAudit20,rotationRealizedAuditDocumentId20} from './rotation-realized-audit-firestore-20.mjs';
-import {validateNotificationPolicy20,notificationPayloadDigest20} from './notification-firestore-runtime-20.js';
+import {validateNotificationPolicy20,notificationPayloadDigest20,notificationCbHeadKey20} from './notification-firestore-runtime-20.js';
 const clone=x=>structuredClone(x);
 const str=x=>String(x??'').trim();
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!=='.'&&x!=='..';
@@ -96,13 +96,21 @@ function claimsFor(blocks,auditorId){
  }
  return [...result.values()].sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
-export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',notificationWriter}={}){
+export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',notificationWriter,extensionJoint}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||'')||typeof getToken!=='function'||!validId(prefix)||!databaseId)throw Error('PLANNING_FIRESTORE_CONFIG_INVALID');
  const base='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
  if(notificationWriter!==undefined&&typeof notificationWriter!=='function')throw Error('PLANNING_NOTIFICATION_WRITER_INVALID');
+ if(extensionJoint&&(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'||
+    typeof notificationWriter!=='function'||typeof extensionJoint.stage!=='function'||
+    typeof extensionJoint.settle!=='function'||typeof extensionJoint.preflight!=='function'))
+  throw Error('EXT_JOINT_DEV_AUTHORITY_REQUIRED');
  const coll={audit:prefix+'_audits',claim:prefix+'_claims',outbox:prefix+'_outbox',rotation:'ams_rotation_realized_audit_events_20_dev',
   notification:prefix+'_notifications',notificationPolicy:prefix+'_notification_policy',
-  notificationDigestHead:prefix+'_notification_digest_heads',notificationCommunication:prefix+'_notification_communications'};
+  notificationDigestHead:prefix+'_notification_digest_heads',notificationCommunication:prefix+'_notification_communications',
+  notificationCbHead:prefix+'_notification_cb_heads',
+  extensionObligation:'ams_scope_extension_20_dev_obligation',extensionContext:'ams_scope_extension_20_dev_auditcontext',
+  extensionEvent:'ams_scope_extension_20_dev_event',extensionOutbox:'ams_scope_extension_20_dev_outbox',
+  referenceMeta:'ams_reference_20_dev_meta',referenceCompany:'ams_reference_20_dev_companies'};
  const doc=(type,id)=>{if(!coll[type]||!validId(id))throw Error('PLANNING_FIRESTORE_ID_INVALID');return base+'/'+coll[type]+'/'+encodeURIComponent(id)};
  // Firestore Write.update.name / Write.delete require a resource name, not an HTTP URL.
  const writeName=(type,id)=>{
@@ -305,10 +313,16 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     if(!existing||existing.auditId!==auditId)throw Error('PLANNING_EXISTING_CLAIM_CORRUPT');
    }
    const nextRevision=expectedRevision+1,now=new Date().toISOString();
-   const canonical={auditId,revision:nextRevision,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),claimIds:newIds,pendingOperationId:operationId,updatedAt:now,lastOperationId:operationId};
+   const joint=extensionJoint&&['EXT_APPLY','EXT_UNDO'].includes(action)
+    ?await extensionJoint.stage(tx,{operationId,auditId,actorId,action,snapshot:nextSnapshot,previousAudit:old.value}):null;
+   if(nextSnapshot.scopeExtensionJoint&&!joint)throw Error('EXT_JOINT_OWNER_REQUIRED');
+   const auditSnapshot=clone(nextSnapshot);
+   if(joint){delete auditSnapshot.scopeExtensionJoint;delete auditSnapshot.scopeExtension.obligationChanges;}
+   const canonical={auditId,revision:nextRevision,snapshot:auditSnapshot,auditorId:auditorId||null,blocks:clone(blocks),claimIds:newIds,pendingOperationId:operationId,updatedAt:now,lastOperationId:operationId};
    const outbox={auditId,operationId,actorId,action,revision:nextRevision,requestDigest,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),state:'PENDING',createdAt:now};
+   if(joint){const {notification,...source}=joint;outbox.scopeExtensionCommit=source;}
    if(notificationWriter)outbox.notificationContract=await notificationWriter(tx,{operationId,auditId,action,auditorId,
-    snapshot:nextSnapshot,previousAudit:old.value,createdAt:now});
+    snapshot:nextSnapshot,previousAudit:old.value,createdAt:now,actorId,extension:joint});
    tx.set('audit',auditId,canonical);
    for(const id of oldIds.filter(id=>!newIds.includes(id)))tx.remove('claim',id);
    for(const c of nextClaims)tx.set('claim',c.claimId,{...c,auditId,revision:nextRevision,operationId});
@@ -489,6 +503,10 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     if(!row||row.value.pendingOperationId!==operationId||row.value.revision!==item.revision)throw Error('PLANNING_MULTI_PROJECTION_STATE_CONFLICT');
    }
    const now=new Date().toISOString();
+   if(outbox.value.scopeExtensionCommit){
+    if(!extensionJoint)throw Error('EXT_JOINT_OWNER_REQUIRED');
+    await extensionJoint.settle(tx,outbox.value,proof);
+   }
    for(const item of related){
     const row=audited.get(item.auditId);
     tx.set('audit',item.auditId,{...row.value,pendingOperationId:null,lastProjectedOperationId:operationId,lastProjectedAt:now});
@@ -535,6 +553,12 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
      members.push(value);
     }
     const communications=new Map();
+    for(const member of members)if(next.state==='SENT'&&/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(member.event)){
+     const key=notificationCbHeadKey20(member.payload.obligationId),head=(await tx.get('notificationCbHead',key))?.value;
+     if(!head||head.latestEventId!==member.id)throw Error('NOTIFICATION_CB_HEAD_RECEIPT_CONFLICT');
+     tx.set('notificationCbHead',key,{...head,deliveredState:member.payload.stateAfter,
+      deliveredEventId:member.id,deliveryMode:member.deliveryMode,receipt:next.receipt,finishedAt:next.finishedAt});
+    }
     for(const member of members)if(next.state==='SENT'&&/^ECAS_AUDIT_(APPROVAL|CHANGED)_DIGEST$/.test(member.event)){
      await tx.get('notificationCommunication',member.auditId);
      communications.set(member.auditId,{notificationId:member.id,auditId:member.auditId,auditorUid:member.auditorUid,
@@ -571,6 +595,13 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   return {entries,nextPageToken:data.nextPageToken||null};
  }
  async function readNotificationCommunication(auditId){return clone((await get('notificationCommunication',auditId))?.value??null);}
- return Object.freeze({readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain,
+ async function preflightScopeExtension({actor,body}){
+  if(!extensionJoint)throw Error('EXT_JOINT_OWNER_REQUIRED');
+  const previous=await readAudit(body.auditId);
+  if(!previous||previous.pendingOperationId||previous.snapshot?.status!=='Pending Planning')
+   throw Error('EXT_JOINT_PLANNING_CONTEXT_REQUIRED');
+  return extensionJoint.preflight({read:get,previous,actor,body});
+ }
+ return Object.freeze({readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain,preflightScopeExtension,
   readNotification,readNotificationPolicy,changeNotification,listNotifications,readNotificationCommunication});
 }

@@ -41,6 +41,7 @@ import {createPlanningFirestoreAuthority} from './planning-firestore-authority-2
 import {createPlanningDistributedGate} from './planning-distributed-gate-20.js';
 import {createPlanningOutboxReconciler} from './planning-outbox-reconciler-20.js';
 import {createPlanningAtomicFirestoreStore} from './planning-atomic-firestore-store-20.js';
+import {createPlanningScopeExtensionJoint20} from './planning-scope-extension-joint-20.mjs';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
 import {assertGasPlanningPreview20,normalizeGasPlanningRequest20,resolveGasPlanningManager20,resolveGasPlanningTarget20} from './planning-gas-bridge-20.mjs';
 import {createAtomicSelfPlanningService20} from './planning-atomic-self-planning-service-20.js';
@@ -215,7 +216,27 @@ if(compositionWriteRequested&&(!runtime.isDev||!planningAtomicEnabled||
 const planningAtomicPrepEnabled=runtime.isDev&&process.env.AMS_DEV_ATOMIC_PREFLIGHT_ENABLED==='true';
 validatePlanningAtomicRuntime20({enabled:planningAtomicEnabled,legacyWriterRetired:process.env.AMS_GAS_LIFECYCLE_WRITER_RETIRED_VERIFIED==='true',managerOwnerShared:process.env.AMS_MANAGER_LIFECYCLE_OWNER_SHARED_VERIFIED==='true',backfillParityVerified:process.env.AMS_DEV_ATOMIC_BACKFILL_PARITY_VERIFIED==='true',liveWriterRouteParityVerified:process.env.AMS_DEV_ATOMIC_LIVE_WRITER_ROUTE_PARITY_VERIFIED==='true',otherAuthorityEnabled:planningAuthorityEnabled,deferredManagementRoutes:planningAtomicDeferredManagementRoutes20});
 const planningAtomicStore=(planningAtomicEnabled||planningAtomicPrepEnabled)?createPlanningAtomicFirestoreStore({projectId:project,getToken,
- ...(notificationFirestoreEnabled?{notificationWriter:createNotificationCommitWriter20({render:renderFrozenPlanningNotification20})}:{})}):null;
+ ...(notificationFirestoreEnabled?{notificationWriter:createNotificationCommitWriter20({render:renderFrozenPlanningNotification20}),
+  extensionJoint:createPlanningScopeExtensionJoint20({env:process.env,readProjection:async({body,previous})=>{
+   const url=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(spreadsheet)+'/values:batchGet');
+   for(const range of ['Audit planning!A1:BW2000','Audit_Obligations!A1:AZ2000'])url.searchParams.append('ranges',range);
+   url.searchParams.set('valueRenderOption',body.sourceValueRenderOption);
+   url.searchParams.set('dateTimeRenderOption','FORMATTED_STRING');
+   const response=await fetch(url,{headers:{authorization:'Bearer '+await getToken()},signal:AbortSignal.timeout(12000)});
+   if(!response.ok)throw Error('EXT_JOINT_PROJECTION_READ_FAILED');
+   const tables=(await response.json()).valueRanges;
+   const select=(index,key,id)=>{
+    const values=tables?.[index]?.values;
+    if(!Array.isArray(values)||!values.length||values.length>=2000)throw Error('EXT_JOINT_PROJECTION_SOURCE_INCOMPLETE');
+    const headers=values[0].map(value=>String(value).trim()),column=headers.indexOf(key);
+    if(column<0)throw Error('EXT_JOINT_PROJECTION_SCHEMA_INVALID');
+    const matches=values.map((row,i)=>({row,sourceRow:i+1})).slice(1).filter(item=>item.row[column]===id);
+    if(matches.length!==1)throw Error('EXT_JOINT_PROJECTION_IDENTITY_AMBIGUOUS');
+    return {headers,...matches[0]};
+   };
+   return {planning:select(0,'Audit ID',previous.auditId),
+    obligation:select(1,'Obligation_ID',body.obligationId)};
+  }})}:{})}):null;
 if(notificationFirestoreEnabled)validateNotificationPolicy20(await planningAtomicStore.readNotificationPolicy());
 if(notificationFirestoreEnabled)setNotificationCanonicalSource20(createNotificationCanonicalReadSource20(planningAtomicStore));
 const notificationWorker=notificationFirestoreEnabled?createNotificationWorker20({store:planningAtomicStore,
@@ -513,11 +534,11 @@ const planningAtomicNotificationScalar=planningAtomicEnabled?createAtomicNotific
   ?notificationGasCall(actor,'updateRule',{ruleKey:key,value,expected})
   :notificationGasCall(actor,'updateDevMode',{mode:value,expected})
 }):null;
-const planningAtomicExtension=planningAtomicEnabled?createAtomicExtensionService20({
+const planningAtomicExtensionService=planningAtomicEnabled?createAtomicExtensionService20({
  store:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,
  preflight:async({actor,body})=>{
-  if(notificationFirestoreEnabled)throw Error('NOTIFICATION_CB_DIGEST_NOT_MIGRATED');
+  if(notificationFirestoreEnabled)return planningAtomicStore.preflightScopeExtension({actor,body});
   const response=await fetch('http://127.0.0.1:'+(port+9)+'/api/v1/manager/extension-obligation-command',{
    method:'POST',redirect:'manual',
    headers:{'content-type':'application/json',cookie:String(actor.cookie||''),
@@ -530,6 +551,9 @@ const planningAtomicExtension=planningAtomicEnabled?createAtomicExtensionService
   return payload;
  }
 }):null;
+const planningAtomicExtension=planningAtomicEnabled?(notificationFirestoreEnabled
+ ?withNotificationPostCommitDispatch20(planningAtomicExtensionService,{store:planningAtomicStore,worker:notificationWorker})
+ :planningAtomicExtensionService):null;
 const planningAtomicSelfPlanning=planningAtomicEnabled?createAtomicSelfPlanningService20({
  store:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  preflight:async({actor,body})=>{
@@ -2518,6 +2542,9 @@ http.createServer(async(req,res)=>{
     res.writeHead(actor?403:401,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({success:false,error:'MANAGER_SESSION_REQUIRED'}));return;
    }
+   if(notificationFirestoreEnabled&&!(await getPlanningRoster()).some(record=>
+    record.role==='manager'&&record.active!==false&&record.auditorId===actor.auditorId))
+    throw Error('EXT_CANONICAL_MANAGER_UID_REQUIRED');
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8192)throw Error('EXT_ATOMIC_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('EXT_ATOMIC_BODY_INVALID');}
    const result=await planningAtomicExtension.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body});

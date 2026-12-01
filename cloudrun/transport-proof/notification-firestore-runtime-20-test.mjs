@@ -9,7 +9,12 @@ import {createPlanningMultiLifecycleService} from './planning-multi-lifecycle-se
 import {createNotificationCommitWriter20,createNotificationAppendRouter20,createNotificationWorker20,
  createResendNotificationTransport20,notificationOwnerEnabled20,notificationRowId20,
  NOTIFICATION_CONTRACT_20,notificationPayloadDigest20,withNotificationPostCommitDispatch20} from './notification-firestore-runtime-20.js';
-import {buildDirectAuditorAcceptSheets20} from './auditor-accept-direct-sheets-20.mjs';
+import {buildDirectAuditorAcceptSheets20,directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
+import {createPlanningScopeExtensionJoint20} from './planning-scope-extension-joint-20.mjs';
+import {createAtomicExtensionService20} from './planning-atomic-extension-service-20.js';
+import {createScopeExtensionFirestoreStore20} from './model-c-scope-extension-firestore-store-20.mjs';
+import {createScopeExtensionSheetsProjector20} from './model-c-scope-extension-sheets-projector-20.mjs';
+import {createPlanningAtomicRecovery} from './planning-atomic-recovery-20.js';
 import {renderFrozenPlanningNotification20} from './notification-frozen-renderer-20.js';
 import {notificationRendererSources20} from './notification-renderer-build-20.mjs';
 import {setNotificationCanonicalSource20,createNotificationCanonicalReadSource20,
@@ -38,7 +43,7 @@ function fakeFirestore(){
   put(key,value){docs.set(prefix+key,{name:prefix+key,fields:{payload:encode(value)},updateTime:'v'+(++revision)});},
   async fetch(url,init={}){
    assert.match(url,/^https:\/\/firestore\.googleapis\.com\//,'No real or non-Firestore I/O');
-   db.calls.push({url,method:init.method});
+   db.calls.push({url,method:init.method,body:init.body?JSON.parse(init.body):undefined});
    const path=decodeURIComponent(new URL(url).pathname).slice('/v1/'.length),input=init.body&&JSON.parse(init.body);
    if(path.endsWith(':beginTransaction')){
     const tx='tx'+(++transactionId);transactions.set(tx,clone(docs));return response(200,{transaction:tx});
@@ -336,6 +341,7 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
   if(terminal){row[1]='';row[3]='';}
   const next={...current.snapshot,row,status:afterStatus,
    assignedTo:terminal?'':current.snapshot.assignedTo,
+   ...(action==='COMPLETE'?{hoursDedicated:1}:{}),
    sourceRevision:createHash('sha256').update(current.snapshot.sourceRevision+action).digest('hex').slice(0,24)};
   const make=(event,payload,recipient='',trail=false)=>[
    new Date().toISOString().slice(0,16),trail?'AUDIT_TRAIL':'PENDING',event,recipient,'audit-1','Example',event,'Body',0,'',
@@ -440,7 +446,7 @@ for(const [approval,nextAction] of [['APPROVE','CANCEL'],['APPROVE','REJECT'],['
  const correction=createRealizedHoursAtomicService20({
   store:f.store,notificationFree:true,signingKey:'fake-test-key',
   gate:{acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:()=>assert.fail('Unexpected uncertainty')},
-  readLog:async()=>clone(archive),roster:async()=>[{role:'manager',active:true,email:'manager@example.test'}],
+  readLog:async()=>clone(archive),roster:async()=>[{role:'manager',active:true,auditorId:'manager-1',email:'manager@example.test'}],
   prepareProjection:createRealizedHoursBatchProjector20({
    notificationFree:true,readArchive:async()=>({state:written?'MATCH':'READY',detail:[]}),
    readTrail:()=>assert.fail('Administrative correction must not read the canonical or legacy notification queue'),
@@ -693,4 +699,212 @@ for(const alteration of ['wrong-uid','wrong-schedule','missing-followup','missin
   {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'SHEETS'});
  assert.equal(legacyReads,1);
 }
-console.log('Firestore notification runtime: PLAN/APPROVE/ACCEPT/CANCEL/REJECT/COMPLETE, notification-free realized-hours journal, canonical policy/receipt reads, digest aggregation/CAS/crash recovery, Resend 409 uncertainty, replay, UID/provenance, legacy-off and zero notification Sheets I/O passed');
+async function extensionFixture({afterProof,failProjection=false,cbId='ECAS',disabled=false}={}){
+ const db=fakeFirestore(),p=clone(lifecyclePolicy);
+ p.certificationBodies=[['Certification_Body_ID','Display_Name','Active','Notification_Email','Email_Verified','Notification_Enabled'],
+  [cbId,'Certification body',true,'cb@example.test',true,true]];
+ p.cbTemplates=[['TEMPLATE_KEY','ACTIVE','SUBJECT_TEMPLATE','TEXT_BODY'],
+  ['CB_EXTENSION_NOTIFICATION',true,'Extension {{COMPANY_NAME}}','{{MPS_NUMBER}} {{ACTION_DESCRIPTION}} {{EFFECTIVE_EXPIRY}}']];
+ for(const event of ['CB_EXTENSION_APPLIED','CB_EXTENSION_UNDONE'])p.eventConfigs[event]={
+  active:!disabled,sendEmail:true,logOnly:false,bufferMinutes:10,
+  templateFamily:cbId==='ECAS'?'EXTERNAL_OPERATIONAL':'CB_EXTENSION_TEMPLATE',
+  fromEmail:p.fromEmail,fromName:p.fromName,replyTo:p.replyTo};
+ db.put('ams_planning_20_dev_notification_policy/active',p);
+ const context={auditId:'audit-1',companyUid:'company-1',lifecycleStatus:'PENDING_PLANNING',
+  revision:0,writerFenceVerified:true,obligationIds:['ob-1'],
+  policyByScope:{GAP:{extensionMonths:3,planningFromMonths:-1,planningToMonths:1,
+   certificationBodyId:cbId,scopeName:'GAP'}}};
+ const obligation={obligationId:'ob-1',auditId:'audit-1',companyUid:'company-1',scopeCode:'GAP',
+  certificationBodyId:cbId,linkState:'ACTIVE',triggerSource:'ANNUAL',expiryManaged:true,revision:0,
+  pendingProjectionId:'',baseExpiry:'2027-01-31',effectiveExpiry:'2027-01-31',
+  windowFrom:'2027-01-01',windowTo:'2027-02-28',extensionApplied:false,extensionMetadata:''};
+ db.put('ams_scope_extension_20_dev_auditcontext/audit-1',context);
+ db.put('ams_scope_extension_20_dev_obligation/ob-1',obligation);
+ db.put('ams_reference_20_dev_meta/companies',{revision:1,stale:false,headers:['Company_UID','Number','Name']});
+ db.put('ams_reference_20_dev_companies/company-1',{key:'company-1',cells:['company-1','MPS-123','Genuine FS company']});
+ const source={
+  planning:{headers:['Audit ID','Auditor_UID','Status','Extension applied','Extended Expiration Date','Planning window from','Planning window to','Company_UID'],
+   row:['audit-1','','Pending Planning','','2027-01-31','2027-01-01','2027-02-28','company-1'],sourceRow:2},
+  obligation:{headers:['Obligation_ID','Company_UID','ScopeCode','Extension_Applied','Extension_Metadata_JSON','Effective_Expiry_Date','Planning_Window_From','Planning_Window_To'],
+   row:['ob-1','company-1','GAP','','','2027-01-31','2027-01-01','2027-02-28'],sourceRow:2}};
+ const env={AMS_RUNTIME_ENV:'DEV',K_SERVICE:'ams-fase12-dev',AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED:'true',
+  AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',AMS_SCOPE_EXTENSION_AUTHORITY:'FIRESTORE',
+  AMS_SCOPE_EXTENSION_MIGRATION_VERIFIED:'true',AMS_SCOPE_EXTENSION_WRITER_FENCE_VERIFIED:'true'};
+ const store=createPlanningAtomicFirestoreStore({projectId:'audit-management-system-dev',getToken:async()=>'fake',
+  fetchImpl:db.fetch,notificationWriter:createNotificationCommitWriter20({render:renderFrozenPlanningNotification20}),
+  extensionJoint:createPlanningScopeExtensionJoint20({env,readProjection:async()=>clone(source)})});
+ await store.seed({auditId:'audit-1',auditorId:null,blocks:[],snapshot:{auditId:'audit-1',status:'Pending Planning',
+  sourceRow:2,headers:source.planning.headers,row:source.planning.row,
+  sourceRevision:directLifecycleRowRevision20(source.planning.headers,source.planning.row)}});
+ let holder=null;
+ const gate={acquire:async({operationId})=>(holder={operationId,token:'gate',state:'ACTIVE',acquiredAt:new Date().toISOString()}),
+  read:async()=>({holder}),release:async()=>{holder=null;},
+  uncertain:async()=>{holder={...holder,state:'UNCERTAIN',uncertainAt:new Date(Date.now()-31*60000).toISOString()};}};
+ const projector={
+  apply:async({plan})=>{
+   for(const write of plan.projectionWrites){
+    const match=/^(Audit planning|Audit_Obligations)!([A-Z]+)2:/.exec(write.range);
+    const col=[...match[2]].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1;
+    source[match[1]==='Audit planning'?'planning':'obligation'].row[col]=write.values[0][0];
+   }
+   if(failProjection)throw Error('INJECTED_PROJECTION_ACK_LOST');
+  },
+  inspect:async plan=>({state:plan.projectionWrites.every(write=>{
+   const match=/^(Audit planning|Audit_Obligations)!([A-Z]+)2:/.exec(write.range);
+   const col=[...match[2]].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1;
+   return source[match[1]==='Audit planning'?'planning':'obligation'].row[col]===write.values[0][0];
+  })?'MATCH':'OTHER',detail:[]})
+ };
+ const appendProjector=createNotificationAppendRouter20({store,legacy:{
+  apply:()=>assert.fail('No legacy CB/notification canonical writes'),
+  inspect:()=>assert.fail('No legacy CB/notification canonical reads')}});
+ const service=createAtomicExtensionService20({store,gate,projector,appendProjector,
+  preflight:async input=>{const proof=await store.preflightScopeExtension(input);await afterProof?.(db);return proof;}});
+ const actor={role:'manager',auditorId:'manager-1'},body={auditId:'audit-1',companyUid:'company-1',
+  obligationId:'ob-1',command:'apply',requestId:'ext-request-1'};
+ const read=key=>decode(db.docs.get('projects/audit-management-system-dev/databases/(default)/documents/'+key).fields.payload);
+ return {db,store,service,actor,body,read,gate,projector,appendProjector,env,source};
+}
+for(const cbId of ['ECAS','OTHER_CB']){
+ const f=await extensionFixture({cbId}),before=f.db.calls.length;
+ const saved=await f.service.commit({actor:f.actor,body:f.body});
+ const commits=f.db.calls.slice(before).filter(call=>call.url.endsWith(':commit'));
+ assert.equal(commits.length,2,'One business commit, then one joint projection settlement');
+ const names=commits[0].body.writes.map(write=>write.update?.name);
+ for(const collection of ['ams_planning_20_dev_audits','ams_planning_20_dev_outbox','ams_planning_20_dev_notifications',
+  'ams_scope_extension_20_dev_obligation','ams_scope_extension_20_dev_event',
+  'ams_scope_extension_20_dev_outbox','ams_scope_extension_20_dev_auditcontext'])
+  assert.ok(names.some(name=>name?.includes('/'+collection+'/')),collection+' participates in the SAME commit');
+ const source=await f.store.readOutbox(saved.operationId),joint=source.scopeExtensionCommit;
+ assert.equal(joint.eventId,'ext-request-1');
+ assert.equal(f.read('ams_scope_extension_20_dev_obligation/ob-1').pendingProjectionId,'');
+ assert.equal(f.read('ams_scope_extension_20_dev_auditcontext/audit-1').pendingProjectionId,'');
+ assert.equal(f.read('ams_scope_extension_20_dev_outbox/ext-request-1').state,'PROJECTED');
+ assert.equal((await f.store.readAudit('audit-1')).snapshot.scopeExtensionJoint,undefined);
+ const entry=await f.store.readNotification(source.notificationContract.entries[0].id);
+ assert.equal(entry.event,'CB_EXTENSION_APPLIED');assert.equal(entry.auditorUid,undefined);
+ assert.equal(entry.payload.auditorUid,undefined);assert.equal(entry.payload.actorUid,'manager-1');
+ assert.equal(entry.payload.extensionDetails.MPS_NUMBER,'MPS-123');
+ assert.equal(entry.payload.company,'Genuine FS company');
+ const group=await f.store.readNotification(entry.deliveryId);let sends=0,clock=group.dueAt+1;
+ assert.match(group.envelope.text,/MPS-123/);
+ const worker=createNotificationWorker20({store:f.store,now:()=>clock,
+  send:async()=>{sends++;return providerReceipt;}});
+ assert.equal((await worker.run(group.id)).state,'SENT');
+ assert.equal((await worker.run(group.id)).replayed,true);assert.equal(sends,1);
+ assert.equal((await f.service.commit({actor:f.actor,body:f.body})).idempotent,true);
+ const undone=await f.service.commit({actor:f.actor,body:{...f.body,command:'undo',requestId:'ext-request-2'}});
+ const undoSource=await f.store.readOutbox(undone.operationId),undoEntry=await f.store.readNotification(undoSource.notificationContract.entries[0].id);
+ assert.equal(undoEntry.event,'CB_EXTENSION_UNDONE');assert.equal(undoEntry.state,'BUFFERED');
+ clock=(await f.store.readNotification(undoEntry.deliveryId)).dueAt+1;
+ assert.equal((await worker.run(undoEntry.deliveryId)).state,'SENT');assert.equal(sends,2);
+}
+{
+ const f=await extensionFixture(),saved=await f.service.commit({actor:f.actor,body:f.body});
+ const original=(await f.store.listNotifications()).entries.find(entry=>entry.kind==='DIGEST');
+ const undo=await f.service.commit({actor:f.actor,body:{...f.body,command:'undo',requestId:'ext-request-undo'}});
+ const source=await f.store.readOutbox(undo.operationId),entry=await f.store.readNotification(source.notificationContract.entries[0].id);
+ assert.equal(entry.state,'SUPPRESSED');assert.equal(entry.reason,'NO_NET_STATE_CHANGE');
+ assert.equal((await f.store.readNotification(original.id)).state,'SUPERSEDED');
+ const worker=createNotificationWorker20({store:f.store,now:()=>original.dueAt+1,
+  send:()=>assert.fail('Apply followed by undo before delivery must not send')});
+ assert.equal((await worker.run(original.id)).state,'SUPERSEDED');
+ assert.ok(saved.operationId);
+}
+for(const mutate of [
+ db=>db.put('ams_reference_20_dev_companies/company-1',{key:'company-1',cells:['company-1','','No MPS']}),
+ db=>{const key='ams_scope_extension_20_dev_obligation/ob-1';
+  const raw=[...db.docs.values()].find(doc=>doc.name.endsWith('/'+key));db.put(key,{...decode(raw.fields.payload),effectiveExpiry:''});}
+]){
+ const f=await extensionFixture();mutate(f.db);const calls=f.db.calls.length;
+ await assert.rejects(()=>f.service.commit({actor:f.actor,body:f.body}),/FIRESTORE_COMPANY_NUMBER_REQUIRED|EXT_SNAPSHOT_DATE_INVALID/);
+ assert.equal((await f.store.readAudit('audit-1')).revision,0);
+ assert.equal(f.db.calls.slice(calls).filter(call=>call.url.endsWith(':commit')).length,0);
+}
+for(const kind of ['obligation','auditcontext']){
+ const f=await extensionFixture({afterProof:db=>{
+  const key='ams_scope_extension_20_dev_'+kind+'/'+(kind==='obligation'?'ob-1':'audit-1');
+  const raw=[...db.docs.values()].find(doc=>doc.name.endsWith('/'+key)),value=decode(raw.fields.payload);
+  db.put(key,{...value,revision:value.revision+1});
+ }});
+ const before=f.db.calls.length;
+ await assert.rejects(()=>f.service.commit({actor:f.actor,body:f.body}),/EXT_JOINT_STALE_CONTEXT_OR_OBLIGATION|EXT_REVISION_OR_PROJECTION_CONFLICT/);
+ assert.equal((await f.store.readAudit('audit-1')).revision,0);
+ assert.equal(f.db.calls.slice(before).filter(call=>call.url.endsWith(':commit')).length,0);
+}
+{
+ const f=await extensionFixture({disabled:true});
+ const saved=await f.service.commit({actor:f.actor,body:f.body}),source=await f.store.readOutbox(saved.operationId);
+ const entry=await f.store.readNotification(source.notificationContract.entries[0].id);
+ assert.equal(entry.state,'SUPPRESSED');assert.equal(entry.reason,'EVENT_POLICY_SUPPRESSED');
+}
+{
+ const f=await extensionFixture(),key='ams_planning_20_dev_notification_policy/active',p=f.read(key);
+ p.certificationBodies[1][5]=false;f.db.put(key,p);
+ const saved=await f.service.commit({actor:f.actor,body:f.body}),source=await f.store.readOutbox(saved.operationId);
+ const entry=await f.store.readNotification(source.notificationContract.entries[0].id);
+ assert.equal(entry.state,'SUPPRESSED');assert.equal(entry.reason,'CB_POLICY_SUPPRESSED');
+}
+{
+ const f=await extensionFixture(),saved=await f.service.commit({actor:f.actor,body:f.body});
+ const source=await f.store.readOutbox(saved.operationId),entry=await f.store.readNotification(source.notificationContract.entries[0].id);
+ const group=await f.store.readNotification(entry.deliveryId);
+ const worker=createNotificationWorker20({store:f.store,now:()=>group.dueAt+1,
+  send:async()=>{throw Object.assign(Error('AMBIGUOUS_PROVIDER'),{deliveryUnconfirmed:true});}});
+ assert.equal((await worker.run(group.id)).state,'UNCERTAIN');
+ const before=await f.store.readAudit('audit-1');
+ await assert.rejects(()=>f.service.commit({actor:f.actor,body:{...f.body,command:'undo',requestId:'blocked-undo'}}),
+  /NOTIFICATION_CB_PRIOR_DELIVERY_UNRESOLVED/);
+ assert.deepEqual(await f.store.readAudit('audit-1'),before);
+ assert.equal(f.read('ams_scope_extension_20_dev_obligation/ob-1').extensionApplied,true);
+}
+{
+ const f=await extensionFixture({failProjection:true});
+ await assert.rejects(()=>f.service.commit({actor:f.actor,body:f.body}),/INJECTED_PROJECTION_ACK_LOST/);
+ const [out]=(await f.store.listOutbox()).entries;
+ assert.equal(out.state,'UNCERTAIN');
+ assert.equal((await f.store.readAudit('audit-1')).pendingOperationId,out.operationId);
+ assert.equal(f.read('ams_scope_extension_20_dev_obligation/ob-1').pendingProjectionId,'ext-request-1');
+ const independent=createScopeExtensionFirestoreStore20({projectId:'audit-management-system-dev',getToken:async()=>'fake',
+  fetchImpl:f.db.fetch,migrationVerified:true,writerFenceVerified:true});
+ const project=createScopeExtensionSheetsProjector20({cutoverVerified:true,store:independent,
+  sheets:{readRows:()=>assert.fail('Independent projector must reject before any Sheets read'),writeCells:()=>assert.fail()}});
+ await assert.rejects(()=>project('ext-request-1'),/EXT_PROJECTION_OWNED_BY_PLANNING/);
+ await assert.rejects(()=>independent.markProjected({obligationId:'ob-1',operationId:'ext-request-1',
+  proof:{verified:true,obligationId:'ob-1',operationId:'ext-request-1',rowHash:'a'.repeat(64)}}),/EXT_PROJECTION_OWNED_BY_PLANNING/);
+ const incomplete=createPlanningAtomicRecovery({store:f.store,projector:{inspect:async()=>({state:'OTHER'})},
+  appendProjector:f.appendProjector,gate:f.gate});
+ assert.equal((await incomplete.recoverOne(out)).state,'UNRESOLVED');
+ assert.equal(f.read('ams_scope_extension_20_dev_obligation/ob-1').pendingProjectionId,'ext-request-1');
+ const recovery=createPlanningAtomicRecovery({store:f.store,projector:f.projector,appendProjector:f.appendProjector,gate:f.gate});
+ assert.equal((await recovery.recoverOne(out)).state,'PROJECTED');
+ assert.equal((await f.store.readAudit('audit-1')).pendingOperationId,null);
+ assert.equal(f.read('ams_scope_extension_20_dev_obligation/ob-1').pendingProjectionId,'');
+ assert.equal(f.read('ams_scope_extension_20_dev_auditcontext/audit-1').pendingProjectionId,'');
+ assert.equal(f.read('ams_scope_extension_20_dev_outbox/ext-request-1').state,'PROJECTED');
+ const entry=await f.store.readNotification(out.notificationContract.entries[0].id),group=await f.store.readNotification(entry.deliveryId);
+ const worker=createNotificationWorker20({store:f.store,now:()=>group.dueAt+1,send:async()=>providerReceipt});
+ assert.equal((await worker.run(group.id)).state,'SENT','The sole joint recovery releases the actual send barrier');
+ assert.equal((await recovery.recoverOne(await f.store.readOutbox(out.operationId))).state,'SKIPPED');
+}
+{
+ const f=await extensionFixture();
+ f.env.AMS_SCOPE_EXTENSION_MIGRATION_VERIFIED='false';
+ await assert.rejects(()=>f.service.commit({actor:f.actor,body:f.body}),/EXT_JOINT_OWNER_FENCES_REQUIRED/);
+ assert.equal((await f.store.readAudit('audit-1')).revision,0);
+}
+{
+ const f=await extensionFixture();
+ const row=f.source.obligation.row;
+ for(const col of [5,6,7])row[col]=(Date.parse(row[col])-Date.UTC(1899,11,30))/86400000;
+ row[3]=false;
+ assert.equal((await f.service.commit({actor:f.actor,body:f.body})).success,true,
+  'Sheets numeric date/checkbox cells are projection evidence, never expiry authority');
+}
+{
+ const f=await extensionFixture(),key='ams_scope_extension_20_dev_auditcontext/audit-1',context=f.read(key);
+ delete context.revision;f.db.put(key,context);
+ assert.equal((await f.service.commit({actor:f.actor,body:f.body})).success,true,
+  'Existing context schemas use genuine Firestore updateTime, not an invented starting revision');
+}
+console.log('Firestore notification runtime: lifecycle/COMPLETE/realized hours and joint canonical CB extension apply/undo, receipts, atomic ownership/recovery, stale/missing provenance, legacy-off passed');

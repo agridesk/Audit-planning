@@ -70,15 +70,32 @@ completionreplay/UID-conflict en aansluitende notification-vrije urencorrectie,
 de werkelijke R4 APPROVE-payload, digestaggregatie, policy/UID/provenance,
 claimconcurrentie, membershipraces, providerfouten, receiptverlies en restart.
 Een expliciete genuine-receiptfixture test followupvalidatie, niet echte DIRECT-mail.
-OPEN: CB-extension-/overige niet-ondersteunde intake blijft fail-closed.
-De bestaande scope-extensionstore bezit een eigen runAtomic/obligationrevision/
-pendingProjectionId/outbox. Een gezamenlijke planningtransactie vereist staging
-van DIEZELFDE obligationstore en gezamenlijke projectieafwikkeling/recovery;
-geen tweede obligationkopie of authority in de planning-audit. De legacy EXT-
-preflight gebruikt bovendien andere provenancevelden en verbiedt de scope-
-Firestore-ownerflags. Deze bronkoppeling ontbreekt nog: geen Sheets-expiry als
-historische waarheid, geen claim dat uitsluitend provisioning resteert. Dit is
-geen volledige migratie van alle completion/extension/realized-hoursflows.
+Gewone canonical CB-extension apply/undo gebruikt nu de staging van DEZELFDE
+scope-extensionstore binnen de planningtransactie: obligationrevision/context,
+immutable extensionevent/outbox, planning/outbox en frozen notificationintake
+worden samen gecontroleerd/gecommit. planScopeExtension20 levert de bestaande
+canonical provenance; geen tweede obligation-authority in de planning-audit.
+Gezamenlijke markProjected en bestaande planningrecovery wissen beide pending-
+markers atomair. De oude onafhankelijke extensionprojector/writer weigert deze
+PLANNING_ATOMIC-records. Legacy isolatedExtDirect20-fences blijven ongewijzigd.
+Het nieuwe pad vereist ook AMS_SCOPE_EXTENSION_AUTHORITY=FIRESTORE en beide
+bestaande scope migration-/writer-fence-verificaties, genuine contextrevision
+en Firestore Companies.Number; ontbrekende context/expiry/Number stopt VOOR
+businesscommit. De context-policy koppelt ScopeCode aan certificationBodyId.
+Notificationpolicy bevat certificationBodies (bestaande registrykolommen);
+andere CB's gebruiken cbTemplates (bestaande templatekolommen). Geen CB-
+registry/template/outbox-Sheetsreads voor beslissingen. Alleen de negen oude
+projectiecellen worden nog gecontroleerd/geprojecteerd, inclusief typed dates.
+CB-intents gebruiken Company_UID/Obligation_ID en actorUid apart; zonder
+toegewezen auditor wordt GEEN Auditor_UID verzonnen. ECAS en andere CB's volgen
+de bestaande renderers/templates en minimaal tien minuten buffering. Een
+apply/undo zonder nettoverandering supersedeert de ongeclaimde oude digest
+en onderdrukt de nieuwe; receipts behouden de laatst gecommuniceerde toestand.
+TEST_TO_SELF-receipts worden niet als genuine DIRECT-mail voorgesteld.
+Een reeds geclaimde/onzekere CB-delivery blokkeert een nieuwe wijziging tot
+afwikkeling; geen impliciete resend. Dezelfde gefencete planningrecovery is het
+enige herstelpad voor gezamenlijk beheerde projecties. Dit bronbewijs is geen
+volledige migratie/live verificatie van alle mogelijke planningvarianten.
 Managerconfig/send/adminmutaties blijven 409; GET/overview is een aparte bronunit.
 Afzonderlijke RESEND_API_KEY-binding, policyprovisioning, gecoördineerde GAS-fences/
 cutover en betrouwbare delayed/recovery-wakeup blijven ongeopende operationele gates.

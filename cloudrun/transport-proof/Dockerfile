@@ -66,6 +66,7 @@ COPY server-r10.js ./
 COPY server-r11.js ./
 COPY server-r12.js ./
 COPY notification-overview-20.mjs ./
+COPY notification-firestore-overview-20.mjs ./
 COPY notification-firestore-runtime-20.js ./
 COPY notification-frozen-renderer-20.js ./
 COPY notification-renderer-sources-20.json ./

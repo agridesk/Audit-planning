@@ -121,6 +121,13 @@ Authenticated editor execution is available: the read-only consolidation and
 sender environment probes completed successfully. Delivery resolves to
 TEST_TO_SELF with recipient override; neither probe sends mail. Scripts.run
 API access remains a separate 403 limitation, not an expired publisher login.
+2026-12-01 follow-up: version 435 blocks new CB queue appends when an existing
+audit/type/hash candidate has a missing or conflicting event snapshot. The hash
+is checked against the historical row's recipient, even if the current recipient
+changed. This is a hold for review, not recovered source or retry authorization.
+Original queue errors, statuses, attempts and payload cells remain untouched.
+Only CB_Extension_Notifications_20 changed from 434; HEAD, the active version
+and all other deployments were verified by read-only readback.
 Read-only recovery run 46632711574 links the 4,057-row CB candidate group to one
 immutable event, but its Company_UID is absent from the Firestore Companies
 reference. Extension documents exist but differ from the event state and have

@@ -48,6 +48,10 @@ function CBN20_eventIdFromQueue_(row){
  var json=CBN20_text_(row[12]);if(!json)return'';
  try{var p=JSON.parse(json);return CBN20_text_(p.cbEventId||(p.payload&&p.payload.cbEventId))}catch(e){return''}
 }
+function CBN20_payloadHash_(eventId,recipient){
+ return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,eventId+'|'+recipient)
+  .map(function(x){var z=(x+256)%256;return ('0'+z.toString(16)).slice(-2)}).join('');
+}
 function CBN20_template_(table,key,data){
  var matches=table.values.slice(1).filter(function(r){return table.get(r,'TEMPLATE_KEY')===key&&CBN20_yes_(table.get(r,'ACTIVE'));});
  if(matches.length!==1)throw Error('CB_NOTIFICATION_TEMPLATE_UNAVAILABLE');
@@ -174,8 +178,19 @@ function CB_Extension_Outbox_ReconcileLocked_(){
    if(Date.now()<Date.parse(latest.Created_At)+buffer*60000){result.buffered++;continue;}
    if(!CBN20_yes_(ctx.config.get(cfg,'ACTIVE'))||!CBN20_yes_(ctx.config.get(cfg,'SEND_EMAIL'))||CBN20_yes_(ctx.config.get(cfg,'LOG_ONLY')))
     throw Error('CB_NOTIFICATION_EVENT_CONFIG_DISABLED');
-   var found=[];
-   for(var qr=1;qr<ctx.queue.values.length;qr++)if(CBN20_eventIdFromQueue_(ctx.queue.values[qr])===latest.Event_ID)found.push({row:ctx.queue.number(qr),values:ctx.queue.values[qr]});
+   var found=[],historicalHashes=Object.create(null);
+   for(var qr=1;qr<ctx.queue.values.length;qr++){
+    var queued=ctx.queue.values[qr],boundId=CBN20_eventIdFromQueue_(queued);
+    if(boundId===latest.Event_ID)found.push({row:ctx.queue.number(qr),values:queued});
+    else if(ctx.queue.get(queued,'Audit ID')===latest.Audit_ID&&ctx.queue.get(queued,'Type')===eventKey){
+     // Lost snapshots must not turn a historical intent into a fresh send.
+     var historicalRecipient=ctx.queue.get(queued,'Recipient').toLowerCase();
+     if(!historicalHashes[historicalRecipient])
+      historicalHashes[historicalRecipient]=CBN20_payloadHash_(latest.Event_ID,historicalRecipient);
+     if(ctx.queue.get(queued,'PayloadHash').toLowerCase()===historicalHashes[historicalRecipient])
+      throw Error(boundId?'CB_NOTIFICATION_QUEUE_PROVENANCE_CONFLICT':'CB_NOTIFICATION_QUEUE_PROVENANCE_MISSING');
+    }
+   }
    if(found.length>1)throw Error('CB_NOTIFICATION_DUPLICATE_QUEUE_INTENT');
    if(found.length===1){
     var st=ctx.queue.get(found[0].values,'Status');
@@ -226,8 +241,7 @@ function CB_Extension_Outbox_ReconcileLocked_(){
      throw Error('CB_NOTIFICATION_ECAS_VALIDATOR_MISSING');
     NB_requireEcasExtensionDetails_({eventCode:eventKey,payload:payload});
    }
-   var hash=Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,latest.Event_ID+'|'+validated.email)
-    .map(function(x){var z=(x+256)%256;return ('0'+z.toString(16)).slice(-2)}).join('');
+   var hash=CBN20_payloadHash_(latest.Event_ID,validated.email);
    // The queue is append-only. Sender performs a second latest-state and
    // recipient check immediately before any actual mail dispatch.
    ctx.queue.sheet.appendRow([stamp,'PENDING',eventKey,validated.email,

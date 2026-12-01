@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {createHash} from 'node:crypto';
 const source=readFileSync(new URL('../../CB_Extension_Notifications_20.js',import.meta.url),'utf8');
 const sender=readFileSync(new URL('../../NotificationSender.js',import.meta.url),'utf8');
 const renderer=readFileSync(new URL('../../NotificationRenderer_PlanningToClientDigest.js',import.meta.url),'utf8');
@@ -34,7 +35,8 @@ const setup=(events,applied,enabled,options={})=>{
   assert.equal(uid,'COMP');
   return Object.hasOwn(options,'mpsNumber')?options.mpsNumber:'913496';
  },Utilities:{
-  formatDate:()=> '2026-11-08 21:00',DigestAlgorithm:{MD5:1},computeDigest:()=>Array(16).fill(1)
+  formatDate:()=> '2026-11-08 21:00',DigestAlgorithm:{MD5:1},
+  computeDigest:(_algorithm,value)=>[...createHash('md5').update(value).digest()]
  }};
  runInNewContext(source,runtime);
  runInNewContext(renderer,runtime);
@@ -131,6 +133,28 @@ for(const failure of ['missing-number','missing-lookup','missing-expiry','missin
 }
 
 assert(sender.includes('CB_Extension_Outbox_ReconcileLocked_'),'GAS sender must invoke the reconciler');
+for(const snapshot of ['', '{invalid', JSON.stringify({payload:{cbEventId:'DIFFERENT_EVENT'}})]){
+ const x=setup([apply],true,true);
+ x.CB_Extension_Outbox_ReconcileLocked_();
+ const row=x.sheets['Notification Queue'].rows[1];
+ row[1]='FAILED';row[8]=1;row[9]='Original renderer failure';row[12]=snapshot;
+ const original=row.slice();
+ x.sheets.Certification_Bodies.rows[1][3]='changed-recipient@cb-a.example';
+ const result=x.CB_Extension_Outbox_ReconcileLocked_();
+ assert.equal(result.ok,false);
+ assert.equal(result.queued,0,'A lost or conflicting source snapshot must never create a new send intent');
+ assert.equal(x.sheets['Notification Queue'].rows.length,2);
+ assert.deepEqual(row,original,'Recovery guards preserve the complete original queue evidence');
+ assert.match(x.sheets.CB_Extension_Outbox.rows[1][14],snapshot.includes('DIFFERENT_EVENT')?
+  /CB_NOTIFICATION_QUEUE_PROVENANCE_CONFLICT/:/CB_NOTIFICATION_QUEUE_PROVENANCE_MISSING/);
+}
+{
+ const x=setup([apply],true,true),queue=x.sheets['Notification Queue'];
+ queue.rows.push(['','FAILED','CB_EXTENSION_APPLIED','notify@cb-a.example','AUD','','','',1,
+  'Historical failure',createHash('md5').update('CB_EXT_OLDER|notify@cb-a.example').digest('hex'),'','']);
+ assert.equal(x.CB_Extension_Outbox_ReconcileLocked_().queued,1,'An unrelated older event hash must not block a verified new event');
+ assert.equal(queue.rows.length,3);
+}
 {
  const x=setup([apply],true,true),queue=x.sheets['Notification Queue'];
  for(let i=0;i<5005;i++)queue.rows.push(['','AUDIT_TRAIL','AUDIT_ACCEPTED']);

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {createPlanningAtomicFirestoreStore} from './planning-atomic-firestore-store-20.js';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
 import {createNotificationCommitWriter20,createNotificationAppendRouter20,createNotificationWorker20,
@@ -108,6 +111,24 @@ async function fixture({enabled=true,rows=planRows()}={}){
   sheetCalls:()=>sheetCalls,projectionCalls:()=>projectionCalls,gateHeld:()=>gateHeld};
 }
 const providerReceipt={provider:'RESEND',id:'11111111-2222-3333-4444-555555555555',statusCode:200};
+{
+ const root=mkdtempSync(join(tmpdir(),'notification-renderer-eol-'));
+ try{
+  const dir=join(root,'cloudrun','transport-proof');
+  mkdirSync(dir,{recursive:true});
+  const builder=join(dir,'notification-renderer-build-20.mjs');
+  copyFileSync(new URL('./notification-renderer-build-20.mjs',import.meta.url),builder);
+  const names=['NotificationBuilder.js','NotificationRenderer_SharedHtmlHelpers.js',
+   'NotificationRenderer_ManagerToAuditorPlanning.js','NotificationRenderer_AuditorToManagerApproval.js'];
+  const expected=Object.fromEntries(names.map((name,index)=>{
+   const source=`line ${index}\nother\rcharacter\nlast`;
+   writeFileSync(join(root,name),index%2?source:source.replace(/\n/g,'\r\n'));
+   return [name,source];
+  }));
+  const {notificationRendererSources20:readFixture}=await import(pathToFileURL(builder).href);
+  assert.deepEqual(readFixture(),expected,'Renderer sources must normalize CRLF without altering other characters');
+ }finally{rmSync(root,{recursive:true,force:true});}
+}
 assert.deepEqual(JSON.parse(readFileSync(new URL('./notification-renderer-sources-20.json',import.meta.url))),
  notificationRendererSources20(),'Packaged templates must exactly match their existing GAS source');
 for(const owner of [undefined,'','SHEETS'])

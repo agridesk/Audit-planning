@@ -86,9 +86,47 @@ vlagwaarden, een toegelaten live HTTP-route of de werking van alle oude versies.
 De property-UI toont 50 namen; alleen AMS_SWAP20_COMMIT_ENABLED=true is daarin
 om 13:54:19Z voor de onderzochte whitelist waargenomen. Niet-zichtbare owner-,
 extension-, SWAP-authority- en GAS-bridgevlaggen zijn NIET als afwezig of uit
-aangemerkt. Actuele volledige autoriteitsverificatie blijft een open gate.
-Geen GAS-bron, deployment, trigger, property, Firestore-data of verkeer gewijzigd;
-de browser is teruggezet naar het normale Notifications-scherm.
+aangemerkt. In deze eerdere onderzoeksfase zijn geen GAS-bron, deployment,
+trigger, property, Firestore-data of verkeer gewijzigd.
+
+Vervolg autoriteitsdiagnose 2026-12-01T14:13:51.327Z: na expliciet true voor
+één tijdelijke read-only vijf-flagsdiagnose in de vaste DEV GAS HEAD is via de
+bestaande editor één extra functie-file toegevoegd en uitgevoerd. De oorspronkelijke
+666 bestanden bleven byte-identiek. Rechtstreekse getProperty gaf null (UNSET)
+voor AMS_DEV_PLANNING_CANONICAL_OWNER_20, AMS_SCOPE_EXTENSION_AUTHORITY en
+AMS_DEV_FIRESTORE_PLANNING_GAS_BRIDGE_ENABLED; AMS_SWAP20_COMMIT_ENABLED was
+true en AMS_SWAP20_WRITE_AUTHORITY was FIRESTORE. Dit volgt de eerdere
+50-velden-UI-onzekerheid op voor uitsluitend deze vijf properties.
+Exact herstel bevestigd om 14:15:35.012Z: 666 bestanden, SHA256
+91e447f2378d98f58ee62e9cc4d0bc85f540650b715a83ca0f5929145a1766cc;
+17 deploymentbindings en versie 435 ongewijzigd. Geen nieuwe versie, trigger,
+property- of bedrijfsdatawrite of mail. De tijdelijke geautoriseerde HEAD-wijziging
+is volledig hersteld; deze eenmalige toestemming is uitgeput.
+
+Vervolg offline fencingbewijs 14:28:18.687Z: alle 15 oude immutable versies
+101, 102, 103, 152, 180, 220, 304, 307, 381 t/m 386 en 424 zijn lokaal
+bevroren en gehasht. De eerste zes initiële DEV_WRITE_BLOCKED-uitkomsten
+kwamen door de ongeldige synthetische ALLOW_ALL-mode, niet door moderne
+ownershipfencing. De gecorrigeerde proef gebruikt ondersteunde ALLOW-config
+en aparte verse VM's zonder ownerflags en met CLOUD_RUN/FIRESTORE-ownerflags.
+Alle 15 baselines laten STATUS_PLAN, PLANNING_MODEL_C_EXTENSION en REJECT_AUDIT
+toe; alle 15 laten dezelfde drie ook met ownerflags toe (45 vergelijkingen).
+Exacte 435-controle: baseline drie toegestaan, met ownerflags drie geweigerd
+met DEV_LEGACY_PLANNING_WRITER_RETIRED. Hashes gecontroleerd, nul netwerk of
+echte writes; ruwe snapshots en rapporten niet overschreven. Het eerdere
+424-Model-C-bewijs van vijf mockwrites ondanks DEV BLOCK blijft apart staan.
+Dit bewijst geen live SystemConfig, HTTP-admission of dekking van alle writers,
+callers en resources. Geen oude GAS-retirement: drie PROD-labelafhankelijkheden
+blijven onbekend, 435 is nodig voor 447 en HEAD-triggers blijven bestaan.
+
+Browserstatus vervolgonderzoek: de gewone plain Notifications-pagina meldt
+momenteel Manager session required; Google-editorauthenticatie werkt wel.
+Geen token-/cookie-extractie, OTP of nieuwe login uitgevoerd. Verloren entry-URL
+versus sessieverloop is niet vastgesteld; native historyherstel wordt nog
+onderzocht. De UI is hiermee niet als momenteel werkend aangetoond.
+DEV 447 op 100% en 449/450 op 0% zijn laatst geverifieerde waarden, niet opnieuw
+live gelezen in dit vervolg. Geen nieuwe activatie, flagsetting of promotie
+toegestaan of uitgevoerd; migratie, live E2E en reader/writer-fencing blijven OPEN.
 
 Aanvulling 2026-12-01, uitsluitend broncode: de planning Firestore-store ondersteunt
 geneste arrays (o.a. projectionWrites/appendIntents-rijmatrices) met een versie-1

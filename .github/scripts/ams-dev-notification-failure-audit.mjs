@@ -3,6 +3,8 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {createReferenceTablesFirestoreStore20,createVersionedReferenceTableReader20,
+ referenceKeyIndex20,referenceKeyValid20} from '../../cloudrun/transport-proof/reference-tables-firestore-20.js';
 
 const spreadsheet='1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs';
 const tab="'Notification Queue'",limit=50000;
@@ -50,10 +52,11 @@ function failureCause(error,knownReferences){
 }
 
 export async function auditDevNotificationFailures20({
- getToken,fetchImpl=fetch,knownReferences=new Set(),knownEventTypes=new Set(),sourceErrors=[],recoveryInventory=false
+ getToken,fetchImpl=fetch,knownReferences=new Set(),knownEventTypes=new Set(),sourceErrors=[],recoveryInventory=false,
+ canonicalInventory=false
 }={}){
  if(typeof getToken!=='function'||typeof fetchImpl!=='function'||
-  typeof recoveryInventory!=='boolean'||
+  typeof recoveryInventory!=='boolean'||typeof canonicalInventory!=='boolean'||(canonicalInventory&&!recoveryInventory)||
   !(knownReferences instanceof Set)||!(knownEventTypes instanceof Set)||!Array.isArray(sourceErrors)||
   sourceErrors.some(item=>!item||typeof item.prefix!=='string'||item.prefix.trim().length<12||
    !/^(?:Notification[A-Za-z0-9_]*|CB_Extension_Notifications_20)\.js:[1-9]\d*$/.test(item.id)))
@@ -88,7 +91,8 @@ export async function auditDevNotificationFailures20({
  if(rows>=limit)throw Error('NOTIFICATION_AUDIT_SOURCE_TRUNCATED');
  const cell=(column,row)=>String(values[columns.indexOf(column)][row]?.[0]??'').trim();
  const recovery=recoveryInventory?inventory20(rows,cell,knownEventTypes):null;
- if(recovery)await linkCbSources20(recovery,cell,read);
+ const linked=recovery?await linkCbSources20(recovery,cell,read):[];
+ if(canonicalInventory&&linked.length)await inspectCanonical20(linked,token,fetchImpl);
  const statusCounts=Object.create(null),failureCauses=Object.create(null),failedEventTypes=Object.create(null);
  const attemptBuckets=Object.create(null),missingReferences=Object.create(null),failureGroups=new Map();
  const sourceErrorMatches=Object.create(null),rendererMissingFields=Object.create(null);
@@ -134,7 +138,8 @@ export async function auditDevNotificationFailures20({
   failureGroups:[...failureGroups.values()].sort((a,b)=>b.rows-a.rows),
   failedWithSentTimestamp,rawErrorsReturned:false,recipientsRead:recoveryInventory,messageBodiesRead:recoveryInventory,
   recipientColumnsRead:recovery?.recipientColumnsRead===true,renderedMessageColumnsRead:false,payloadSnapshotsRead:recoveryInventory,
-  ...(recovery?{recoveryInventory:recovery}:{}),
+  ...(recovery?{recoveryInventory:recovery}:{}),canonicalInventoryRequested:canonicalInventory,
+  companyReferenceTableRead:canonicalInventory&&linked.length>0,
   classification:'ERROR_TEXT_CATEGORIES_NOT_DELIVERY_PROOF',
   sourceMatchInterpretation:'STATIC_ERROR_PREFIX_MATCH_NOT_RUNTIME_STACK',
   deliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
@@ -142,7 +147,8 @@ export async function auditDevNotificationFailures20({
 
 async function linkCbSources20(inventory,cell,read){
  const cbGroups=inventory.groups.filter(group=>/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(group.eventType));
- if(!cbGroups.length)return;
+ const linked=[];
+ if(!cbGroups.length)return linked;
  if(cbGroups.length>100)throw Error('NOTIFICATION_AUDIT_RECOVERY_GROUP_LIMIT');
  const outboxRange="'CB_Extension_Outbox'!A1:P5001";
  const values=await read([outboxRange,...cbGroups.map(group=>tab+'!D'+group.firstSheetRow+':D'+group.firstSheetRow)]);
@@ -166,6 +172,7 @@ async function linkCbSources20(inventory,cell,read){
   if(!operation||!obligation||!get(event,'Company_UID')||!get(event,'ScopeCode')||
    !get(event,'Certification_Body_ID')||!derivedIds.includes(eventId)||
    !states.has(get(event,'State_After'))||!statuses.has(get(event,'Status'))||
+   get(event,'State_After')!==(group.eventType==='CB_EXTENSION_APPLIED'?'APPLIED':'NOT_APPLIED')||
    !Number.isFinite(Date.parse(get(event,'Created_At')))||!Number.isFinite(Date.parse(get(event,'Not_Before'))))
    continue;
   const related=events.filter(other=>get(other,'Obligation_ID')===obligation);
@@ -181,9 +188,78 @@ async function linkCbSources20(inventory,cell,read){
    eventStatus:get(event,'Status'),isLatestForObligation:get(latest,'Event_ID')===eventId,
    deliveredTimestampPresent:!!get(event,'Delivered_At'),detailsObjectPresent:detailsObject,
    currentCanonicalStateVerified:false,providerDeliveryVerified:false,retryAuthorized:false};
+  linked.push({group,companyUid:get(event,'Company_UID'),auditId:get(event,'Audit_ID'),
+   obligationId:obligation,scopeCode:get(event,'ScopeCode'),stateAfter:get(event,'State_After')});
  }
  inventory.recipientColumnsRead=true;
  inventory.immutableSourceMeaning='EVENT_ID_AND_HASH_LINK_NOT_CANONICAL_STATE_OR_DELIVERY_PROOF';
+ return linked;
+}
+
+async function inspectCanonical20(linked,token,fetchImpl){
+ const root='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents/';
+ const readonlyFetch=(url,options={})=>{
+  const parsed=new URL(url);
+  if((options.method||'GET')!=='GET'||!parsed.href.startsWith(root))
+   throw Error('NOTIFICATION_AUDIT_CANONICAL_REQUEST_REJECTED');
+  return fetchImpl(url,{...options,redirect:'error',signal:AbortSignal.timeout(20000)});
+ };
+ const store=createReferenceTablesFirestoreStore20({projectId:'audit-management-system-dev',
+  getToken:async()=>token,fetchImpl:readonlyFetch});
+ let companies;
+ try{
+  const before=await store.readMeta('companies');
+  companies=await createVersionedReferenceTableReader20(store)('companies');
+  const after=await store.readMeta('companies');
+  if(!before||!after||after.stale||before.updateTime!==after.updateTime||before.revision!==after.revision)
+   throw Error('REFERENCE_TABLE_CHANGED_DURING_READ');
+ }
+ catch(error){
+  const code=String(error?.message||'');
+  throw Error('NOTIFICATION_AUDIT_'+(/^REFERENCE_[A-Z0-9_]+$/.test(code)?code:'REFERENCE_READ_FAILED'));
+ }
+ const uidColumn=referenceKeyIndex20('companies',companies.headers);
+ const numberColumns=companies.headers.map((value,index)=>String(value).trim()==='Number'?index:-1).filter(index=>index>=0);
+ if(uidColumn<0||numberColumns.length!==1)throw Error('NOTIFICATION_AUDIT_COMPANY_SCHEMA_MISMATCH');
+ const getDocument=async(kind,id)=>{
+  const response=await readonlyFetch(root+'ams_scope_extension_20_dev_'+kind+'/'+encodeURIComponent(id),
+   {method:'GET',headers:{authorization:'Bearer '+token}});
+  if(response.status===404)return null;
+  if(!response.ok)throw Error('NOTIFICATION_AUDIT_CANONICAL_HTTP_'+response.status);
+  const raw=await response.json(),fields=raw?.fields?.payload?.mapValue?.fields;
+  if(!raw?.updateTime||!fields)throw Error('NOTIFICATION_AUDIT_CANONICAL_DOCUMENT_INVALID');
+  return{fields,updateTime:raw.updateTime};
+ };
+ const text=(doc,key)=>typeof doc?.fields[key]?.stringValue==='string'?doc.fields[key].stringValue.trim():'';
+ for(const item of linked){
+  if(![item.companyUid,item.auditId,item.obligationId].every(referenceKeyValid20))
+   throw Error('NOTIFICATION_AUDIT_CANONICAL_ID_INVALID');
+  const matches=companies.rows.filter(row=>row.key===item.companyUid);
+  const company=matches.length===1?matches[0]:null;
+  const companyIdentityVerified=!!company&&String(company.cells[uidColumn]??'').trim()===item.companyUid;
+  const before=await Promise.all([getDocument('obligation',item.obligationId),getDocument('auditcontext',item.auditId)]);
+  const after=await Promise.all([getDocument('obligation',item.obligationId),getDocument('auditcontext',item.auditId)]);
+  if(before.some((doc,index)=>doc?.updateTime!==after[index]?.updateTime))
+   throw Error('NOTIFICATION_AUDIT_CANONICAL_CHANGED_DURING_READ');
+  const [obligation,context]=after,ids=context?.fields.obligationIds?.arrayValue?.values;
+  const obligationIdentityVerified=!!obligation&&text(obligation,'obligationId')===item.obligationId&&
+   text(obligation,'auditId')===item.auditId&&text(obligation,'companyUid')===item.companyUid&&
+   text(obligation,'scopeCode')===item.scopeCode&&text(obligation,'linkState')==='ACTIVE';
+  const contextIdentityVerified=!!context&&text(context,'auditId')===item.auditId&&
+   text(context,'companyUid')===item.companyUid&&Array.isArray(ids)&&ids.length>0&&ids.length<=100&&
+   ids.every(value=>typeof value.stringValue==='string'&&referenceKeyValid20(value.stringValue))&&
+   new Set(ids.map(value=>value.stringValue)).size===ids.length&&
+   ids.some(value=>value.stringValue===item.obligationId);
+  item.group.canonicalInventory={source:'FIRESTORE_DEV',companyReferenceRevisionStable:true,
+   companyMatches:matches.length,companyIdentityVerified,
+   mpsNumberPresent:companyIdentityVerified&&String(company.cells[numberColumns[0]]??'').trim()!=='',
+   obligationFound:!!obligation,contextFound:!!context,obligationIdentityVerified,contextIdentityVerified,
+   extensionStateMatches:obligationIdentityVerified&&typeof obligation.fields.extensionApplied?.booleanValue==='boolean'&&
+    obligation.fields.extensionApplied.booleanValue===(item.stateAfter==='APPLIED'),
+   contextWriterFenceMarked:context?.fields.writerFenceVerified?.booleanValue===true,
+   pendingProjection:!!text(obligation,'pendingProjectionId'),cutoverConfigurationVerified:false,
+   currentCanonicalStateVerified:false,providerDeliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
+ }
 }
 
 function inventory20(rows,cell,knownEventTypes){
@@ -248,7 +324,8 @@ async function main(){
  }
  const result=await auditDevNotificationFailures20({
   getToken:async()=>process.env.AMS_DEV_SHEETS_READ_TOKEN,knownReferences,knownEventTypes,sourceErrors,
-  recoveryInventory:process.argv.includes('--recovery-inventory')
+  recoveryInventory:process.argv.includes('--recovery-inventory'),
+  canonicalInventory:process.argv.includes('--canonical-inventory')
  });
  console.log(JSON.stringify(result,null,2));
 }

@@ -192,12 +192,86 @@ const ambiguous=await auditDevNotificationFailures20({getToken:async()=> 'synthe
  fetchImpl:linkedFixture([cbOutbox,cbOutbox]),recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
 assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.verified,false);
 assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.matchCount,2);
+const encoded=value=>{
+ if(typeof value==='string')return{stringValue:value};
+ if(typeof value==='boolean')return{booleanValue:value};
+ if(typeof value==='number')return{integerValue:String(value)};
+ if(Array.isArray(value))return{arrayValue:{values:value.map(encoded)}};
+ return{mapValue:{fields:Object.fromEntries(Object.entries(value).map(([key,item])=>[key,encoded(item)]))}};
+};
+const document=(value,updateTime='2026-01-01T10:00:00Z')=>({updateTime,fields:{payload:encoded(value)}});
+async function canonicalFixture({missingCompany=false,missingMps=false,missingObligation=false,
+ stateMismatch=false,changed=false,stale=false,metaChanged=false,httpStatus=200}={}){
+ let obligationReads=0,metaReads=0;const calls=[];
+ const companyHeaders=['Company_UID','Number'];
+ const fetchImpl=async(url,options)=>{
+  const parsed=new URL(url);
+  if(parsed.origin==='https://sheets.googleapis.com')return linkedFixture([cbOutbox])(url,options);
+  assert.equal(parsed.origin,'https://firestore.googleapis.com');
+  assert.equal(options.method,'GET','Canonical inventory must never mutate Firestore');
+  assert.equal(options.redirect,'error');
+  assert.equal(options.headers.authorization,'Bearer synthetic-token');
+  const root='/v1/projects/audit-management-system-dev/databases/(default)/documents/';
+  assert(parsed.pathname.startsWith(root));const path=parsed.pathname.slice(root.length);calls.push(path);
+  if(httpStatus!==200)return{ok:false,status:httpStatus};
+  let result;
+  if(path==='ams_reference_20_dev_meta/companies'){
+   metaReads++;
+   result=document({table:'companies',headers:companyHeaders,rowCount:missingCompany?0:1,revision:1,stale},
+    metaChanged&&metaReads===4?'2026-01-01T10:01:00Z':undefined);
+  }else if(path==='ams_reference_20_dev_companies'){
+   result={documents:missingCompany?[]:[{...document({key:'private-company',rowIndex:1,
+    cells:['private-company',missingMps?'':'private-mps-number']}),
+    name:'projects/audit-management-system-dev/databases/(default)/documents/ams_reference_20_dev_companies/private-company'}]};
+  }else if(path==='ams_scope_extension_20_dev_obligation/private-obligation'){
+   obligationReads++;
+   if(missingObligation)return{ok:false,status:404};
+   result=document({obligationId:'private-obligation',companyUid:'private-company',auditId:'private-audit-id',
+    scopeCode:'private-scope',linkState:'ACTIVE',extensionApplied:!stateMismatch,pendingProjectionId:''},
+    changed&&obligationReads===2?'2026-01-01T10:01:00Z':undefined);
+  }else if(path==='ams_scope_extension_20_dev_auditcontext/private-audit-id'){
+   result=document({auditId:'private-audit-id',companyUid:'private-company',
+    obligationIds:['private-obligation'],writerFenceVerified:false});
+  }else assert.fail('Unexpected canonical read: '+path);
+  return{ok:true,status:200,json:async()=>result};
+ };
+ return{calls,result:await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+  fetchImpl,recoveryInventory:true,canonicalInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])})};
+}
+const canonical=await canonicalFixture(),proof=canonical.result.recoveryInventory.groups[0].canonicalInventory;
+assert.equal(proof.companyIdentityVerified,true);
+assert.equal(proof.mpsNumberPresent,true);
+assert.equal(proof.obligationIdentityVerified,true);
+assert.equal(proof.contextIdentityVerified,true);
+assert.equal(proof.extensionStateMatches,true);
+assert.equal(proof.contextWriterFenceMarked,false,'Staged documents are not proof that the legacy writer is fenced');
+assert.equal(proof.currentCanonicalStateVerified,false);
+assert.equal(proof.retryAuthorized,false);
+assert.equal(canonical.result.companyReferenceTableRead,true);
+assert.doesNotMatch(JSON.stringify(canonical.result),/private-|example\.test/);
+for(const [options,field] of [
+ [{missingCompany:true},'companyIdentityVerified'],[{missingMps:true},'mpsNumberPresent'],
+ [{missingObligation:true},'obligationIdentityVerified'],[{stateMismatch:true},'extensionStateMatches']
+]){
+ const {result}=await canonicalFixture(options);
+ assert.equal(result.recoveryInventory.groups[0].canonicalInventory[field],false);
+ assert.equal(result.retryAuthorized,false);
+}
+for(const [options,error] of [
+ [{changed:true},/CANONICAL_CHANGED_DURING_READ/],
+ [{metaChanged:true},/REFERENCE_TABLE_CHANGED_DURING_READ/],
+ [{stale:true},/REFERENCE_TABLE_STALE/],
+ [{httpStatus:403},/REFERENCE_FIRESTORE_READ_403/]
+])await assert.rejects(()=>canonicalFixture(options),error);
+await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+ canonicalInventory:true}),/INPUT_INVALID/);
 const badRecoverySchema=fixture({rows:[],queueHeaders:headers.map(h=>h==='Reserved'?'Wrong':h)});
 await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
  fetchImpl:badRecoverySchema.fetchImpl,recoveryInventory:true}),/SCHEMA_MISMATCH/);
 const workflow=readFileSync(new URL('../.github/workflows/ams-dev-notification-failure-audit.yml',import.meta.url),'utf8');
 assert.match(workflow,/github\.ref == 'refs\/heads\/dev'/);
-assert.match(workflow,/"scope":\["https:\/\/www\.googleapis\.com\/auth\/spreadsheets\.readonly"\]/);
-assert.doesNotMatch(workflow,/gcloud (?:run deploy|.*add-iam-policy-binding)|auth\/datastore|clasp|DEPLOY_TOKEN.*node/);
+assert.match(workflow,/"scope":\["https:\/\/www\.googleapis\.com\/auth\/spreadsheets\.readonly","https:\/\/www\.googleapis\.com\/auth\/datastore"\]/);
+assert.match(workflow,/--recovery-inventory --canonical-inventory/);
+assert.doesNotMatch(workflow,/gcloud (?:run deploy|.*add-iam-policy-binding)|clasp|DEPLOY_TOKEN.*node/);
 assert.match(workflow,/if \[\[ "\$code" != 200 \]\]; then exit 1; fi/,'No alternative-principal fallback');
 console.log('Notification failure audit: read-only scope, complete counts, redaction and fail-closed bounds passed');

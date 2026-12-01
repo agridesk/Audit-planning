@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           token_file="$RUNNER_TEMP/notification-runtime-token.json"
           trap 'rm -f "$token_file"' EXIT
-          body='{"scope":["https://www.googleapis.com/auth/spreadsheets.readonly"],"lifetime":"600s"}'
+          body='{"scope":["https://www.googleapis.com/auth/spreadsheets.readonly","https://www.googleapis.com/auth/datastore"],"lifetime":"600s"}'
           code=$(curl --silent --show-error --max-time 30 --output "$token_file" --write-out '%{http_code}' \
             --request POST --header "Authorization: Bearer $DEPLOY_TOKEN" --header 'content-type: application/json' \
             --data "$body" \
@@ -51,7 +51,7 @@ jobs:
           rt=$(jq --exit-status --raw-output '.accessToken | select(type == "string" and length > 0)' "$token_file")
           echo "::add-mask::$rt"
           unset DEPLOY_TOKEN
-          AMS_DEV_SHEETS_READ_TOKEN="$rt" node .github/scripts/ams-dev-notification-failure-audit.mjs --recovery-inventory \
+          AMS_DEV_SHEETS_READ_TOKEN="$rt" node .github/scripts/ams-dev-notification-failure-audit.mjs --recovery-inventory --canonical-inventory \
             > "$RUNNER_TEMP/notification-failure-audit.json"
           cat "$RUNNER_TEMP/notification-failure-audit.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

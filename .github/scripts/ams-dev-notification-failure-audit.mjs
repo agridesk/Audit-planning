@@ -222,7 +222,7 @@ async function inspectApprovalIntents20(inventory,cell,token,fetchImpl){
  const get=async(kind,id)=>{
   if(!referenceKeyValid20(id))throw Error('NOTIFICATION_AUDIT_APPROVAL_ID_INVALID');
   const url=new URL(root+'ams_planning_20_dev_'+kind+'/'+encodeURIComponent(id));
-  const mask=kind==='audits'?['payload.auditId','payload.lastOperationId','planningCodec']:
+  const mask=kind==='audits'?['payload.auditId','payload.lastOperationId','payload.revision','planningCodec']:
    ['payload.auditId','payload.operationId','payload.multi','payload.auditIds','payload.entities',
     'payload.snapshot.appendIntents','planningCodec'];
   for(const field of mask)url.searchParams.append('mask.fieldPaths',field);
@@ -250,12 +250,12 @@ async function inspectApprovalIntents20(inventory,cell,token,fetchImpl){
    throw Error('NOTIFICATION_AUDIT_APPROVAL_CHANGED_DURING_READ');
   const multi=outbox&&(outbox.fields.multi!==undefined&&outbox.fields.multi.booleanValue!==false||
    outbox.fields.auditIds!==undefined||outbox.fields.entities!==undefined);
-  if(outbox&&(!referenceKeyValid20(text(outbox.fields,'auditId'))||
-   !multi&&text(outbox.fields,'auditId')!==auditId||text(outbox.fields,'operationId')!==operationId))
+  if(outbox&&(!multi&&(!referenceKeyValid20(text(outbox.fields,'auditId'))||
+   text(outbox.fields,'auditId')!==auditId)||text(outbox.fields,'operationId')!==operationId))
    throw Error('NOTIFICATION_AUDIT_APPROVAL_OUTBOX_IDENTITY_INVALID');
   const proof={canonicalAuditFound:!!audit,canonicalAuditIdentityVerified:!!audit,
    currentOperationFound:!!operationId,currentOperationIdentityVerified:false,
-   outboxFound:!!outbox,outboxIdentityVerified:false,
+   outboxFound:!!outbox,outboxIdentityVerified:false,multiAuditMembershipVerified:false,
    exactQueueRowMatchCount:0,payloadObjectPresent:false,mpsNumberFieldPresent:false,
    limitation:'CURRENT_LAST_OPERATION_ONLY_NOT_FULL_IMMUTABLE_HISTORY_SEARCH',
    zeroMatchesProveLoss:false,renderabilityVerified:false,currentCanonicalStateVerified:false,
@@ -265,8 +265,25 @@ async function inspectApprovalIntents20(inventory,cell,token,fetchImpl){
   if(!operationId)return{proof:{...proof,reason:'CURRENT_OPERATION_MISSING'},rows:[]};
   if(!outbox)return{proof:{...proof,reason:'OUTBOX_NOT_FOUND'},rows:[]};
   const fields=outbox.fields;
-  if(multi)
-   return{proof:{...proof,reason:'MULTI_AUDIT_AMBIGUOUS'},rows:[]};
+  if(multi){
+   const ids=fields.auditIds?.arrayValue?.values,entities=fields.entities?.arrayValue?.values;
+   const revision=field=>object(field)&&Object.keys(field).length===1&&
+    typeof field.integerValue==='string'&&/^(0|[1-9]\d*)$/.test(field.integerValue)&&
+    Number.isSafeInteger(Number(field.integerValue))?Number(field.integerValue):null;
+   const id=value=>object(value)&&Object.keys(value).length===1&&referenceKeyValid20(value.stringValue);
+   const entityFields=Array.isArray(entities)&&entities.length<=15?entities.map(entity=>entity?.mapValue?.fields):[];
+   const valid=object(fields.multi)&&Object.keys(fields.multi).length===1&&fields.multi.booleanValue===true&&
+    Array.isArray(ids)&&ids.length>0&&ids.length<=15&&
+    ids.every(id)&&new Set(ids.map(value=>value.stringValue)).size===ids.length&&
+    entityFields.length===ids.length&&entityFields.every(entity=>object(entity)&&id(entity.auditId)&&
+     revision(entity.revision)!==null&&ids.some(value=>value.stringValue===entity.auditId.stringValue))&&
+    new Set(entityFields.map(entity=>entity.auditId.stringValue)).size===ids.length&&
+    ids.some(value=>value.stringValue===text(fields,'auditId'))&&ids.some(value=>value.stringValue===auditId)&&
+    revision(audit.fields.revision)!==null&&
+    revision(entityFields.find(entity=>entity.auditId.stringValue===auditId)?.revision)===revision(audit.fields.revision);
+   if(!valid)return{proof:{...proof,reason:'MULTI_AUDIT_AMBIGUOUS'},rows:[]};
+   proof.multiAuditMembershipVerified=true;
+  }
   proof.outboxIdentityVerified=true;
   proof.currentOperationIdentityVerified=true;
   const intents=fields.snapshot?.mapValue?.fields?.appendIntents?.arrayValue;

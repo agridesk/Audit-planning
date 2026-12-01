@@ -315,7 +315,7 @@ async function approvalFixture({missingAudit=false,missingOperation=false,missin
  wrongAudit=false,wrongOperation=false,wrongHash=false,changedAudit=false,changedOutbox=false,
  corruptPayload=false,unsupportedCodec='',multi=false,invalidSchema=false,invalidOperation=false,
  wrongCanonicalAudit=false,wrongRowAudit=false,wrongRowType=false,wrappedRow=false,
- groupCount=2,canonicalInventory=true,mixedCase=false}={}){
+ groupCount=2,canonicalInventory=true,mixedCase=false,multiMembership=''}={}){
  const type='ECAS_AUDIT_APPROVAL_DIGEST',auditId='private-approval-audit',operationId='private-approval-operation';
  const hashes=['c'.repeat(32),'d'.repeat(32)];
  const queue=fixture({rows:[
@@ -338,6 +338,10 @@ async function approvalFixture({missingAudit=false,missingOperation=false,missin
   const differentAuditCase=intentRows[0].slice();differentAuditCase[4]=auditId.toUpperCase();
   intentRows.push(differentAuditCase);
  }
+ if(multiMembership){
+  const otherAudit=intentRows[0].slice();otherAudit[4]='private-initiating-audit';
+  intentRows.push(otherAudit);
+ }
  const calls=[],counts={audits:0,outbox:0};
  const fetchImpl=async(url,options)=>{
   const parsed=new URL(url);
@@ -353,14 +357,39 @@ async function approvalFixture({missingAudit=false,missingOperation=false,missin
   const mask=parsed.searchParams.getAll('mask.fieldPaths');
   assert.ok(mask.includes('planningCodec'),'Codec metadata must not be hidden by the field mask');
   assert.equal(mask.includes('payload.snapshot.appendIntents'),kind==='outbox');
+  assert.equal(mask.includes('payload.revision'),kind==='audits');
   counts[kind]++;calls.push(kind);
   if(kind==='audits'&&missingAudit||kind==='outbox'&&missingOutbox)return{ok:false,status:404};
-  const value=kind==='audits'?{auditId:wrongCanonicalAudit?'private-wrong-audit':auditId,
+  const value=kind==='audits'?{auditId:wrongCanonicalAudit?'private-wrong-audit':auditId,revision:7,
     ...(missingOperation?{lastOperationId:null}:{lastOperationId:invalidOperation?'../private':operationId})}:
    {auditId:wrongAudit?'private-wrong-audit':auditId,operationId:wrongOperation?'private-wrong-operation':operationId,
     ...(multi?{multi:true,auditIds:[auditId,'private-second-audit']}:{}),
     snapshot:{appendIntents:invalidSchema?{}:[{range:'Notification Queue!A:M',
      values:wrappedRow?intentRows.map(row=>({values:row})):intentRows}]}};
+  if(multiMembership&&kind==='outbox'){
+   value.multi=true;value.auditId='private-initiating-audit';
+   value.auditIds=[value.auditId,auditId];
+   value.entities=[{auditId:value.auditId,revision:3},{auditId,revision:7}];
+   if(multiMembership==='missing-membership')delete value.auditIds;
+   if(multiMembership==='duplicate-audit')value.auditIds.push(auditId);
+   if(multiMembership==='duplicate-entity')value.entities[0]={auditId,revision:7};
+   if(multiMembership==='revision-conflict')value.entities[1].revision=8;
+   if(multiMembership==='invalid-revision')value.entities[0].revision=-1;
+   if(multiMembership==='initiator-not-member')value.auditId='private-outside-audit';
+   if(multiMembership==='selected-not-member'){
+    value.auditIds[1]='private-other-audit';value.entities[1].auditId='private-other-audit';
+   }
+   if(multiMembership==='entity-mismatch')value.entities[1].auditId='private-other-audit';
+   if(multiMembership==='audit-case-mismatch')value.entities[1].auditId=auditId.toUpperCase();
+   if(multiMembership==='not-explicit')delete value.multi;
+   if(multiMembership==='missing-revision')delete value.entities[1].revision;
+   if(multiMembership==='over-limit'||multiMembership==='at-limit'){
+    value.auditIds.push(...Array.from({length:multiMembership==='at-limit'?13:14},(_,index)=>'private-extra-'+index));
+    value.entities.push(...value.auditIds.slice(2).map(auditId=>({auditId,revision:0})));
+   }
+   value.entities.reverse();
+  }
+  if(multiMembership==='missing-audit-revision'&&kind==='audits')delete value.revision;
   const raw=document(value,(kind==='audits'&&changedAudit||kind==='outbox'&&changedOutbox)&&counts[kind]===2?
    '2026-01-01T10:01:00Z':undefined);
   if(unsupportedCodec===kind)raw.fields.planningCodec=encoded({version:1,nestedArrayPaths:['private-codec-path']});
@@ -390,6 +419,33 @@ assert.equal(approval.proofs[1].mpsNumberFieldPresent,false);
 const normalizedApproval=await approvalFixture({mixedCase:true});
 assert.deepEqual(normalizedApproval.proofs,approval.proofs,
  'Type and MD5 lettercase follow existing group normalization, but Audit ID remains case-sensitive');
+const multiApproval=await approvalFixture({multiMembership:'valid'});
+assert.deepEqual(multiApproval.calls,approval.calls,'Multi membership needs no extra document reads');
+for(const proof of multiApproval.proofs){
+ assert.equal(proof.multiAuditMembershipVerified,true);
+ assert.equal(proof.outboxIdentityVerified,true);assert.equal(proof.currentOperationIdentityVerified,true);
+ assert.equal(proof.exactQueueRowMatchCount,1,'Global appendIntents must exclude another member audit with the same hash');
+ assert.equal(proof.payloadObjectPresent,true);assert.equal(proof.reason,'EXACT_QUEUE_ROW_MATCH');
+ for(const field of ['currentCanonicalStateVerified','providerDeliveryVerified','retryAuthorized','writesAuthorized'])
+  assert.equal(proof[field],false);
+}
+const maxMembers=await approvalFixture({multiMembership:'at-limit'});
+assert.deepEqual(maxMembers.calls,approval.calls,'Fifteen members still require only the selected audit and current outbox');
+assert.equal(maxMembers.proofs[0].multiAuditMembershipVerified,true);
+for(const multiMembership of ['missing-membership','duplicate-audit','duplicate-entity','revision-conflict',
+ 'invalid-revision','initiator-not-member','selected-not-member','entity-mismatch','audit-case-mismatch',
+ 'not-explicit','missing-revision','missing-audit-revision','over-limit']){
+ const {proofs}=await approvalFixture({multiMembership});
+ for(const proof of proofs){
+  assert.equal(proof.reason,'MULTI_AUDIT_AMBIGUOUS',multiMembership);
+  assert.equal(proof.multiAuditMembershipVerified,false);assert.equal(proof.outboxIdentityVerified,false);
+  assert.equal(proof.exactQueueRowMatchCount,0);assert.equal(proof.payloadObjectPresent,false);
+  assert.equal(proof.retryAuthorized,false);
+ }
+}
+const multiCodec=await approvalFixture({multiMembership:'valid',unsupportedCodec:'outbox'});
+assert.equal(multiCodec.proofs[0].reason,'UNSUPPORTED_CODEC');
+assert.equal(multiCodec.proofs[0].multiAuditMembershipVerified,false);
 for(const [options,reason] of [
  [{missingAudit:true},'AUDIT_NOT_FOUND'],[{missingOperation:true},'CURRENT_OPERATION_MISSING'],
  [{missingOutbox:true},'OUTBOX_NOT_FOUND'],[{wrongHash:true},'NO_EXACT_QUEUE_ROW_MATCH'],

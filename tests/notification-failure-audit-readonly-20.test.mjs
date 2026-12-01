@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {auditDevNotificationFailures20,notificationSourceErrors20} from '../.github/scripts/ams-dev-notification-failure-audit.mjs';
 
 const headers=['TimestampCreated','Status','Type','Recipient','Audit ID','Company','Subject',
@@ -128,8 +129,8 @@ for(const input of [
 let requests=0;
 await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=>'',fetchImpl:async()=>{requests++;}}),/TOKEN_MISSING/);
 assert.equal(requests,0);
-const recoveryRow=(status,hash,audit='private-audit-id',snapshot='')=>{
- const row=queueRow(status,'CB_EXTENSION_APPLIED','ECAS_EXTENSION_RENDERER_MISSING_MPS_NUMBER');
+const recoveryRow=(status,hash,audit='private-audit-id',snapshot='',type='AUDIT_ACCEPTED')=>{
+ const row=queueRow(status,type,'ECAS_EXTENSION_RENDERER_MISSING_MPS_NUMBER');
  row[4]=audit;row[10]=hash;row[12]=snapshot;return row;
 };
 const repeatedHash='a'.repeat(32),heldHash='b'.repeat(32);
@@ -146,7 +147,7 @@ const recoveryFixture=fixture({rows:[
  recoveryRow('FAILED',repeatedHash,'different-private-audit')
 ]});
 const recoveryReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
- fetchImpl:recoveryFixture.fetchImpl,recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
+ fetchImpl:recoveryFixture.fetchImpl,recoveryInventory:true,knownEventTypes:new Set(['AUDIT_ACCEPTED'])});
 assert.equal(recoveryFixture.calls.length,9);
 const inventory=recoveryReport.recoveryInventory;
 assert.equal(inventory.failedHashGroups,3,'Same hash with a different audit must not be merged');
@@ -162,6 +163,35 @@ assert.equal(inventory.groups.find(group=>group.matchingHeldRows).matchingActive
 assert.equal(inventory.groups.find(group=>group.matchingHeldRows).matchingSuppressedRows,1);
 assert.equal(inventory.retryAuthorized,false);
 assert.doesNotMatch(JSON.stringify(recoveryReport),/private-|different-private|aaaaaaaa|bbbbbbbb/);
+const cbRecipient='private-recipient@example.test',cbEvent='CB_EXT_private-operation';
+const cbHash=createHash('md5').update(cbEvent+'|'+cbRecipient).digest('hex');
+const cbQueue=[recoveryRow('FAILED',cbHash,'private-audit-id','','CB_EXTENSION_APPLIED')];
+const cbFixture=fixture({rows:cbQueue});
+const outboxHeaders=['Event_ID','Operation_ID','Audit_ID','Obligation_ID','Company_UID','ScopeCode',
+ 'Certification_Body_ID','State_After','Created_At','Not_Before','Status','Delivered_At','Details_JSON'];
+const cbOutbox=[cbEvent,'private-operation','private-audit-id','private-obligation','private-company',
+ 'private-scope','ECAS','APPLIED','2026-01-01T10:00:00Z','2026-01-01T10:10:00Z','FAILED','','{"company":"private-company"}'];
+function linkedFixture(events){
+ return async(url,options)=>{
+  const ranges=new URL(url).searchParams.getAll('ranges');
+  if(ranges[0]!=="'CB_Extension_Outbox'!A1:P5001")return cbFixture.fetchImpl(url,options);
+  assert.equal(options.method,'GET');assert.equal(ranges.length,2);
+  assert.equal(ranges[1],"'Notification Queue'!D2:D2",'Read only the representative recipient cell');
+  return{ok:true,json:async()=>({valueRanges:[
+   {range:ranges[0],values:[outboxHeaders,...events]},{range:ranges[1],values:[[cbRecipient]]}
+  ]})};
+ };
+}
+const linked=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+ fetchImpl:linkedFixture([cbOutbox]),recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
+assert.equal(linked.recoveryInventory.groups[0].immutableSource.verified,true);
+assert.equal(linked.recoveryInventory.groups[0].immutableSource.currentCanonicalStateVerified,false);
+assert.equal(linked.recoveryInventory.groups[0].immutableSource.retryAuthorized,false);
+assert.doesNotMatch(JSON.stringify(linked),/private-|example\.test|aaaaaaaa|bbbbbbbb/);
+const ambiguous=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+ fetchImpl:linkedFixture([cbOutbox,cbOutbox]),recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
+assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.verified,false);
+assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.matchCount,2);
 const badRecoverySchema=fixture({rows:[],queueHeaders:headers.map(h=>h==='Reserved'?'Wrong':h)});
 await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
  fetchImpl:badRecoverySchema.fetchImpl,recoveryInventory:true}),/SCHEMA_MISMATCH/);

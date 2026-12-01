@@ -2,6 +2,7 @@
 import {readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 
 const spreadsheet='1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs';
 const tab="'Notification Queue'",limit=50000;
@@ -86,6 +87,8 @@ export async function auditDevNotificationFailures20({
  const rows=Math.max(...values.map(column=>column.length));
  if(rows>=limit)throw Error('NOTIFICATION_AUDIT_SOURCE_TRUNCATED');
  const cell=(column,row)=>String(values[columns.indexOf(column)][row]?.[0]??'').trim();
+ const recovery=recoveryInventory?inventory20(rows,cell,knownEventTypes):null;
+ if(recovery)await linkCbSources20(recovery,cell,read);
  const statusCounts=Object.create(null),failureCauses=Object.create(null),failedEventTypes=Object.create(null);
  const attemptBuckets=Object.create(null),missingReferences=Object.create(null),failureGroups=new Map();
  const sourceErrorMatches=Object.create(null),rendererMissingFields=Object.create(null);
@@ -130,11 +133,57 @@ export async function auditDevNotificationFailures20({
   sourceErrorMatches,unmatchedSourceErrors,rendererMissingFields,rendererDetailsUnparseable,
   failureGroups:[...failureGroups.values()].sort((a,b)=>b.rows-a.rows),
   failedWithSentTimestamp,rawErrorsReturned:false,recipientsRead:recoveryInventory,messageBodiesRead:recoveryInventory,
-  recipientColumnsRead:false,renderedMessageColumnsRead:false,payloadSnapshotsRead:recoveryInventory,
-  ...(recoveryInventory?{recoveryInventory:inventory20(rows,cell,knownEventTypes)}:{}),
+  recipientColumnsRead:recovery?.recipientColumnsRead===true,renderedMessageColumnsRead:false,payloadSnapshotsRead:recoveryInventory,
+  ...(recovery?{recoveryInventory:recovery}:{}),
   classification:'ERROR_TEXT_CATEGORIES_NOT_DELIVERY_PROOF',
   sourceMatchInterpretation:'STATIC_ERROR_PREFIX_MATCH_NOT_RUNTIME_STACK',
   deliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
+}
+
+async function linkCbSources20(inventory,cell,read){
+ const cbGroups=inventory.groups.filter(group=>/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(group.eventType));
+ if(!cbGroups.length)return;
+ if(cbGroups.length>100)throw Error('NOTIFICATION_AUDIT_RECOVERY_GROUP_LIMIT');
+ const outboxRange="'CB_Extension_Outbox'!A1:P5001";
+ const values=await read([outboxRange,...cbGroups.map(group=>tab+'!D'+group.firstSheetRow+':D'+group.firstSheetRow)]);
+ const outbox=values[0],headers=outbox[0]||[];
+ for(const name of ['Event_ID','Operation_ID','Audit_ID','Obligation_ID','Company_UID','ScopeCode',
+  'Certification_Body_ID','State_After','Created_At','Not_Before','Status','Delivered_At','Details_JSON'])
+  if(!headers.includes(name))throw Error('NOTIFICATION_AUDIT_OUTBOX_SCHEMA_MISMATCH');
+ if(outbox.length>=5001)throw Error('NOTIFICATION_AUDIT_OUTBOX_TRUNCATED');
+ const get=(row,name)=>String(row[headers.indexOf(name)]??'').trim();
+ const events=outbox.slice(1);
+ const states=new Set(['APPLIED','NOT_APPLIED']);
+ const statuses=new Set(['BUFFERED','SUPERSEDED','SUPPRESSED','QUEUED','SENT','TESTED','FAILED','BLOCKED']);
+ for(let index=0;index<cbGroups.length;index++){
+  const group=cbGroups[index],row=group.firstSheetRow-2,recipient=String(values[index+1][0]?.[0]??'').trim().toLowerCase();
+  const matches=recipient?events.filter(event=>get(event,'Audit_ID')===cell('E',row)&&
+   createHash('md5').update(get(event,'Event_ID')+'|'+recipient).digest('hex')===cell('K',row).toLowerCase()):[];
+  group.immutableSource={matchCount:matches.length,verified:false};
+  if(matches.length!==1)continue;
+  const event=matches[0],eventId=get(event,'Event_ID'),operation=get(event,'Operation_ID'),obligation=get(event,'Obligation_ID');
+  const derivedIds=['CB_EXT_'+operation,'CB_EXT_'+JSON.stringify([operation,obligation])];
+  if(!operation||!obligation||!get(event,'Company_UID')||!get(event,'ScopeCode')||
+   !get(event,'Certification_Body_ID')||!derivedIds.includes(eventId)||
+   !states.has(get(event,'State_After'))||!statuses.has(get(event,'Status'))||
+   !Number.isFinite(Date.parse(get(event,'Created_At')))||!Number.isFinite(Date.parse(get(event,'Not_Before'))))
+   continue;
+  const related=events.filter(other=>get(other,'Obligation_ID')===obligation);
+  if(related.some(other=>!Number.isFinite(Date.parse(get(other,'Created_At')))))continue;
+  const latest=related.map((other,i)=>({other,i})).sort((a,b)=>
+   Date.parse(get(a.other,'Created_At'))-Date.parse(get(b.other,'Created_At'))||a.i-b.i).at(-1).other;
+  let detailsObject=false;
+  try{
+   const details=JSON.parse(get(event,'Details_JSON'));
+   detailsObject=!!details&&typeof details==='object'&&!Array.isArray(details);
+  }catch{detailsObject=false;}
+  group.immutableSource={matchCount:1,verified:true,eventState:get(event,'State_After'),
+   eventStatus:get(event,'Status'),isLatestForObligation:get(latest,'Event_ID')===eventId,
+   deliveredTimestampPresent:!!get(event,'Delivered_At'),detailsObjectPresent:detailsObject,
+   currentCanonicalStateVerified:false,providerDeliveryVerified:false,retryAuthorized:false};
+ }
+ inventory.recipientColumnsRead=true;
+ inventory.immutableSourceMeaning='EVENT_ID_AND_HASH_LINK_NOT_CANONICAL_STATE_OR_DELIVERY_PROOF';
 }
 
 function inventory20(rows,cell,knownEventTypes){

@@ -34,8 +34,11 @@ export function createRealizedHoursAtomicService20({store,gate,prepareProjection
    // Projection inputs are independent of the archived row lookup.
    const inputs=oldHours===newHours?null:prepareProjection.readInputs(appendIntents);
    const [audit,rows,actors]=await Promise.all([store.readAudit(auditId),readLog(),roster()]);
-   if(!actors.some(record=>record.role==='manager'&&record.active&&record.email===text(actor.email).toLowerCase()))
+   if(!actors.some(record=>record.role==='manager'&&record.active&&
+      (notificationFree?record.auditorId===actorId:record.email===text(actor.email).toLowerCase())))
     throw Error('REALIZED_HOURS_ACTIVE_MANAGER_REQUIRED');
+   if(notificationFree&&(!audit||!Number.isFinite(audit.snapshot?.hoursDedicated)))
+    throw Error('REALIZED_HOURS_COMPLETED_CANONICAL_REQUIRED');
    if(audit&&(audit.removed!==true||audit.snapshot?.status!=='Completed'||audit.pendingOperationId))throw Error('REALIZED_HOURS_COMPLETED_CANONICAL_REQUIRED');
    if(!Array.isArray(rows)||rows.length>=10000)throw Error('REALIZED_HOURS_LOG_INCOMPLETE');
    const headers=(rows[0]||[]).map(value=>text(value).toLowerCase());

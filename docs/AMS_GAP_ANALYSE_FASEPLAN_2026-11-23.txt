@@ -27,6 +27,11 @@ Notification Queue-rijen. De ondertekende administratieve trail met actorUid
 blijft atomair in de Firestore-planningoutbox onder administrativeTrail bewaard;
 de batchprojector wijzigt uitsluitend de afgeleide realized-hourscel. Legacy-uit
 behoudt de bestaande gecombineerde archive-/Notification Queue-batch.
+Bij deze owner vereisen service EN store een bestaande canonical Completed-audit
+met finite hoursDedicated; geen opbouw uit de Sheetarchive bij ontbrekende authority.
+De echte COMPLETE-preflight bewaart daarvoor de geverifieerde outcome.hoursDedicated.
+Managerautorisatie gebruikt de bestaande Firestore-roster en actor-UID, niet email.
+De archive blijft uitsluitend projectielocator/driftfence; legacy-uit blijft ongewijzigd.
 EVENT.createdAt en DIGEST.createdAt zijn immutable epoch-ms voor recente reads.
 Compact lifecycle- en ECAS-digests worden met leden, frozen envelope en digesthead
 atomair in dezelfde planningtransactie ingeschreven. ECAS/operational windows

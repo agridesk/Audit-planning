@@ -419,6 +419,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     return {operationId,replayed:true,state:replay.value.state,revision:replay.value.revision};
    }
    const current=old?.value;
+   if(notificationWriter&&(!current||!Number.isFinite(current.snapshot?.hoursDedicated)))
+    throw Error('REALIZED_HOURS_COMPLETED_CANONICAL_REQUIRED');
    if(current?(current.removed!==true||current.snapshot?.status!=='Completed'||current.snapshot?.identityRetired===true||
       current.claimIds?.length||current.pendingOperationId||current.revision!==expectedRevision):expectedRevision!==null)
     throw Error('REALIZED_HOURS_COMPLETED_REVISION_CONFLICT');

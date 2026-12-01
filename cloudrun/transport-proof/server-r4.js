@@ -1343,13 +1343,18 @@ async function lifecycleAuthorityPreflight20(identity,body,action,writer){
    updated=true;
   }
   if(!updated)throw Error('LIFECYCLE_PREFLIGHT_NO_PLANNING_MUTATION');
+  const canonicalCompletedHours=String(action).toUpperCase()==='COMPLETE'&&
+   process.env.AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20==='FIRESTORE';
+  if(canonicalCompletedHours&&!Number.isFinite(outcome.hoursDedicated))
+   throw Error('REALIZED_HOURS_COMPLETED_CANONICAL_REQUIRED');
   const h=found.h,at=names=>val(row,col(h,names));
   return {success:true,authorityPreflight:true,auditId,action:clean(action).toUpperCase(),
    expectedSourceRevision:directRowRevision(h,found.row),
    sourceRowBefore:found.row.slice(),
    canonicalSnapshot:{auditId,sourceRow:found.sourceRow,headers:h,row,
     status:at(['Status']),assignedTo:at(['Assigned to','Assigned auditor','Auditor']),
-    sourceRevision:directRowRevision(h,row)},
+    sourceRevision:directRowRevision(h,row),
+    ...(canonicalCompletedHours?{hoursDedicated:outcome.hoursDedicated}:{})},
    projectionWrites:capture.writes,projectionPreconditions:preconditions,appendIntents:capture.appends,
    realizedAudit:capture.realizedAudit||null,
    projectionEnsureRows:capture.ensureRows,

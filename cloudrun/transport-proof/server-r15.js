@@ -737,7 +737,7 @@ const planningAtomicRealizedHours=runtime.isDev&&planningAtomicEnabled?createRea
    if(!response.ok)throw Error('REALIZED_HOURS_BATCH_WRITE_FAILED');
   }
  }),
- roster:getRoster,signingKey:process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY,
+ roster:notificationFirestoreEnabled?getPlanningRoster:getRoster,signingKey:process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY,
  readLog:async()=>{
   const url=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(spreadsheet)+'/values/'+encodeURIComponent("'Log realized audits'!A1:AZ10000"));
   url.searchParams.set('valueRenderOption','UNFORMATTED_VALUE');

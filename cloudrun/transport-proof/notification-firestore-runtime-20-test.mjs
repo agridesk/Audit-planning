@@ -183,6 +183,27 @@ async function fixture({enabled=true,rows=planRows()}={}){
   sheetCalls:()=>sheetCalls,projectionCalls:()=>projectionCalls,gateHeld:()=>gateHeld};
 }
 const providerReceipt={provider:'RESEND',id:'11111111-2222-3333-4444-555555555555',statusCode:200};
+{
+ const accepted=[];
+ for(const scenario of ['missing-audit','missing-hours']){
+  const f=await fixture(),auditKey='ams_planning_20_dev_audits/audit-1';
+  if(scenario==='missing-audit')f.db.docs.delete('projects/audit-management-system-dev/databases/(default)/documents/'+auditKey);
+  else f.db.put(auditKey,{auditId:'audit-1',revision:2,removed:true,claimIds:[],pendingOperationId:null,
+   snapshot:{auditId:'audit-1',status:'Completed'}});
+  const before=clone([...f.db.docs]),callOffset=f.db.calls.length;
+  let error;
+  try{
+   await f.store.commitRealizedHours({auditId:'audit-1',operationId:'invalid-'+scenario,actorId:'manager-1',
+    expectedRevision:scenario==='missing-audit'?null:2,oldHours:1,newHours:1.25,
+    projectionPlan:{auditId:'audit-1',appendIntents:[]}});
+  }catch(caught){error=caught;}
+  if(!error){accepted.push(scenario);continue;}
+  assert.equal(error.message,'REALIZED_HOURS_COMPLETED_CANONICAL_REQUIRED');
+  assert.deepEqual([...f.db.docs],before,'Store must not create canonical authority from an archive-only correction');
+  assert.ok(!f.db.calls.slice(callOffset).some(call=>call.url.endsWith(':commit')),'Invalid canonical state must never reach commit');
+ }
+ assert.deepEqual(accepted,[],'The owner-enabled store must independently reject missing canonical audit/hours');
+}
 async function assertStoredOverview(f){
  const stored=(await f.store.listNotifications({pageSize:100})).entries;
  const before=clone([...f.db.docs]);
@@ -454,7 +475,8 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
   if(terminal){row[1]='';row[3]='';}
   const next={...current.snapshot,row,status:afterStatus,
    assignedTo:terminal?'':current.snapshot.assignedTo,
-   sourceRevision:createHash('sha256').update(current.snapshot.sourceRevision+action).digest('hex').slice(0,24)};
+   sourceRevision:createHash('sha256').update(current.snapshot.sourceRevision+action).digest('hex').slice(0,24),
+   ...(action==='COMPLETE'?{hoursDedicated:1}:{})};
   const make=(event,payload,recipient='',trail=false)=>[
    new Date().toISOString().slice(0,16),trail?'AUDIT_TRAIL':'PENDING',event,recipient,'audit-1','Example',event,'Body',0,'',
    createHash('md5').update(action+event+current.snapshot.sourceRevision).digest('hex'),'',
@@ -561,7 +583,7 @@ for(const [approval,nextAction] of [['APPROVE','CANCEL'],['APPROVE','REJECT'],['
  const correction=createRealizedHoursAtomicService20({
   store:f.store,notificationFree:true,signingKey:'fake-test-key',
   gate:{acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:()=>assert.fail('Unexpected uncertainty')},
-  readLog:async()=>clone(archive),roster:async()=>[{role:'manager',active:true,email:'manager@example.test'}],
+  readLog:async()=>clone(archive),roster:async()=>[{role:'manager',active:true,auditorId:'manager-1',email:'manager@example.test'}],
   prepareProjection:createRealizedHoursBatchProjector20({
    notificationFree:true,readArchive:async()=>({state:written?'MATCH':'READY',detail:[]}),
    readTrail:()=>assert.fail('Administrative correction must not read the canonical or legacy notification queue'),

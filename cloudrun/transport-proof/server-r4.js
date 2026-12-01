@@ -1477,6 +1477,20 @@ async function directManagerApprove(identity,body){
     const plannedDate=dateOnly(val(row,col(h,['Date - Planned','Date – Planned','Date planned','Date Planned'])));
     const planningBlocks=managerApprovalBlocks20(planningRaw);
     if(!plannedDate||!planningBlocks.length)throw Error('APPROVE_SAVED_PLANNING_REQUIRED');
+    const parsedPlanning=JSON.parse(planningRaw);
+    const savedHours=val(row,col(h,['Hours planned','Planned hours','Hours Planned']));
+    let plannedHours;
+    for(const value of [savedHours,parsedPlanning?.totalPlannedHours,parsedPlanning?.totalHours]){
+      if(value===undefined||value===null||value==='')continue;
+      if(!['number','string'].includes(typeof value)||clean(value)===''||!Number.isFinite(Number(value))||Number(value)<0)throw Error('APPROVE_PLANNED_HOURS_INVALID');
+      if(Number(value)>0){plannedHours=Number(value);break;}
+    }
+    if(plannedHours===undefined){
+      const blockHours=planningBlocks.map(b=>b.hours);
+      if(blockHours.some(v=>!['number','string'].includes(typeof v)||clean(v)===''||!Number.isFinite(Number(v))||Number(v)<0))throw Error('APPROVE_PLANNED_HOURS_INVALID');
+      plannedHours=blockHours.reduce((sum,v)=>sum+Number(v),0);
+    }
+    if(!Number.isFinite(plannedHours)||plannedHours<=0)throw Error('APPROVE_PLANNED_HOURS_INVALID');
     const company=val(row,col(h,['Company'])),companyUid=val(row,col(h,['Company_UID','Company UID','CompanyUid'])),now=isoLocalStamp(),minuteStamp=now.slice(0,16),actorEmail=clean(identity?.email).toLowerCase();
     const set=(names,value)=>{const i=col(h,names);if(i>=0)row[i]=value;};
     set(['Status'],'Accepted');
@@ -1486,8 +1500,6 @@ async function directManagerApprove(identity,body){
     set(['Date accepted','Date - Accepted','Date Accepted'],now.slice(0,10));
     set(['Last decision timestamp'],now);
     set(['Manager comment (last)'],clean(options.reason||options.comment));
-
-    const writeStarted=Date.now();await sheetsValuesBatchUpdate([{range:'Audit planning!A'+found.sourceRow+':'+a1col(h.length)+found.sourceRow,values:[row]}]);const writeMs=Date.now()-writeStarted;
 
     const trailPayload={type:'LIFECYCLE_STATUS_CHANGED',auditId,company,companyUid,actorEmail,actorRole:'MANAGER',beforeStatus,afterStatus:'Accepted',reason:clean(options.reason||options.comment),source:'CLOUD_RUN_DIRECT_MANAGER_APPROVE',timestamp:now,action:'APPROVE',roadmapRule:'AUDITOR_SELF_PLAN_MANAGER_APPROVE_DIRECT_ACCEPTED'};
     const trailBody=JSON.stringify(trailPayload),trailHash=createHash('md5').update('LIFECYCLE_STATUS_CHANGED|'+auditId+'|'+now+'|Accepted').digest('hex');
@@ -1502,6 +1514,7 @@ async function directManagerApprove(identity,body){
       [minuteStamp,'PENDING','AUDIT_APPROVED',recipientEmail,auditId,company,'Audit approved – '+company+' – '+auditId,bodyText,0,'',notifyHash,'',JSON.stringify({payload:approvePayload})],
       [minuteStamp,'PENDING','ECAS_AUDIT_APPROVAL_DIGEST',actorEmail,auditId,company,'ECAS audit approval – '+company+' – '+auditId,bodyText,0,'',ecasHash,'',JSON.stringify({payload:ecasPayload})]
     ];
+    const writeStarted=Date.now();await sheetsValuesBatchUpdate([{range:'Audit planning!A'+found.sourceRow+':'+a1col(h.length)+found.sourceRow,values:[row]}]);const writeMs=Date.now()-writeStarted;
     let sideEffectQueue={success:true};const sideStarted=Date.now();try{await sheetsValuesAppend('Notification Queue!A:M',queueRows);}catch(e){sideEffectQueue={success:false,error:clean(e?.message||e)}}const sideEffectMs=Date.now()-sideStarted;
     return{success:true,auditId,action:'APPROVE',beforeStatus,newStatus:'Accepted',afterStatus:'ACCEPTED',afterStatusDisplay:'Accepted',assignedTo:assigned,sourceRevision:directRowRevision(h,row),directCommit:true,owner:'CLOUD_RUN_DIRECT_MANAGER_APPROVE',readMs,writeMs,sideEffectMs,sideEffectQueue,totalMs:Date.now()-started};
   });

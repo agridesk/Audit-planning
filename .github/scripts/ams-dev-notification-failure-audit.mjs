@@ -154,7 +154,7 @@ async function linkCbSources20(inventory,cell,read){
  const values=await read([outboxRange,...cbGroups.map(group=>tab+'!D'+group.firstSheetRow+':D'+group.firstSheetRow)]);
  const outbox=values[0],headers=outbox[0]||[];
  for(const name of ['Event_ID','Operation_ID','Audit_ID','Obligation_ID','Company_UID','ScopeCode',
-  'Certification_Body_ID','State_After','Created_At','Not_Before','Status','Delivered_At','Details_JSON'])
+  'Certification_Body_ID','State_After','Created_At','Not_Before','Status','Delivered_At','Details_JSON','Last_Error'])
   if(!headers.includes(name))throw Error('NOTIFICATION_AUDIT_OUTBOX_SCHEMA_MISMATCH');
  if(outbox.length>=5001)throw Error('NOTIFICATION_AUDIT_OUTBOX_TRUNCATED');
  const get=(row,name)=>String(row[headers.indexOf(name)]??'').trim();
@@ -184,8 +184,12 @@ async function linkCbSources20(inventory,cell,read){
    const details=JSON.parse(get(event,'Details_JSON'));
    detailsObject=!!details&&typeof details==='object'&&!Array.isArray(details);
   }catch{detailsObject=false;}
+  const outboxError=get(event,'Last_Error');
+  const knownHolds=new Set(['CB_NOTIFICATION_QUEUE_PROVENANCE_MISSING',
+   'CB_NOTIFICATION_QUEUE_PROVENANCE_CONFLICT','CB_NOTIFICATION_QUEUE_FAILED']);
   group.immutableSource={matchCount:1,verified:true,eventState:get(event,'State_After'),
    eventStatus:get(event,'Status'),isLatestForObligation:get(latest,'Event_ID')===eventId,
+   lastErrorCategory:knownHolds.has(outboxError)?outboxError:outboxError?'OTHER_ERROR':'NO_ERROR_TEXT',
    deliveredTimestampPresent:!!get(event,'Delivered_At'),detailsObjectPresent:detailsObject,
    currentCanonicalStateVerified:false,providerDeliveryVerified:false,retryAuthorized:false};
   linked.push({group,companyUid:get(event,'Company_UID'),auditId:get(event,'Audit_ID'),
@@ -270,6 +274,9 @@ async function inspectCanonical20(linked,token,fetchImpl){
     obligation.fields.extensionApplied.booleanValue===(item.stateAfter==='APPLIED'),
    contextWriterFenceMarked:context?.fields.writerFenceVerified?.booleanValue===true,
    planningAuditFound:!!planning,planningAuditIdentityVerified:planningIdentityVerified,
+   planningAuditSnapshotShape:!snapshot?'MISSING':Array.isArray(planningHeaders)&&Array.isArray(planningRow)?
+    'HEADERS_ROW':'COMPACT_OR_UNSUPPORTED',
+   planningAuditCompanyHeaderMatches:companyColumns.length,
    planningAuditCompanyIdentityReadable:planningCompanyReadable,
    planningAuditCompanyMatchesEvent:planningCompanyReadable&&planningCompany===item.companyUid,
    planningAuditCompanyChanged:planningCompanyReadable&&planningCompany!==item.companyUid,

@@ -128,6 +128,11 @@ changed. This is a hold for review, not recovered source or retry authorization.
 Original queue errors, statuses, attempts and payload cells remain untouched.
 Only CB_Extension_Notifications_20 changed from 434; HEAD, the active version
 and all other deployments were verified by read-only readback.
+A controlled execution of the existing sender completed with CB queued=0 and
+blocked=1. Read-only run 46638170281 confirmed unchanged queue/status/attempt
+counts: 5,005 rows, 4,062 FAILED, all failed attempts=1, no new delivery count.
+The SWAP outbox remained disabled. This proves a live no-retry path, not a
+successful new notification delivery or Firestore notification cutover.
 Read-only recovery run 46632711574 links the 4,057-row CB candidate group to one
 immutable event, but its Company_UID is absent from the Firestore Companies
 reference. Extension documents exist but differ from the event state and have

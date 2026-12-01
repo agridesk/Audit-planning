@@ -168,9 +168,9 @@ const cbHash=createHash('md5').update(cbEvent+'|'+cbRecipient).digest('hex');
 const cbQueue=[recoveryRow('FAILED',cbHash,'private-audit-id','','CB_EXTENSION_APPLIED')];
 const cbFixture=fixture({rows:cbQueue});
 const outboxHeaders=['Event_ID','Operation_ID','Audit_ID','Obligation_ID','Company_UID','ScopeCode',
- 'Certification_Body_ID','State_After','Created_At','Not_Before','Status','Delivered_At','Details_JSON'];
+ 'Certification_Body_ID','State_After','Created_At','Not_Before','Status','Delivered_At','Details_JSON','Last_Error'];
 const cbOutbox=[cbEvent,'private-operation','private-audit-id','private-obligation','private-company',
- 'private-scope','ECAS','APPLIED','2026-01-01T10:00:00Z','2026-01-01T10:10:00Z','FAILED','','{"company":"private-company"}'];
+ 'private-scope','ECAS','APPLIED','2026-01-01T10:00:00Z','2026-01-01T10:10:00Z','FAILED','','{"company":"private-company"}','private-error-recipient@example.test'];
 function linkedFixture(events){
  return async(url,options)=>{
   const ranges=new URL(url).searchParams.getAll('ranges');
@@ -187,7 +187,17 @@ const linked=await auditDevNotificationFailures20({getToken:async()=> 'synthetic
 assert.equal(linked.recoveryInventory.groups[0].immutableSource.verified,true);
 assert.equal(linked.recoveryInventory.groups[0].immutableSource.currentCanonicalStateVerified,false);
 assert.equal(linked.recoveryInventory.groups[0].immutableSource.retryAuthorized,false);
+assert.equal(linked.recoveryInventory.groups[0].immutableSource.lastErrorCategory,'OTHER_ERROR');
 assert.doesNotMatch(JSON.stringify(linked),/private-|example\.test|aaaaaaaa|bbbbbbbb/);
+for(const code of ['CB_NOTIFICATION_QUEUE_PROVENANCE_MISSING','CB_NOTIFICATION_QUEUE_PROVENANCE_CONFLICT',
+ 'CB_NOTIFICATION_QUEUE_PROVENANCE_MISSING private-error-recipient@example.test']){
+ const event=cbOutbox.slice();event[event.length-1]=code;
+ const result=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+  fetchImpl:linkedFixture([event]),recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
+ assert.equal(result.recoveryInventory.groups[0].immutableSource.lastErrorCategory,
+  code.includes(' ')?'OTHER_ERROR':code);
+ assert.doesNotMatch(JSON.stringify(result),/private-|example\.test/);
+}
 const ambiguous=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
  fetchImpl:linkedFixture([cbOutbox,cbOutbox]),recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
 assert.equal(ambiguous.recoveryInventory.groups[0].immutableSource.verified,false);
@@ -259,6 +269,8 @@ assert.equal(proof.retryAuthorized,false);
 assert.equal(proof.planningAuditFound,true);
 assert.equal(proof.planningAuditIdentityVerified,true);
 assert.equal(proof.planningAuditCompanyIdentityReadable,true);
+assert.equal(proof.planningAuditSnapshotShape,'HEADERS_ROW');
+assert.equal(proof.planningAuditCompanyHeaderMatches,1);
 assert.equal(proof.planningAuditCompanyMatchesEvent,true);
 assert.equal(proof.planningAuditCompanyChanged,false);
 assert.equal(proof.planningAuditCompanyPresentInReference,true);

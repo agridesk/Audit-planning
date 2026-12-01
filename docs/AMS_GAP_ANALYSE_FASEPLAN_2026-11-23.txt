@@ -55,6 +55,41 @@ codec-uitvlag. Een reguliere promotie van de nieuwe atomic writer zou de codec
 impliciet gaan gebruiken. Regulier 447 en oudere GAS-deployments/triggers
 vereisen dus nog afzonderlijke fencing/cutover; de totale migratie is niet af.
 
+Alleen-lezen GAS-inventaris 2026-12-01T13:38:30Z: het vast gecontroleerde
+DEV-script heeft 17 deploymentrecords: regulier versie 435, 15 oudere
+versievaste deployments en een onversioned HEAD/testdeployment. Drie oudere
+beschrijvingen noemen PROD; geen hiervan is gewijzigd of zonder
+afhankelijkhedenonderzoek als veilig uit te faseren aangemerkt.
+Metadata ANYONE_ANONYMOUS bewijst geen feitelijke HTTP-toegang, met name niet
+voor de HEAD/testdeployment. Revisiemetadata 13:43:39Z koppelt zowel GAS_DEV_URL
+als GAS_DEV_WRITE_URL van regulier 447 exact aan deployment 435. Deze laatste
+kan dus niet zonder meer verdwijnen. De HEAD-bron is om 13:44:55Z bytegelijk
+aan de bewaarde 435-release (666 bestanden, SHA256
+91e447f2378d98f58ee62e9cc4d0bc85f540650b715a83ca0f5929145a1766cc).
+De bestaande geauthenticeerde triggerpagina toont om 13:45:23Z negen
+HEAD-triggers van de huidige gebruiker, waaronder NotificationSender_RunDigest10M,
+AcceptedNotificationReliability_Trigger1M en AcceptedNotificationReconciler_Trigger1M.
+Dit is geen volledige inventaris van eventuele andere triggereigenaren.
+Webapp-deployments verwijderen stopt deze HEAD-triggers niet.
+
+Offline fencingbewijs 13:52:35Z gebruikt de werkelijke onveranderlijke bron
+van GAS 424 en de geverifieerde 435-bron, met uitsluitend synthetische
+eigenschappen/configuratie en in-memory tabellen. De 424-writeguard laat
+STATUS_PLAN, PLANNING_MODEL_C_EXTENSION en REJECT_AUDIT toe bij gesimuleerde
+Cloud Run-eigenaarschapvlaggen; de 435-guard weigert deze acties. De werkelijke
+ModelCExtension_commit van 424 doet in dezelfde fixture vijf gemockte
+waardeschrijfacties, zelfs bij gesimuleerde DEV-configuratie BLOCK. Versie 435
+stopt bij zijn toepasselijke fences voor enige Sheet-I/O; zonder fences blijft
+de bestaande legacycontrole toegestaan. Geen echte data- of netwerkcalls in
+deze proef, geen live mutatie-endpoint aangeroepen. Dit bewijst niet de actuele
+vlagwaarden, een toegelaten live HTTP-route of de werking van alle oude versies.
+De property-UI toont 50 namen; alleen AMS_SWAP20_COMMIT_ENABLED=true is daarin
+om 13:54:19Z voor de onderzochte whitelist waargenomen. Niet-zichtbare owner-,
+extension-, SWAP-authority- en GAS-bridgevlaggen zijn NIET als afwezig of uit
+aangemerkt. Actuele volledige autoriteitsverificatie blijft een open gate.
+Geen GAS-bron, deployment, trigger, property, Firestore-data of verkeer gewijzigd;
+de browser is teruggezet naar het normale Notifications-scherm.
+
 Aanvulling 2026-12-01, uitsluitend broncode: de planning Firestore-store ondersteunt
 geneste arrays (o.a. projectionWrites/appendIntents-rijmatrices) met een versie-1
 planningCodec-documentveld met exacte paden naar ingepakte arrays. Vlakke documenten

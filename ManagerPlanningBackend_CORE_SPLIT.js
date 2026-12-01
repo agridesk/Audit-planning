@@ -2557,7 +2557,7 @@ function v5_getExpiryInfo(auditId) {
 }
 
 function v5_applyExtension(auditId, options) {
-  if (options && options.planningPreSave === true && V5_planningFirestoreBridgeEnabled_()) {
+  if (V5_planningFirestoreBridgeEnabled_()) {
     throw new Error('PLANNING_GAS_BRIDGE_EXTENSION_REQUIRES_SEPARATE_ACTION');
   }
   var ctx = V5_getAuditRowForExtension_(auditId);

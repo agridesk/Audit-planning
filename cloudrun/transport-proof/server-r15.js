@@ -214,6 +214,10 @@ async function getPlanningRoster(){
  if(!planningFirestoreRoster20)throw Error('PLANNING_FIRESTORE_UID_ROSTER_NOT_ENABLED');
  return planningFirestoreRoster20.list();
 }
+async function getPlanningManagerRoster(targetUid){
+ if(!planningFirestoreRoster20)throw Error('PLANNING_FIRESTORE_UID_ROSTER_NOT_ENABLED');
+ return planningFirestoreRoster20.listForManagerAuth(targetUid);
+}
 // Manager Grid reads Firestore instead of Sheets only with this explicit DEV flag; r4 falls back to Sheets on any error.
 const gridFirestoreReadEnabled=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&
  process.env.AMS_DEV_FIRESTORE_GRID_READ_ENABLED==='true'&&Boolean(planningAtomicStore);
@@ -345,7 +349,7 @@ async function planningAtomicPreflight20({actor,body}){
  const result=await response.json().catch(()=>null);
  if(!response.ok||result?.success!==true||result?.authorityPreflight!==true)
   throw Error('PLANNING_ATOMIC_BUSINESS_PREFLIGHT_FAILED_'+String(result?.error||response.status).slice(0,80));
- if(actor?.gasPlanningBridge===true)assertGasPlanningPreview20(result,body);
+ if(body.auditorUid!==undefined)assertGasPlanningPreview20(result,body,{requireProjectionWrites:true});
  return result;
 }
 const planningAtomicAppendProjector=planningAtomicEnabled?createPlanningSheetsAppendProjector({
@@ -2577,9 +2581,8 @@ http.createServer(async(req,res)=>{
    let commitAttempted=false;
    try{
     const body=normalizeGasPlanningRequest20(request?.planning),
-     roster=await getPlanningRoster(),
+     roster=await getPlanningManagerRoster(body.auditorUid),
      actor={...resolveGasPlanningManager20(roster,request?.actorEmail),gasPlanningBridge:true};
-    resolveGasPlanningTarget20(roster,body.auditorUid);
     commitAttempted=true;
     const outcome=await planningAtomicCommands.commit({actor,body});
     const receipt=await planningAtomicStore.readOutbox(outcome.operationId),snapshot=receipt?.snapshot;

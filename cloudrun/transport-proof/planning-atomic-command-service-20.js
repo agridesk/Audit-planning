@@ -16,6 +16,9 @@ export function createPlanningAtomicCommandService({atomicStore,gate,availabilit
   const auditId=trim(body.auditId),requestedAuditorId=trim(body.auditorUid);
   if(uidRequest&&!requestedAuditorId)throw Error('PLANNING_ATOMIC_AUDITOR_UID_REQUIRED');
   if(!uidRequest&&!trim(body.auditorEmail))throw Error('PLANNING_ATOMIC_INPUT_INVALID');
+  if(uidRequest&&actor.role==='auditor'&&actor.auditorId!==requestedAuditorId)
+   throw Error('PLANNING_ATOMIC_AUDITOR_OWNERSHIP_DENIED');
+  let canonicalBody=body;
   async function finalizePostCommit(operationId){
    if(typeof postCommit!=='function')return {repairRequired:false,reason:''};
    try{
@@ -24,26 +27,43 @@ export function createPlanningAtomicCommandService({atomicStore,gate,availabilit
      reason:result?.repairRequired===true||result?.success===false?trim(result?.reason)||'POST_COMMIT_FINALIZATION_FAILED':''};
    }catch{return {repairRequired:true,reason:'POST_COMMIT_FINALIZATION_FAILED'};}
   }
+  async function replayResult(replay,operationId,auditorId){
+   if(replay.auditId!==auditId||replay.actorId!==actor.auditorId||
+    (uidRequest&&(replay.operationId!==operationId||replay.auditorId!==auditorId||replay.action!=='PLAN')))
+    throw Error('PLANNING_ATOMIC_REPLAY_IDENTITY_CONFLICT');
+   if(replay.state!=='PROJECTED')throw Error('PLANNING_ATOMIC_OUTBOX_RECOVERY_REQUIRED');
+   if(uidRequest){
+    canonicalBody={...body,auditorUid:auditorId};
+    delete canonicalBody.auditorId;
+    delete canonicalBody.auditorEmail;
+    if(trim(replay.snapshot?.assignedTo))canonicalBody.auditorEmail=trim(replay.snapshot.assignedTo).toLowerCase();
+   }
+   const finalization=await finalizePostCommit(operationId);
+   return {success:true,idempotent:true,auditId,operationId,authority:'FIRESTORE',projection:'PROJECTED',
+    postCommitRepairRequired:finalization.repairRequired,postCommitRepairReason:finalization.reason};
+  }
+  let operationId,uidReplay;
+  if(uidRequest){
+   const operationBody={...body,auditorUid:requestedAuditorId};
+   delete operationBody.auditorEmail;
+   delete operationBody.auditorId;
+   operationId=hash(JSON.stringify({auditId,auditorId:requestedAuditorId,actorId:actor.auditorId,sourceRevision:body.sourceRevision,body:operationBody}));
+   uidReplay=await atomicStore.readOutbox(operationId);
+   if(uidReplay?.state==='PROJECTED')return replayResult(uidReplay,operationId,requestedAuditorId);
+  }
   const matches=(await roster({actor,body})).filter(x=>x.role==='auditor'&&x.active!==false&&
    (uidRequest?trim(x.auditorId)===requestedAuditorId:x.email===trim(body.auditorEmail).toLowerCase()));
   if(matches.length!==1||!trim(matches[0].auditorId))throw Error('PLANNING_ATOMIC_AUDITOR_UID_UNRESOLVED');
   const auditorId=matches[0].auditorId,auditorEmail=uidRequest?trim(matches[0].email).toLowerCase():trim(body.auditorEmail).toLowerCase();
   if(uidRequest&&!auditorEmail)throw Error('PLANNING_ATOMIC_AUDITOR_EMAIL_UNRESOLVED');
   if(actor.role==='auditor'&&actor.auditorId!==auditorId)throw Error('PLANNING_ATOMIC_AUDITOR_OWNERSHIP_DENIED');
-  const canonicalBody=uidRequest?{...body,auditorUid:auditorId,auditorEmail}:body;
+  canonicalBody=uidRequest?{...body,auditorUid:auditorId,auditorEmail}:body;
   if(uidRequest)delete canonicalBody.auditorId;
-  const operationBody=uidRequest?{...canonicalBody}:body;
-  if(uidRequest){delete operationBody.auditorEmail;delete operationBody.auditorId;}
-  const operationId=hash(JSON.stringify({auditId,auditorId,actorId:actor.auditorId,sourceRevision:body.sourceRevision,body:operationBody}));
-  const replay=await atomicStore.readOutbox(operationId);
-  if(replay){
-   if(replay.auditId!==auditId||replay.actorId!==actor.auditorId)throw Error('PLANNING_ATOMIC_REPLAY_IDENTITY_CONFLICT');
-   if(replay.state==='PROJECTED'){
-    const finalization=await finalizePostCommit(operationId);
-    return {success:true,idempotent:true,auditId,operationId,authority:'FIRESTORE',projection:'PROJECTED',
-     postCommitRepairRequired:finalization.repairRequired,postCommitRepairReason:finalization.reason};
-   }
-   throw Error('PLANNING_ATOMIC_OUTBOX_RECOVERY_REQUIRED');
+  if(uidReplay)return replayResult(uidReplay,operationId,auditorId);
+  if(!uidRequest){
+   operationId=hash(JSON.stringify({auditId,auditorId,actorId:actor.auditorId,sourceRevision:body.sourceRevision,body}));
+   const replay=await atomicStore.readOutbox(operationId);
+   if(replay)return replayResult(replay,operationId,auditorId);
   }
   const leaseActor={role:actor.role,id:actor.auditorId};
   let lease=null,lock=null,transactionAttempted=false,committed=false,projected=false;

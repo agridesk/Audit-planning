@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
+import {createPlanningFirestoreRoster20} from './planning-firestore-roster-20.js';
 import {multiScopePlanningParity20} from './multi-scope-planning-parity-20.mjs';
 import * as bridge from './planning-gas-bridge-20.mjs';
 
@@ -135,10 +136,12 @@ for(const options of [{throws:true},{response:{status:200,raw:'not-json'}},
   V5_getAuditRowForExtension_:()=>{reads++;return {success:false,message:'legacy extension path'};}});
  vm.runInContext(section(gas,'function v5_applyExtension(auditId, options) {','function v5_undoExtension('),context);
  assert.throws(()=>context.v5_applyExtension('audit-1',{planningPreSave:true}),/EXTENSION_REQUIRES_SEPARATE_ACTION/);
+ assert.throws(()=>context.v5_applyExtension('audit-1'),/EXTENSION_REQUIRES_SEPARATE_ACTION/);
  assert.equal(reads,0);
  enabled=false;
  assert.equal(context.v5_applyExtension('audit-1',{planningPreSave:true}).message,'legacy extension path');
- assert.equal(reads,1);
+ assert.equal(context.v5_applyExtension('audit-1').message,'legacy extension path');
+ assert.equal(reads,2);
 }
 {
  const {context,calls}=gasFixture({active:''});
@@ -269,16 +272,21 @@ const r4Route=section(r4,"if(u.pathname==='/api/v1/internal/planning/direct-pref
 }
 
 async function atomicFixture({projectionUid='uid-1',failProjection=false}={}){
- const calls={commits:0,preflights:0,notifications:0,projected:0,lease:false,gate:false};
+ const calls={commits:0,preflights:0,notifications:0,projected:0,projections:0,postCommits:0,leases:0,gates:0,lease:false,gate:false};
  let roster=[{role:'manager',auditorId:'manager-1',email:'manager@example.test',active:true},
   {role:'auditor',auditorId:'uid-1',email:'auditor@example.test',displayName:'One',active:true}];
+ const firestoreRoster=createPlanningFirestoreRoster20(async()=>({
+  headers:['Auditor_UID','Email','Role','Active','Name'],
+  rows:roster.map(person=>({key:person.auditorId,cells:[person.auditorId,person.email,person.role,person.active?'YES':'NO',person.displayName||'']}))
+ }));
  const outbox=new Map();
  const preview={success:true,authorityPreflight:true,auditId:'audit-1',expectedSourceRevision:revision,
-  sourceRowBefore:initial.slice(),canonicalSnapshot:{auditId:'audit-1',headers,
+  sourceRowBefore:initial.slice(),canonicalSnapshot:{auditId:'audit-1',sourceRow:2,headers,
    row:['audit-1','Approved','auditor@example.test','{}','','',projectionUid],
    blocks:body.blocks.map(block=>({...block,hours:1})),
    assignedTo:'auditor@example.test',planningJson:'{}',status:'Approved',sourceRevision:'b'.repeat(24)},
-  projectionWrites:[],projectionPreconditions:[],notificationIntents:[['synthetic-notification']]};
+  projectionWrites:[{range:'Audit planning!A2:G2',values:[['audit-1','Approved','auditor@example.test','{}','','',projectionUid]]}],
+  projectionPreconditions:[],notificationIntents:[['synthetic-notification']]};
  const store={
   readOutbox:async id=>structuredClone(outbox.get(id)||null),
   readAudit:async()=>({revision:0,pendingOperationId:null,snapshot:{headers,row:initial,sourceRevision:revision}}),
@@ -288,26 +296,30 @@ async function atomicFixture({projectionUid='uid-1',failProjection=false}={}){
   markUncertain:async()=>{}
  };
  const context=vm.createContext({...bridge,process:{env:{...env}},Buffer,timingSafeEqual,
-  runtime:{isDev:true},planningAtomicEnabled:true,planningAtomicStore:store,port:8080,
-  getPlanningRoster:async()=>roster,planningCache:{invalidate:()=>{}},
+  runtime:{isDev:true},planningAtomicEnabled:true,planningAtomicStore:store,port:8080,innerPort:8081,
+  getPlanningRoster:async()=>firestoreRoster.list(),
+  getPlanningManagerRoster:async targetUid=>firestoreRoster.listForManagerAuth(targetUid),
+  planningCache:{invalidate:()=>{}},
   fetch:async(_url,options)=>{
    assert.equal(calls.lease,true);assert.equal(calls.gate,true);
-   const payload=JSON.parse(options.body);assert.equal(payload.body.sourceRevision,calls.submittedRevision);
-   assert.equal(payload.identity.auditorId,'manager-1');calls.preflights++;
+   const payload=JSON.parse(options.body),submitted=payload.body||payload;
+   assert.equal(submitted.sourceRevision,calls.submittedRevision);
+   if(payload.identity)assert.equal(payload.identity.auditorId,'manager-1');calls.preflights++;
    return {ok:true,json:async()=>structuredClone(preview)};
   }});
  vm.runInContext(section(r15,'async function planningAtomicPreflight20(', 'const planningAtomicAppendProjector='),
   context);
  context.planningAtomicCommands=createPlanningAtomicCommandService({
-  atomicStore:store,roster:async()=>roster,hardGate:()=>{},
-  availabilityService:{acquirePlanningLease:async()=>{calls.lease=true;return {token:'lease',document:{}};},
+  atomicStore:store,roster:async()=>firestoreRoster.list(),hardGate:()=>{},
+  availabilityService:{acquirePlanningLease:async()=>{calls.leases++;calls.lease=true;return {token:'lease',document:{}};},
    releasePlanningLease:async()=>{calls.lease=false;},markPlanningLeaseUncertain:async()=>{}},
-  gate:{acquire:async()=>{calls.gate=true;return {token:'gate'};},
+  gate:{acquire:async()=>{calls.gates++;calls.gate=true;return {token:'gate'};},
    release:async()=>{calls.gate=false;},uncertain:async()=>{}},
   preflight:context.planningAtomicPreflight20,
-  projector:{apply:async()=>{if(failProjection)throw Error('SYNTHETIC_PROJECTION_TIMEOUT');},
+  projector:{apply:async()=>{calls.projections++;if(failProjection)throw Error('SYNTHETIC_PROJECTION_TIMEOUT');},
    inspect:async()=>({state:'MATCH',detail:[]})},
-  appendProjector:{apply:async()=>{calls.notifications++;},inspect:async()=>({state:'MATCH',count:1})}
+  appendProjector:{apply:async()=>{calls.notifications++;},inspect:async()=>({state:'MATCH',count:1})},
+  postCommit:async()=>{calls.postCommits++;return {success:false,repairRequired:true,reason:'TEST_REPAIR'};}
  });
  vm.runInContext('async function route(req,res){const u={pathname:"/api/v1/planning/gas-commit"};'+
   section(r15,"if(req.method==='POST'&&u.pathname==='/api/v1/planning/gas-commit')",
@@ -354,6 +366,42 @@ async function atomicFixture({projectionUid='uid-1',failProjection=false}={}){
  const res=await commit();assert.equal(res.status,409);
  assert.match(res.body.error,/PROJECTION_UID_CONFLICT/);assert.equal(calls.commits,0);
  assert.equal(calls.notifications,0);assert.equal(calls.lease,false);assert.equal(calls.gate,false);
+}
+{
+ const {context,calls}=await atomicFixture({projectionUid:'wrong-uid'});
+ calls.submittedRevision=revision;
+ await assert.rejects(()=>context.planningAtomicCommands.commit({
+  actor:{role:'manager',auditorId:'manager-1',cookie:'session'},
+  body:bridge.normalizeGasPlanningRequest20(body)
+ }),/PROJECTION_UID_CONFLICT/);
+ assert.equal(calls.commits,0);assert.equal(calls.projections,0);
+ assert.equal(calls.lease,false);assert.equal(calls.gate,false);
+}
+for(const change of ['inactive','removed','missing-email']){
+ const {calls,commit,roster}=await atomicFixture();
+ const first=await commit();assert.equal(first.status,200);
+ if(change==='inactive')roster[1].active=false;
+ if(change==='removed')roster.splice(1,1);
+ if(change==='missing-email')roster[1].email='';
+ const replay=await commit();
+ assert.equal(replay.status,200,change);
+ assert.equal(replay.body.operationId,first.body.operationId);
+ assert.equal(replay.body.idempotent,true);
+ assert.equal(replay.body.postCommitRepairRequired,true);
+ assert.equal(replay.body.postCommitRepairReason,'TEST_REPAIR');
+ assert.equal(calls.commits,1);assert.equal(calls.preflights,1);
+ assert.equal(calls.leases,1);assert.equal(calls.gates,1);
+ assert.equal(calls.projections,1);assert.equal(calls.notifications,1);assert.equal(calls.postCommits,2);
+ if(change==='missing-email'){
+  const fresh=await commit({...body,sourceRevision:'f'.repeat(24)});
+  assert.equal(fresh.status,409);
+  assert.equal(calls.commits,1);assert.equal(calls.preflights,1);assert.equal(calls.lease,false);
+  assert.equal(calls.leases,1);assert.equal(calls.gates,1);
+  roster.push({role:'auditor',auditorId:'other',email:'',active:true});
+  assert.equal((await commit()).status,409,'unrelated invalid identity blocks manager authorization');
+  roster.pop();roster[0].active=false;
+  assert.equal((await commit()).status,409,'inactive manager cannot replay');
+ }
 }
 {
  const {calls,commit}=await atomicFixture({failProjection:true});

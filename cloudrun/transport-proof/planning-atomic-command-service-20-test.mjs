@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
 let activeLease=null,activeGate=null,writeCount=0,uncertain=0,preflightCalls=0,postCommitCalls=0,failAt='';
 const headers=['Audit ID','Manager comment (last)'],sourceRow=['audit-1','original note'];
@@ -44,11 +45,11 @@ await assert.rejects(()=>service.commit({actor,body:{...body,sourceRevision:'r2'
 assert.equal(uncertain,3);assert.equal(activeLease.state,'UNCERTAIN');assert.equal(activeGate.state,'UNCERTAIN');
 assert.equal(writeCount,2);
 {
- let email='first@example.test',leaseEmail='',projected=null,uidPreflights=0;
+ let email='first@example.test',active=true,present=true,leaseEmail='',projected=null,override=null,uidPreflights=0,rosterReads=0,uidPostCommits=0;
  const uidStore={
-  async readOutbox(id){return projected?.operationId===id?projected:null;},
+  async readOutbox(id){return override||(projected?.operationId===id?projected:null);},
   async readAudit(){return {revision:0,snapshot:{sourceRevision:'r1',headers,row:sourceRow}};},
-  async commit(x){projected={operationId:x.operationId,auditId:x.auditId,actorId:x.actorId,state:'PENDING'};return {revision:1};},
+  async commit(x){projected={operationId:x.operationId,auditId:x.auditId,actorId:x.actorId,auditorId:x.auditorId,action:x.action,snapshot:x.nextSnapshot,state:'PENDING'};return {revision:1};},
   async markProjected(){projected.state='PROJECTED';}
  };
  const uidService=createPlanningAtomicCommandService({atomicStore:uidStore,gate:{
@@ -58,18 +59,42 @@ assert.equal(writeCount,2);
   releasePlanningLease:async()=>{},markPlanningLeaseUncertain:async()=>{}
  },hardGate:()=>{},preflight:async({body:input})=>{
   uidPreflights++;assert.equal(input.auditorUid,'uid-1');assert.equal(input.auditorEmail,email);
-  return {...preview,expectedSourceRevision:'r1',sourceRowBefore:sourceRow,canonicalSnapshot:{auditId:'audit-1',sourceRevision:'r2',headers}};
- },projector,appendProjector,roster:async()=>[{role:'auditor',auditorId:'uid-1',email}]});
+  return {...preview,expectedSourceRevision:'r1',sourceRowBefore:sourceRow,canonicalSnapshot:{auditId:'audit-1',sourceRevision:'r2',headers,assignedTo:email}};
+ },projector,appendProjector,roster:async()=>{rosterReads++;return present?[{role:'auditor',auditorId:'uid-1',email,active}]:[];},
+ postCommit:async({body:input})=>{uidPostCommits++;assert.equal(input.auditorEmail,'first@example.test');return {success:false,repairRequired:true,reason:'TEST_REPAIR'};}});
  const uidBody={auditId:'audit-1',auditorUid:'uid-1',auditorEmail:'untrusted@example.test',sourceRevision:'r1',blocks};
  await assert.rejects(()=>uidService.commit({actor,body:{...uidBody,auditorUid:''}}),/AUDITOR_UID_REQUIRED/);
  await assert.rejects(()=>uidService.commit({actor,body:{...uidBody,auditorUid:'other'}}),/AUDITOR_UID_UNRESOLVED/);
  failAt='';
  const first=await uidService.commit({actor,body:uidBody});
  assert.equal(leaseEmail,'first@example.test');
+ const originalOperationBody={...uidBody,auditorUid:'uid-1',auditorEmail:'first@example.test'};
+ delete originalOperationBody.auditorEmail;delete originalOperationBody.auditorId;
+ assert.equal(first.operationId,createHash('sha256').update(JSON.stringify({auditId:'audit-1',auditorId:'uid-1',
+  actorId:'manager-1',sourceRevision:'r1',body:originalOperationBody})).digest('hex'));
  email='changed@example.test';
  const replay=await uidService.commit({actor,body:{...uidBody,auditorEmail:'another-untrusted@example.test'}});
  assert.equal(replay.operationId,first.operationId);
  assert.equal(replay.idempotent,true);
  assert.equal(uidPreflights,1);
+ const readsBeforeReplay=rosterReads;
+ for(const change of ['inactive','removed','missing-email']){
+  active=change!=='inactive';present=change!=='removed';email=change==='missing-email'?'':'changed@example.test';
+  const completed=await uidService.commit({actor,body:uidBody});
+  assert.equal(completed.operationId,first.operationId);
+  assert.equal(completed.postCommitRepairRequired,true);
+  assert.equal(completed.postCommitRepairReason,'TEST_REPAIR');
+  assert.equal(rosterReads,readsBeforeReplay,'completed UID replay must not resolve target');
+ }
+ assert.equal(uidPreflights,1);assert.equal(uidPostCommits,5);
+ for(const patch of [{auditId:'other'}, {actorId:'other'}, {auditorId:'other'},
+  {operationId:'other'}, {action:'CANCEL'}]){
+  override={...projected,...patch};
+  await assert.rejects(()=>uidService.commit({actor,body:uidBody}),/REPLAY_IDENTITY_CONFLICT/);
+ }
+ override=null;
+ await assert.rejects(()=>uidService.commit({actor:{role:'auditor',auditorId:'other'},body:uidBody}),/AUDITOR_OWNERSHIP_DENIED/);
+ assert.equal(rosterReads,readsBeforeReplay);assert.equal(uidPostCommits,5);
+ await assert.rejects(()=>uidService.commit({actor,body:{...uidBody,sourceRevision:'new'}}),/AUDITOR_EMAIL_UNRESOLVED/);
 }
 console.log('Atomic command: Firestore commit before projection, replay and conservative timeout fencing passed');

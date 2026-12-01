@@ -12,7 +12,7 @@ assert.match(r15,/u\.pathname==='\/api\/v1\/planning\/gas-commit'/);
 assert.match(r15,/runtime\.isDev[\s\S]{0,180}AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED!=='true'[\s\S]{0,100}!planningAtomicEnabled/);
 assert.match(r15,/resolveGasPlanningManager20\(roster,request\?\.actorEmail\)/);
 assert.match(r15,/resolveGasPlanningTarget20\(roster,body\.auditorUid\)/);
-assert.match(r15,/assertGasPlanningPreview20\(result,body\)/);
+assert.match(r15,/assertGasPlanningPreview20\(result,body,\{requireProjectionWrites:true\}\)/);
 assert.match(r15,/planningAtomicCommands\.commit\(\{actor,body\}\)/);
 assert.match(r15,/planningAtomicStore\.readOutbox\(outcome\.operationId\)/);
 assert.match(r4,/\/api\/v1\/internal\/planning\/direct-preflight/);

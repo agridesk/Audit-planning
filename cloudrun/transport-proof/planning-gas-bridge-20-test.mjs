@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import vm from 'node:vm';
+import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
 import {
  assertGasPlanningPreview20,normalizeGasPlanningRequest20,resolveGasPlanningManager20,resolveGasPlanningTarget20
 } from './planning-gas-bridge-20.mjs';
@@ -53,6 +56,56 @@ for(const patch of [{authorityPreflight:false},{expectedSourceRevision:'b'.repea
  {canonicalSnapshot:{headers:['Audit ID'],row:['audit-1']}},
  {canonicalSnapshot:{headers:['Auditor_UID'],row:['wrong-uid']}}
 ])assert.throws(()=>assertGasPlanningPreview20({...preview,...patch},normalized));
+const projectedPreview={...preview,canonicalSnapshot:{...preview.canonicalSnapshot,sourceRow:2},
+ projectionWrites:[{range:'Audit planning!A2:B2',values:[['audit-1','auditor-1']]}]};
+assertGasPlanningPreview20(projectedPreview,normalized,{requireProjectionWrites:true});
+for(const writes of [
+ [{range:'Audit planning!A2:B2',values:[['audit-1','other-uid']]}],
+ [{range:'Audit planning!A2:A2',values:[['audit-1','auditor-1']]}],
+ [{range:'Audit planning!A3:B3',values:[['audit-1','auditor-1']]}],
+ [...projectedPreview.projectionWrites,...projectedPreview.projectionWrites]
+])assert.throws(()=>assertGasPlanningPreview20({...projectedPreview,projectionWrites:writes},
+ normalized,{requireProjectionWrites:true}),/PROJECTION_UID_CONFLICT/);
 assert.throws(()=>resolveGasPlanningTarget20(roster,'inactive-manager'),
  {message:'PLANNING_GAS_BRIDGE_AUDITOR_UID_UNRESOLVED'});
+{
+ const r15=await readFile(new URL('./server-r15.js',import.meta.url),'utf8');
+ const start=r15.indexOf('async function planningAtomicPreflight20('),end=r15.indexOf('const planningAtomicAppendProjector=',start);
+ assert.ok(start>=0&&end>start);
+ const headers=['Audit ID','Auditor_UID'],before=['audit-1',''];
+ let after=['audit-1','wrong-uid'],write=['audit-1','wrong-uid'],scopeAllocation;
+ let commits=0,projections=0,locked=false;
+ const context=vm.createContext({innerPort:8081,assertGasPlanningPreview20,
+  fetch:async()=>{assert.equal(locked,true);return {ok:true,json:async()=>({
+   success:true,authorityPreflight:true,auditId:'audit-1',expectedSourceRevision:sourceRevision,
+   sourceRowBefore:before,canonicalSnapshot:{auditId:'audit-1',sourceRow:2,headers,row:after,
+    scopeAllocations:scopeAllocation?.allocations},visitCompositionCanonical:!!scopeAllocation,
+   projectionWrites:[{range:'Audit planning!A2:B2',values:[write]}],
+   projectionPreconditions:[],notificationIntents:[['notification']],scopeAllocation
+  })};}});
+ vm.runInContext(r15.slice(start,end),context);
+ const service=createPlanningAtomicCommandService({
+  atomicStore:{readOutbox:async()=>null,readAudit:async()=>({revision:0,snapshot:{headers,row:before,sourceRevision}}),
+   commit:async()=>{commits++;return {revision:1};},markProjected:async()=>{}},
+  gate:{acquire:async()=>{locked=true;return {token:'gate'};},release:async()=>{locked=false;},uncertain:async()=>{}},
+  availabilityService:{acquirePlanningLease:async()=>({token:'lease',document:{}}),releasePlanningLease:async()=>{},markPlanningLeaseUncertain:async()=>{}},
+  hardGate:()=>{},preflight:context.planningAtomicPreflight20,
+  projector:{apply:async()=>{projections++;},inspect:async()=>({state:'MATCH',detail:[]})},
+  appendProjector:{apply:async()=>{},inspect:async()=>({state:'MATCH',count:1})},roster:async()=>roster
+ });
+ await assert.rejects(()=>service.commit({actor:{role:'manager',auditorId:'manager-1'},body:normalized}),/PROJECTION_UID_CONFLICT/);
+ after=['audit-1','auditor-1'];
+ await assert.rejects(()=>service.commit({actor:{role:'manager',auditorId:'manager-1'},body:normalized}),/PROJECTION_UID_CONFLICT/);
+ assert.equal(commits,0);assert.equal(projections,0);assert.equal(locked,false);
+ write=after;
+ await service.commit({actor:{role:'manager',auditorId:'manager-1'},body:normalized});
+ scopeAllocation={auditId:'audit-1',composition:'TOGETHER',
+  obligations:[{obligationId:'o1',auditId:'audit-1',linkState:'ACTIVE',requiredMinutes:60},
+   {obligationId:'o2',auditId:'audit-1',linkState:'ACTIVE',requiredMinutes:60}],
+  blocks:[{blockId:'block-1',date:'2026-12-10',start:'09:00',end:'11:00'}],
+  allocations:[{blockId:'block-1',obligationId:'o1',minutes:60},
+   {blockId:'block-1',obligationId:'o2',minutes:60}]};
+ await service.commit({actor:{role:'manager',auditorId:'manager-1'},body:{...normalized,composition:'TOGETHER'}});
+ assert.equal(commits,2);assert.equal(projections,2);assert.equal(locked,false);
+}
 console.log('Planning GAS bridge: Firestore manager/target UID resolution and strict single-audit payload passed');

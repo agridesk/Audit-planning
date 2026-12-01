@@ -16,8 +16,8 @@ function fixture({rows,queueHeaders=headers,syntheticRows=0,httpStatus=200,incom
   const ranges=parsed.searchParams.getAll('ranges');calls.push(...ranges);
   const valueRanges=ranges.map(range=>{
    if(range==="'Notification Queue'!A1:M1")return{range,values:[queueHeaders]};
-   const match=/^'Notification Queue'!([BCIJL])2:([BCIJL])50001$/.exec(range);
-   assert.ok(match,'Only permitted diagnostic columns, never recipients or message bodies: '+range);
+   const match=/^'Notification Queue'!([BCEIJKLM])2:([BCEIJKLM])50001$/.exec(range);
+   assert.ok(match,'Only permitted diagnostic columns, never recipients or rendered message columns: '+range);
    assert.equal(match[1],match[2]);
    if(malformed)return{range,values:['not-a-row-array']};
    if(syntheticRows)return{range,values:Array.from({length:syntheticRows},()=>['x'])};
@@ -128,6 +128,43 @@ for(const input of [
 let requests=0;
 await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=>'',fetchImpl:async()=>{requests++;}}),/TOKEN_MISSING/);
 assert.equal(requests,0);
+const recoveryRow=(status,hash,audit='private-audit-id',snapshot='')=>{
+ const row=queueRow(status,'CB_EXTENSION_APPLIED','ECAS_EXTENSION_RENDERER_MISSING_MPS_NUMBER');
+ row[4]=audit;row[10]=hash;row[12]=snapshot;return row;
+};
+const repeatedHash='a'.repeat(32),heldHash='b'.repeat(32);
+const recoveryFixture=fixture({rows:[
+ recoveryRow('FAILED',repeatedHash),
+ recoveryRow('FAILED',repeatedHash.toUpperCase(),'private-audit-id','{"payload":{"company":"private-company"}}'),
+ recoveryRow('SENT_DEV_REDIRECT',repeatedHash),
+ recoveryRow('FAILED',heldHash,'private-audit-id','broken-private-json'),
+ recoveryRow('DELIVERY_UNCONFIRMED',heldHash),
+ recoveryRow('PENDING',heldHash),
+ recoveryRow('SENT_SUPPRESSED',heldHash),
+ recoveryRow('FAILED',''),
+ recoveryRow('FAILED','private-invalid-hash'),
+ recoveryRow('FAILED',repeatedHash,'different-private-audit')
+]});
+const recoveryReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+ fetchImpl:recoveryFixture.fetchImpl,recoveryInventory:true,knownEventTypes:new Set(['CB_EXTENSION_APPLIED'])});
+assert.equal(recoveryFixture.calls.length,9);
+const inventory=recoveryReport.recoveryInventory;
+assert.equal(inventory.failedHashGroups,3,'Same hash with a different audit must not be merged');
+assert.equal(inventory.repeatedHashGroups,1);
+assert.equal(inventory.failedRowsInRepeatedHashGroups,2);
+assert.equal(inventory.failedRowsWithoutIdentity,1);
+assert.equal(inventory.failedRowsWithInvalidHash,1);
+assert.equal(inventory.failedRowsWithMissingPayload,4);
+assert.equal(inventory.failedRowsWithInvalidPayload,1);
+assert.equal(inventory.failedRowsWithPayloadObject,1);
+assert.equal(inventory.groups[0].matchingSentRows,1,'Prior send evidence must remain visible for review');
+assert.equal(inventory.groups.find(group=>group.matchingHeldRows).matchingActiveRows,1);
+assert.equal(inventory.groups.find(group=>group.matchingHeldRows).matchingSuppressedRows,1);
+assert.equal(inventory.retryAuthorized,false);
+assert.doesNotMatch(JSON.stringify(recoveryReport),/private-|different-private|aaaaaaaa|bbbbbbbb/);
+const badRecoverySchema=fixture({rows:[],queueHeaders:headers.map(h=>h==='Reserved'?'Wrong':h)});
+await assert.rejects(()=>auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+ fetchImpl:badRecoverySchema.fetchImpl,recoveryInventory:true}),/SCHEMA_MISMATCH/);
 const workflow=readFileSync(new URL('../.github/workflows/ams-dev-notification-failure-audit.yml',import.meta.url),'utf8');
 assert.match(workflow,/github\.ref == 'refs\/heads\/dev'/);
 assert.match(workflow,/"scope":\["https:\/\/www\.googleapis\.com\/auth\/spreadsheets\.readonly"\]/);

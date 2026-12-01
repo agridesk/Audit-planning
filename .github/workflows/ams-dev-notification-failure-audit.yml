@@ -51,7 +51,7 @@ jobs:
           rt=$(jq --exit-status --raw-output '.accessToken | select(type == "string" and length > 0)' "$token_file")
           echo "::add-mask::$rt"
           unset DEPLOY_TOKEN
-          AMS_DEV_SHEETS_READ_TOKEN="$rt" node .github/scripts/ams-dev-notification-failure-audit.mjs \
+          AMS_DEV_SHEETS_READ_TOKEN="$rt" node .github/scripts/ams-dev-notification-failure-audit.mjs --recovery-inventory \
             > "$RUNNER_TEMP/notification-failure-audit.json"
           cat "$RUNNER_TEMP/notification-failure-audit.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

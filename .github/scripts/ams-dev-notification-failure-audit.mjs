@@ -49,9 +49,10 @@ function failureCause(error,knownReferences){
 }
 
 export async function auditDevNotificationFailures20({
- getToken,fetchImpl=fetch,knownReferences=new Set(),knownEventTypes=new Set(),sourceErrors=[]
+ getToken,fetchImpl=fetch,knownReferences=new Set(),knownEventTypes=new Set(),sourceErrors=[],recoveryInventory=false
 }={}){
  if(typeof getToken!=='function'||typeof fetchImpl!=='function'||
+  typeof recoveryInventory!=='boolean'||
   !(knownReferences instanceof Set)||!(knownEventTypes instanceof Set)||!Array.isArray(sourceErrors)||
   sourceErrors.some(item=>!item||typeof item.prefix!=='string'||item.prefix.trim().length<12||
    !/^(?:Notification[A-Za-z0-9_]*|CB_Extension_Notifications_20)\.js:[1-9]\d*$/.test(item.id)))
@@ -77,7 +78,10 @@ export async function auditDevNotificationFailures20({
  const headers=(await read([tab+'!A1:M1']))[0][0]||[];
  for(const [index,name] of [[1,'Status'],[2,'Type'],[8,'Attempts'],[9,'LastError'],[11,'TimestampSent']])
   if(headers[index]!==name)throw Error('NOTIFICATION_AUDIT_SCHEMA_MISMATCH');
+ if(recoveryInventory)for(const [index,name] of [[4,'Audit ID'],[10,'PayloadHash'],[12,'Reserved']])
+  if(headers[index]!==name)throw Error('NOTIFICATION_AUDIT_SCHEMA_MISMATCH');
  const columns=['B','C','I','J','L'];
+ if(recoveryInventory)columns.push('E','K','M');
  const values=await read(columns.map(column=>tab+'!'+column+'2:'+column+(limit+1)));
  const rows=Math.max(...values.map(column=>column.length));
  if(rows>=limit)throw Error('NOTIFICATION_AUDIT_SOURCE_TRUNCATED');
@@ -125,9 +129,59 @@ export async function auditDevNotificationFailures20({
   scannedRows:rows,statusCounts,failureCauses,failedEventTypes,attemptBuckets,missingReferences,
   sourceErrorMatches,unmatchedSourceErrors,rendererMissingFields,rendererDetailsUnparseable,
   failureGroups:[...failureGroups.values()].sort((a,b)=>b.rows-a.rows),
-  failedWithSentTimestamp,rawErrorsReturned:false,recipientsRead:false,messageBodiesRead:false,
+  failedWithSentTimestamp,rawErrorsReturned:false,recipientsRead:recoveryInventory,messageBodiesRead:recoveryInventory,
+  recipientColumnsRead:false,renderedMessageColumnsRead:false,payloadSnapshotsRead:recoveryInventory,
+  ...(recoveryInventory?{recoveryInventory:inventory20(rows,cell,knownEventTypes)}:{}),
   classification:'ERROR_TEXT_CATEGORIES_NOT_DELIVERY_PROOF',
   sourceMatchInterpretation:'STATIC_ERROR_PREFIX_MATCH_NOT_RUNTIME_STACK',
+  deliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
+}
+
+function inventory20(rows,cell,knownEventTypes){
+ const groups=new Map(),unkeyed={missing:0,invalid:0};
+ let payloadMissing=0,payloadInvalid=0,payloadPresent=0;
+ for(let row=0;row<rows;row++){
+  const status=cell('B',row).toUpperCase(),type=cell('C',row).toUpperCase();
+  const rawHash=cell('K',row),audit=cell('E',row);
+  if(status==='FAILED'){
+   const snapshot=cell('M',row);
+   if(!snapshot)payloadMissing++;
+   else{
+    try{
+     const parsed=JSON.parse(snapshot);
+     if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||
+      !parsed.payload||typeof parsed.payload!=='object'||Array.isArray(parsed.payload))
+      throw Error('INVALID_SNAPSHOT');
+     payloadPresent++;
+    }catch{payloadInvalid++;}
+   }
+  }
+  if(!/^[a-f0-9]{32}$/i.test(rawHash)||!audit){
+   if(status==='FAILED')unkeyed[!rawHash||!audit?'missing':'invalid']++;
+   continue;
+  }
+  // Hash matches identify review candidates, never delivery or retry eligibility.
+  const key=JSON.stringify([type,audit,rawHash.toLowerCase()]);
+  if(!groups.has(key))groups.set(key,{eventType:knownEventTypes.has(type)?type:'OTHER_EVENT',
+   failedRows:0,matchingSentRows:0,matchingActiveRows:0,matchingHeldRows:0,matchingSuppressedRows:0});
+  const group=groups.get(key);
+  if(status==='FAILED'){
+   group.failedRows++;
+   group.firstSheetRow??=row+2;group.lastSheetRow=row+2;
+  }else if(['SENT','SENT_DEV_REDIRECT','SENT_SIMULATED'].includes(status))group.matchingSentRows++;
+  else if(['PENDING','RESERVED'].includes(status))group.matchingActiveRows++;
+  else if(['DELIVERY_UNCONFIRMED','RECEIPT_REPAIR_REQUIRED'].includes(status))group.matchingHeldRows++;
+  else if(status==='SENT_SUPPRESSED')group.matchingSuppressedRows++;
+ }
+ const failedGroups=[...groups.values()].filter(group=>group.failedRows).sort((a,b)=>b.failedRows-a.failedRows);
+ return{readOnly:true,grouping:'EVENT_AUDIT_MD5_REVIEW_CANDIDATES_ONLY',failedHashGroups:failedGroups.length,
+  repeatedHashGroups:failedGroups.filter(group=>group.failedRows>1).length,
+  failedRowsInRepeatedHashGroups:failedGroups.filter(group=>group.failedRows>1).reduce((n,g)=>n+g.failedRows,0),
+  failedRowsWithoutIdentity:unkeyed.missing,failedRowsWithInvalidHash:unkeyed.invalid,
+  failedRowsWithPayloadObject:payloadPresent,failedRowsWithMissingPayload:payloadMissing,
+  failedRowsWithInvalidPayload:payloadInvalid,groups:failedGroups,
+  rawHashesReturned:false,auditIdsReturned:false,payloadsReturned:false,
+  snapshotMeaning:'OBJECT_SHAPE_ONLY_NOT_IDENTITY_OR_FIELD_COMPLETENESS',
   deliveryVerified:false,retryAuthorized:false,writesAuthorized:false};
 }
 
@@ -144,7 +198,8 @@ async function main(){
    knownEventTypes.add(match[1]);
  }
  const result=await auditDevNotificationFailures20({
-  getToken:async()=>process.env.AMS_DEV_SHEETS_READ_TOKEN,knownReferences,knownEventTypes,sourceErrors
+  getToken:async()=>process.env.AMS_DEV_SHEETS_READ_TOKEN,knownReferences,knownEventTypes,sourceErrors,
+  recoveryInventory:process.argv.includes('--recovery-inventory')
  });
  console.log(JSON.stringify(result,null,2));
 }

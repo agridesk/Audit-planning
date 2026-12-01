@@ -19,7 +19,7 @@ ams-fase12-dev-00447-rem; bridge- en startup-recoveryvlaggen ontbreken/staan
 uit. Geen live E2E of activatie bewezen.
 Anonieme HEAD 302 is IAP (accounts.google.com), geen bewijs van app-fencing;
 offline canonical guards zijn wel bewezen. De werkelijk gedeployde decodeDoc
-van oude actieve r1-recovery 121 en preflight 418 decodeert de nieuwe synthetische
+van de toen bereikbare r1-recovery 121 en preflight 418 decodeert de nieuwe synthetische
 codec stil als wrappermap in plaats van rijarray. De werkelijke r1-entry en
 write-freeze laten composition recovery toe; managerbevestiging, CAS en
 quarantaine blijven vereist. Fencing van oude lezers/schrijvers blijft OPEN;
@@ -27,13 +27,33 @@ geen live codecdocumenten of writes getest. PROD non-deploying workflow
 46654129585 FAIL op dezelfde drie readiness gates als 46641973139; niet alle
 CI is groen.
 
-Aanvulling approval-bronfix (2026-12-01, nog niet live): directManagerApprove
+Aanvulling approval-bronfix (2026-12-01, nog niet regulier live): directManagerApprove
 leidt geplande uren af uit opgeslagen planning en bereidt/serialiseert de drie
 bestaande queue-rijen vóór de auditmutatie. Ongeldige of ontbrekende effectieve
 uren en voorbereidingsfouten stoppen zonder gemockte mutatie of append in de
 lokale actual-function VM-test. De vooraf gereproduceerde ReferenceError is geen
 bewijs van een live partial write of oorzaak van historische failures. Geen
 herstel, resend, live E2E of activatie uitgevoerd.
+Gepubliceerde bronfix 735ed462 plus documentatie e5968082: automatische workflow
+46655426082 PASS; metadata 13:26:12Z bevestigt kandidaat 00450-muq met source
+e5968082, zonder regulier verkeer. Bridge- en startup-recoveryvlaggen blijven uit.
+
+Operationeel 2026-12-01T13:34:27Z, na expliciete toestemming voor alleen de tags:
+121 oude DEV-tagkoppelingen naar 119 revisies zijn losgekoppeld. De revisies en
+data zijn niet verwijderd. Vooraf is de exacte verkeers-/taginventaris bewaard;
+achteraf zijn alle 121 namen afwezig en blijven uitsluitend
+notification-overview-20261201 (447, 100%), dev-23ea1f128e2e-1 (449, 0%) en
+dev-e5968082358a-1 (450, 0%) over. Vier representatieve oude URL's, waaronder
+r1-recovery en preflight, geven HTTP 404. Reguliere atomic-write-health geeft
+HTTP 200, readonly:true, safeToPlan:true. GAS, Firestore-data en bridgevlaggen
+zijn niet gewijzigd. Deze toestemming geldt niet voor een nieuwe promotie.
+Kandidaat 449 heeft daarnaast een geauthenticeerde POST naar een niet-bestaand,
+niet-zakelijk probepad met HTTP 421 geweigerd, bevestigd in revisiespecifieke
+requestlogs; een opaque browserrespons op zichzelf bewijst die status niet.
+Codec zit in de geïsoleerde bron, niet in regulier 447; er is geen aparte
+codec-uitvlag. Een reguliere promotie van de nieuwe atomic writer zou de codec
+impliciet gaan gebruiken. Regulier 447 en oudere GAS-deployments/triggers
+vereisen dus nog afzonderlijke fencing/cutover; de totale migratie is niet af.
 
 Aanvulling 2026-12-01, uitsluitend broncode: de planning Firestore-store ondersteunt
 geneste arrays (o.a. projectionWrites/appendIntents-rijmatrices) met een versie-1

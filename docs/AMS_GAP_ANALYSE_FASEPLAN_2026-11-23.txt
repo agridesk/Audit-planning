@@ -119,11 +119,32 @@ Dit bewijst geen live SystemConfig, HTTP-admission of dekking van alle writers,
 callers en resources. Geen oude GAS-retirement: drie PROD-labelafhankelijkheden
 blijven onbekend, 435 is nodig voor 447 en HEAD-triggers blijven bestaan.
 
-Browserstatus vervolgonderzoek: de gewone plain Notifications-pagina meldt
-momenteel Manager session required; Google-editorauthenticatie werkt wel.
-Geen token-/cookie-extractie, OTP of nieuwe login uitgevoerd. Verloren entry-URL
-versus sessieverloop is niet vastgesteld; native historyherstel wordt nog
-onderzocht. De UI is hiermee niet als momenteel werkend aangetoond.
+Browserstatus vervolgonderzoek: normale, niet-getagde DEV GET /api/v1/session
+geeft 401 SESSION_REQUIRED; de root toont AMS Secure login. De beperkte native
+historyherstelpoging is afgerond zonder herstel van de managersessie; opnieuw
+inloggen is vereist. Verloren entry-URL versus sessieverloop/verlopen cookie
+is niet vastgesteld. Geen token-/cookiewaarden gelezen of gekopieerd, OTP,
+loginmail of nieuwe login gestart. De browser wordt teruggezet naar de normale
+DEV-root voor de gebruiker. Afzonderlijke Google-editorauthenticatie werkt wel;
+de app-UI is hiermee niet als momenteel werkend aangetoond.
+
+Gebruiksmetadata 2026-12-01: publisher GET projects.getMetrics voor 435 gaf om
+14:35:12.749Z 403 PERMISSION_DENIED, "Request had insufficient authentication
+scopes". Geen nieuwe scopes gevraagd; dit is geen nulgebruik of bewezen
+verlopen login. De bestaande Apps Script Overview-UI bood wel metadata.
+Native read-only tabselecties 14:40:53..14:41:42Z, Seven-Day Summary
+25 november t/m 1 december UTC (executies / gebruikers / foutpercentage):
+All eerst 28599 / 2 / 0.22%; Head 28593 / 1 / 0.22%; 435 6 / 1 / 0%.
+Alle 15 oude versies 101, 102, 103, 152, 180, 220, 304, 307, 381 t/m 386
+en 424 gaven bij exacte tabselectie 0 / 0 / 0%, inclusief de drie PROD-labels.
+Positieve All-eindcontrole: 28602 / 2 / 0.22%; dit zijn niet-gelijktijdige
+waarnemingen. Zichtbare loaders waren uitgewerkt; geselecteerde tabs en strikte
+kaartvormen zijn gecontroleerd. Geen runtimefunctie, sender of trigger uitgevoerd,
+geen bron-, property-, deployment- of datawijziging door deze metadatalezing.
+Nul in zeven dagen bewijst geen ongebruik of afwezigheid van infrequente,
+toekomstige of historische afhankelijkheden. Head omvat triggers én
+editorexecuties; niet iedere Head-executie is een trigger of mail.
+Geen retirement of cutover uitgevoerd of hiermee gerechtvaardigd.
 DEV 447 op 100% en 449/450 op 0% zijn laatst geverifieerde waarden, niet opnieuw
 live gelezen in dit vervolg. Geen nieuwe activatie, flagsetting of promotie
 toegestaan of uitgevoerd; migratie, live E2E en reader/writer-fencing blijven OPEN.

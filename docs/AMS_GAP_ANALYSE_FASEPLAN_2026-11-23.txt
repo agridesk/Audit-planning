@@ -375,3 +375,46 @@ P3: Backfill na preview/pariteit (vereist toestemming voor schrijven).
 - tests/manager-planning-save-confirmation.test.mjs (faalt op oude code, slaagt op nieuwe), open-audits-grid2-contract-test.mjs,
   manager-audit-batch-read-20-test.mjs, combined-visit-contract-test.mjs.
 - npm run test:part-1/2/3 en test:planning-authority-p0: groen.
+
+8. FIRESTORE NOTIFICATION MANAGER READMODEL (2026-12-01, ALLEEN LOKALE SOURCE)
+- Baseline: aeea3d870f084cd61f766c01687e972b287cb2b5 op bcdefd71377f73528df48efc0cc11bff9f3d97b5.
+  GET /api/v1/notifications-manager-20/overview gebruikt de bestaande managersessie en dezelfde
+  notificationFirestoreEnabled-DEV-activatiegates als de writer. Vlag afwezig/leeg/SHEETS:
+  daadwerkelijke bestaande Sheets/GAS-readdelegatie ongewijzigd. FIRESTORE: uitsluitend
+  ams_planning_20_dev_notifications en ams_planning_20_dev_notification_policy/active.
+- API en echte managerpagina benoemen authority FIRESTORE en scope:
+  "new committed intents only; legacy historical recovery not included".
+  Historische FAILED-rijen worden NIET gelezen, geimporteerd, gereconstrueerd of hersteld.
+  historicalRecovery.failedCount=null, status UNKNOWN_NOT_RECOVERED_BY_THIS_VIEW.
+  Nul nieuwe FAILED-records bewijst geen historisch herstel. EVENT-intents en DIGEST-containers
+  worden afzonderlijk geteld; containers/memberreceipts zijn niet nogmaals extra verzonden mails.
+  SENT toont alleen een gevalideerde persisted Resend-providerreceipt in TEST_TO_SELF,
+  nadrukkelijk geen bewijs van aflevering bij de oorspronkelijke ontvanger.
+- Tellingen: Firestore count-aggregaties, geen collectionscan of mailbodyfetch. Alle policy-,
+  count- en projectiereads gebruiken dezelfde Firestore readTime; cursors behouden die snapshot.
+  Recente projectie: payload.createdAt DESC, __name__ DESC; standaard 20, maximaal 50 records
+  plus 1 lookahead. Next-page-token is begrensd en uitsluitend leesbaar. recentFailures is
+  alleen de failure-subset van die pagina, niet een tweede globale historische failurequery.
+  Contract/state/kind-countdekking moet gelijk zijn aan het collectietotaal; detailvalidatie is
+  expliciet begrensd tot de teruggegeven pagina. Alleen summary-fieldmask, geen frozen row,
+  envelope/body/actorcontacten. Providerreceipt-ID wordt alleen intern gevalideerd, niet getoond.
+  Policycontacten worden niet teruggegeven; geen afgeleide Sheets-fallback.
+- Integratiegate: runtimechild-vervolg moet immutable payload.createdAt (epoch-ms), kind
+  EVENT/DIGEST, en voor SENT receipt/provider/statusCode/finishedAt/deliveryMode TEST_TO_SELF
+  leveren. Baseline aeea3d87 zonder deze velden wordt niet achteraf aangevuld: ontbrekende
+  timestamps leveren complete=false/success=false, HTTP 409, recentEntries=null.
+  Malformed/partial read, ontbrekende policy of onbekende status/kind: HTTP 503,
+  complete=false/success=false, geen verzonnen nulcounts. Ongeldige paging: HTTP 400.
+- Operatorgate (NIET uitgevoerd): Firestore-read/aggregation-IAM en bruikbare indexes voor
+  payload.contract, payload.state, payload.kind en payload.createdAt zijn vereist; veldindex-
+  exemptions/combinatie-eisen kunnen een aanvullende index vereisen. Vereiste index eerst
+  door operator beoordelen; index/IAM-fouten blijven expliciete incomplete reads.
+  Een verlopen readTime-cursor vereist een nieuwe Refresh; geen stille snapshotwissel.
+- Managerconfiguratie/preview/send-test/retry/reset/andere mutatieroutes blijven onder de
+  bestaande 409-fence. Geen nieuw write/sendendpoint, geen wijziging writer/claim/provider/
+  lifecycle. Geen push/PR/deploy, GAS-source/properties, flags, traffic, IAM, secrets,
+  echte Googlecalls, businesswrites, mail/resend of OTP in deze unit.
+- Gerichte lokale registratie: npm run test:notification-firestore bevat runtime- en
+  overviewtests met fake Firestore, echte routefunctie/auth/fence/legacydelegatie en echt
+  paginascript. Lokale source/tests zijn GEEN live DEV-E2E-bewijs; de eerder gemelde
+  login-401, volledige DEV-workflow en operationele cutover/herstelgates blijven apart open.

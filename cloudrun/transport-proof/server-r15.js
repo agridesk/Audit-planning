@@ -8,6 +8,7 @@ import {resolveAmsRuntimeConfig,canonicalDevEntry20} from './runtime-environment
 import {verifyProdRuntimeIdentity} from './prod-runtime-identity-20.mjs';
 import {runtimeBundleProof20} from './runtime-bundle-proof-20.mjs';
 import {notificationOverview} from './notification-overview-20.mjs';
+import {createNotificationFirestoreOverview20} from './notification-firestore-overview-20.mjs';
 import {notificationOwnerEnabled20,validateNotificationPolicy20,createNotificationCommitWriter20,
  createNotificationAppendRouter20,createNotificationWorker20,createResendNotificationTransport20,
  withNotificationPostCommitDispatch20} from './notification-firestore-runtime-20.js';
@@ -1087,6 +1088,7 @@ async function legacyHardMigration(req,res){
  res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
  res.end(JSON.stringify(result));
 }
+let notificationFirestoreOverviewReader;
 async function readNotificationQueueForOverview(queueName){
  const rowLimit=50000,quotedName="'"+queueName.replace(/'/g,"''")+"'";
  const readRanges=async ranges=>{
@@ -1134,6 +1136,26 @@ async function readNotificationQueueForOverview(queueName){
 async function notificationsManagerOverview(req,res){
  const actor=await session(req);
  if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
+ if(notificationFirestoreEnabled){
+  try{
+   const url=new URL(req.url,'http://localhost');
+   const limits=url.searchParams.getAll('limit'),tokens=url.searchParams.getAll('pageToken');
+   if(limits.length>1||tokens.length>1||limits.length&&!/^[1-9]\d?$/.test(limits[0]))
+    throw Error('NOTIFICATION_OVERVIEW_PAGE_INVALID');
+   notificationFirestoreOverviewReader??=createNotificationFirestoreOverview20({projectId:project,getToken});
+   const result=await notificationFirestoreOverviewReader({
+    limit:limits.length?Number(limits[0]):20,pageToken:tokens[0]||''});
+   res.writeHead(result.complete?200:409,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
+   res.end(JSON.stringify({success:result.complete,...result}));return;
+  }catch(error){
+   const code=error?.message==='NOTIFICATION_OVERVIEW_PAGE_INVALID'?'NOTIFICATION_OVERVIEW_PAGE_INVALID':'NOTIFICATION_FIRESTORE_OVERVIEW_INCOMPLETE';
+   const diagnostic=/^NOTIFICATION_OVERVIEW_FIRESTORE_HTTP_\d{3}$/.test(error?.message||'')?error.message:code;
+   console.error('[AMS_NOTIFICATION_OVERVIEW_FAILED]',diagnostic);
+   res.writeHead(code==='NOTIFICATION_OVERVIEW_PAGE_INVALID'?400:503,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+   res.end(JSON.stringify({success:false,readOnly:true,complete:false,authority:'FIRESTORE',
+    scope:'new committed intents only; legacy historical recovery not included',error:code,diagnostic}));return;
+  }
+ }
  const sources=[['Notification_Config',500],['Notification_Rules',500],['System_Config',500]];
  const data={};
  for(const [tab,limit] of sources){
@@ -3207,7 +3229,8 @@ http.createServer(async(req,res)=>{
    const html=await readFile(new URL('./availability-manager-calendar-20.html',import.meta.url));
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(html);return;
   }
-  if(notificationFirestoreEnabled&&u.pathname.startsWith('/api/v1/notifications-manager-20/')){
+  if(notificationFirestoreEnabled&&u.pathname.startsWith('/api/v1/notifications-manager-20/')&&
+     !(req.method==='GET'&&u.pathname==='/api/v1/notifications-manager-20/overview')){
    const actor=await session(req);
    if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
    res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});

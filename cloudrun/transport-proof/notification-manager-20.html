@@ -6,9 +6,10 @@
 #eventDetail{max-width:100%;overflow:hidden}#eventDetail .detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:18px}#eventDetail .detail-grid>div{min-width:0}#eventDetail dd{overflow-wrap:anywhere;word-break:break-word;line-height:1.5}#eventDetail .detail-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}#eventDetail .detail-actions button{flex:0 1 auto;max-width:100%;white-space:normal;text-align:left}#eventDetail .impact{border:1px solid #cbd5e1;background:#f8fafc;border-radius:9px;padding:14px;margin-top:15px;line-height:1.55}#eventDetail .setting-row{display:flex;align-items:center;justify-content:space-between;gap:18px;border-top:1px solid #e2e8f0;padding:16px 0;flex-wrap:wrap}#eventDetail .setting-row button{min-width:110px}#eventDetail .setting-row p{margin:5px 0;color:#64748b;font-size:13px}#eventDetail .pending{border:2px solid #93c5fd;border-radius:10px;padding:18px;margin-top:18px}#eventDetail .pending .detail-actions button:last-child{background:#e2e8f0;color:#17243a}#eventDetail .impact strong{display:block;margin-bottom:5px}#eventDetail h3{font-size:16px;margin:20px 0 10px}#testPreview pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;line-height:1.5}
   .setting-switch{min-width:88px;border-radius:999px;background:#dbeafe;color:#1e40af;border:2px solid #2563eb}.setting-switch[aria-checked=false]{background:#e5e7eb;color:#334155;border-color:#94a3b8}.setting-switch:focus-visible{outline:3px solid #f59e0b;outline-offset:3px} .backToGrid{display:inline-flex;align-items:center;text-decoration:none;background:#fff;color:#215782!important;border:1px solid #b4c1d1;border-radius:6px;padding:7px 11px;font-weight:600;margin-bottom:10px}.backToGrid:hover{background:#eaf2ff}.backToGrid:focus-visible{outline:2px solid #2563eb;outline-offset:2px}</style></head><body><header><strong>AMS · Notifications</strong><a class="backToGrid" href="/">← Back to grid</a></header><main>
 <h1>Notifications</h1><p class="sub">Notification rules, recipients and delivery health</p>
-<div class="notice">DEV notification settings are editable by managers. Changes are logged through the canonical GAS service.</div>
+<div id="authorityScope" class="notice" role="status">Loading notification data authority...</div>
 <div class="toolbar"><nav class="tabs" aria-label="Notification sections"><button data-tab="overview" aria-selected="true">Overview</button><button data-tab="events" aria-selected="false">Notifications</button><button data-tab="delivery" aria-selected="false">Delivery health</button><button data-tab="certificationBodies" aria-selected="false">Certification Bodies</button><button data-tab="settings" aria-selected="false">Delivery settings</button><button data-tab="rules" aria-selected="false">Notification rules</button><button data-tab="testmail" aria-selected="false">Test emails</button></nav><div class="right"><span id="status">Loading…</span><button id="refresh">Refresh</button></div></div>
 <div id="error" class="error hidden" role="alert"></div>
+<div id="canonicalRecords" class="panel hidden"><h2>New canonical notification records</h2><p id="canonicalCoverage" class="muted"></p><section><table><thead><tr><th>Committed</th><th>Type</th><th>Kind</th><th>State</th><th>Provider receipt</th></tr></thead><tbody id="canonicalRows"></tbody></table></section><button id="nextCanonicalPage" type="button" disabled>Next page</button></div>
 <div id="overview"><div id="summary" class="cards"></div><div class="panel"><h2>Delivery status</h2><div id="statuses" class="cards"></div></div><div class="panel"><h2>How notifications are configured</h2><p class="muted">Notifications are grouped by operational purpose. Delivery settings and recipient routing are shown on the Notifications tab. No emails are sent from this page.</p></div></div>
 <div id="events" class="hidden"><div class="filters"><input id="search" type="search" placeholder="Search notification, recipient or template" aria-label="Search notifications"><select id="group" aria-label="Filter category"><option value="all">All categories</option><option value="audit">Audit lifecycle</option><option value="weekly">Weekly summaries</option><option value="other">Other events</option></select><select id="enabled" aria-label="Filter status"><option value="all">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option></select></div><p id="eventCount" class="muted"></p><div id="eventGrid" class="event-grid"></div><div id="eventDetail" class="panel hidden" aria-live="polite"></div></div>
 <div id="certificationBodies" class="hidden">
@@ -66,7 +67,7 @@ if((g==='all'||g==='audit')&&(filter==='all'||(filter==='enabled'?swapActive:!sw
  root.append(x);
 }
 if(!root.children.length)root.append(element('p','empty','No notifications match your filters.'))}
-async function apiPost(url,body){const response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok||!data.ok)throw Error([data.error||'Request failed',data.diagnostic].filter(Boolean).join(' — '));return data}
+async function apiPost(url,body){if(model?.authority==='FIRESTORE')throw Error('Firestore overview is read-only; manager mutations are not migrated');const response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok||!data.ok)throw Error([data.error||'Request failed',data.diagnostic].filter(Boolean).join(' — '));return data}
 async function renderTestPreview(){const key=$('testTemplate').value;const root=$('testPreviewRows');root.replaceChildren();$('testPreview').classList.toggle('hidden',!key);if(!key||!model)return;const matches=model.events.filter(e=>String(e.templateFamily||e.eventKey||'').trim()===key);for(const e of matches){const item=element('div','event');item.append(element('h3','',notificationName(e)),element('p','muted','Recipient: '+label(e.recipientTarget||'Not set')+' · Email: '+(isYes(e.sendEmail)?'Enabled':'Disabled')));root.append(item)}$('testDescription').textContent=matches.length+' notification event(s) use this template.';const event=matches[0];if(event){try{const data=await apiPost('/api/v1/notifications-manager-20/preview',{eventKey:event.eventKey});if($('testTemplate').value!==key)return;root.append(element('h3','','Rendered subject'),element('pre','',data.preview.subject),element('h3','','Rendered body'),element('pre','',data.preview.body))}catch(err){root.append(element('p','error',err.message))}}}
 function renderRules(){
  const root=$('ruleGrid');root.replaceChildren();
@@ -174,7 +175,76 @@ function renderCertificationBodies(){
 
 }
 function render(){const m=model;renderRules();renderCertificationBodies();const templates=$('testTemplate');const selected=templates.value;templates.replaceChildren();const blank=element('option','','Choose a template');blank.value='';templates.append(blank);const seen=new Set();for(const e of m.events){const key=String(e.templateFamily||e.eventKey||'').trim();if(!key||seen.has(key))continue;seen.add(key);const opt=element('option','',label(key));opt.value=key;templates.append(opt)}templates.value=seen.has(selected)?selected:'';renderTestPreview();$('testRecipient').textContent=m.deliveryPolicy?.testRecipientConfigured?'Configured (address hidden)':'Not configured';$('testMode').textContent=m.deliveryPolicy?.mode||'Unknown';const policy=m.deliveryPolicy||{};const devOnly=policy.environment==='DEV';const testTab=document.querySelector('[data-tab="testmail"]');if(testTab)testTab.classList.toggle('hidden',!devOnly);$('testmail').classList.toggle('hidden',!devOnly);$('devMailSafety').classList.toggle('hidden',!devOnly);const p=$('policy');p.replaceChildren();for(const [k,v] of [['Environment',policy.environment||'Unknown'],['DEV delivery mode',policy.mode||'Unknown'],['SEND_NOTIFICATIONS',policy.sendNotifications||'Unknown'],['Test recipient',policy.testRecipientConfigured?'Configured (address hidden)':'Not configured'],['Reply-to',policy.replyToConfigured?'Configured':'Not configured']])card(p,k,v);$('devModeSelect').value=['OFF','DRY_RUN','TEST_TO_SELF'].includes(policy.mode)?policy.mode:'DRY_RUN';$('devModeSelect').disabled=!policy.configurationVerified;$('saveDevMode').disabled=!policy.configurationVerified;const overlap=$('overlaps');overlap.replaceChildren();for(const key of policy.overlapKeys||[])overlap.append(element('span','pill warn',key));if(!(policy.overlapKeys||[]).length)overlap.append(element('p','muted','No known legacy keys found.'));const duplicateRoot=$('duplicates');duplicateRoot.replaceChildren();for(const d of m.configurationDiagnostics?.duplicates||[]){duplicateRoot.append(element('p','muted',d.tab+' · '+(d.key||d.issue)+' · '+(d.rows?.join(', ')||'Header missing')))}if(!(m.configurationDiagnostics?.duplicates||[]).length)duplicateRoot.append(element('p','muted','No duplicate keys detected in the scanned ranges.'));$('summary').replaceChildren();card($('summary'),'Configured notifications',m.configuration.eventCount);card($('summary'),'Enabled notifications',m.events.filter(e=>isYes(e.active)).length);card($('summary'),'Queue records',m.queue.total);card($('summary'),'Failed records',m.queue.statusCounts.FAILED||0);for(const id of ['statuses','deliveryStatuses']){const root=$(id);root.replaceChildren();for(const [name,count] of Object.entries(m.queue.statusCounts))card(root,label(name),count);if(!Object.keys(m.queue.statusCounts).length)root.append(element('p','empty','No queue records.'))}const tbody=$('failures');tbody.replaceChildren();for(const f of m.queue.recentFailures){const tr=element('tr');for(const v of [f.timestamp,f.type,f.errorCategory])tr.append(element('td','',v));tbody.append(tr)}$('failureEmpty').classList.toggle('hidden',m.queue.recentFailures.length>0);renderEvents()}
-async function load(){ $('status').textContent='Refreshing…';$('error').classList.add('hidden');try{const r=await fetch('/api/v1/notifications-manager-20/overview',{credentials:'same-origin',cache:'no-store'});const d=await r.json();if(!r.ok||!d.success||!d.readOnly)throw Error('Notification overview unavailable ('+r.status+')');model=d;render();$('status').textContent='Updated '+new Date().toLocaleTimeString()}catch(e){$('error').textContent=e.message;$('error').classList.remove('hidden');$('status').textContent='Update failed'}}
+function renderFirestore(){
+ const m=model;
+ $('authorityScope').textContent='Authority: Firestore (DEV), read-only. Scope: '+m.scope+
+  '. Historical recovery: unknown / still open; historical FAILED rows are not queried or repaired here. Delivery mode: TEST_TO_SELF, not delivery to original recipients. Configuration, test-send, retry and reset remain blocked.';
+ document.querySelectorAll('[data-tab]').forEach(button=>button.classList.add('hidden'));
+ for(const name of ['overview','events','delivery','certificationBodies','settings','rules','testmail'])
+  $(name).classList.add('hidden');
+ $('canonicalRecords').classList.remove('hidden');
+ $('summary').replaceChildren();$('statuses').replaceChildren();
+ const summary=element('div','cards'),counts=element('div','cards');
+ if(m.queue){
+  card(summary,'New collection records (not historical)',m.queue.total);
+  if(m.queue.kindCounts){card(summary,'New event intents',m.queue.kindCounts.EVENT);card(summary,'Digest containers (not extra intents)',m.queue.kindCounts.DIGEST)}
+  card(summary,'Historical FAILED / recovery','Unknown / not included');
+  for(const [state,count] of Object.entries(m.queue.statusCounts))card(counts,state,count);
+ }
+ $('canonicalRecords').querySelectorAll('.cards').forEach(node=>node.remove());
+ $('canonicalRecords').prepend(summary,counts);
+ $('canonicalCoverage').textContent=m.complete?
+  'Newest committed records first; bounded page, not all history. Status counts combine EVENT and DIGEST records, not unique emails. Counts cover only the new canonical collection at '+m.readTime+'. SENT requires a persisted provider receipt; no recipient, message body or receipt ID is shown.':
+  'Incomplete: '+m.error+'. Aggregate snapshot: '+(m.readTime||'unavailable')+'. Recent records are unavailable; do not interpret this as an empty queue or successful recovery.';
+ const rows=$('canonicalRows');rows.replaceChildren();
+ for(const entry of m.queue?.recentEntries||[]){
+  const row=element('tr');
+  for(const value of [entry.timestamp,entry.type,entry.kind,entry.state==='Accepted'?'Ready':entry.state,
+   entry.receipt.confirmed?'DEV test receipt ('+entry.receipt.provider+' '+entry.receipt.statusCode+')':'Not confirmed'])
+   row.append(element('td','',value));
+  rows.append(row);
+ }
+ if(m.complete&&!m.queue.recentEntries.length){const row=element('tr'),cell=element('td','','No new canonical records on this page; historical recovery is not included.');cell.colSpan=5;row.append(cell);rows.append(row)}
+ $('nextCanonicalPage').disabled=!m.complete||!m.queue?.nextPageToken;
+}
+async function load(pageToken=''){
+ let displayedIncomplete=false;
+ $('status').textContent='Refreshing…';$('error').classList.add('hidden');
+ try{
+  const r=await fetch('/api/v1/notifications-manager-20/overview'+
+   (typeof pageToken==='string'&&pageToken?'?pageToken='+encodeURIComponent(pageToken):''),
+   {credentials:'same-origin',cache:'no-store'});
+  const d=await r.json();
+  if(d.authority==='FIRESTORE'&&d.readOnly&&d.complete===false){
+   model=d;renderFirestore();displayedIncomplete=true;
+   throw Error(d.error||'Canonical notification data incomplete');
+  }
+  if(!r.ok||!d.success||!d.readOnly)throw Error('Notification overview unavailable ('+r.status+')');
+  const wasFirestore=model?.authority==='FIRESTORE';model=d;
+  if(d.authority==='FIRESTORE')renderFirestore();
+  else{
+   $('canonicalRecords').classList.add('hidden');
+   if(wasFirestore){
+    document.querySelectorAll('[data-tab]').forEach(button=>{
+     button.classList.remove('hidden');
+     button.setAttribute('aria-selected',String(button.dataset.tab==='overview'));
+    });
+    $('overview').classList.remove('hidden');
+   }
+   $('authorityScope').textContent='Authority: legacy Sheets / GAS. DEV notification settings are editable by managers. Changes are logged through the canonical GAS service.';
+   render();
+  }
+  $('status').textContent='Updated '+new Date().toLocaleTimeString();
+ }catch(e){
+  if(!displayedIncomplete){
+   for(const name of ['overview','events','delivery','certificationBodies','settings','rules','testmail','canonicalRecords'])$(name).classList.add('hidden');
+   model=null;
+   $('authorityScope').textContent='Notification authority/data unavailable; no current counts or recovery status can be confirmed.';
+  }
+  $('error').textContent=e.message;$('error').classList.remove('hidden');$('status').textContent='Update failed / incomplete';
+ }
+}
+$('nextCanonicalPage').addEventListener('click',()=>load(model?.queue?.nextPageToken));
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{for(const x of document.querySelectorAll('[data-tab]')){const active=x===b;x.setAttribute('aria-selected',String(active));$(x.dataset.tab).classList.toggle('hidden',!active)}}));for(const id of ['search','group','enabled'])$(id).addEventListener('input',renderEvents);$('testTemplate').addEventListener('change',renderTestPreview);$('sendTest').addEventListener('click',async()=>{const key=$('testTemplate').value;const event=model?.events.find(e=>String(e.templateFamily||e.eventKey||'').trim()===key);if(!event)return alert('Choose a template');if(model.deliveryPolicy?.mode!=='TEST_TO_SELF'||!model.deliveryPolicy?.testRecipientConfigured)return alert('DEV TEST_TO_SELF and a configured test address are required');if(!confirm('Send DEV test email for '+event.eventKey+' to the configured DEV test recipient?'))return;const btn=$('sendTest');btn.disabled=true;try{const data=await apiPost('/api/v1/notifications-manager-20/send-test',{eventKey:event.eventKey});alert(data.deliveryStatus==='UNCONFIRMED'?'Delivery unconfirmed: the test email may already have been sent. Check your DEV inbox before trying again.':data.ok?'Test email submitted':'Test email rejected')}catch(err){alert(err.message)}finally{btn.disabled=false}});$('saveDevMode').addEventListener('click',async()=>{
  const policy=model?.deliveryPolicy||{},mode=$('devModeSelect').value,expected=policy.mode;
  if(!policy.configurationVerified||!['OFF','DRY_RUN','TEST_TO_SELF'].includes(expected))return;

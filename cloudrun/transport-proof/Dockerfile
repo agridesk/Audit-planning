@@ -68,6 +68,7 @@ COPY server-r12.js ./
 COPY notification-overview-20.mjs ./
 COPY notification-firestore-runtime-20.js ./
 COPY notification-frozen-renderer-20.js ./
+COPY notification-canonical-read-20.js ./
 COPY notification-renderer-sources-20.json ./
 COPY notification-manager-20.html ./
 COPY runtime-environment-20.mjs ./

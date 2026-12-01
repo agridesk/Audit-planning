@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {runInNewContext} from 'node:vm';
 import {createPlanningAtomicFirestoreStore} from './planning-atomic-firestore-store-20.js';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
+import {createPlanningLifecycleAtomicService} from './planning-lifecycle-atomic-service-20.js';
+import {createPlanningMultiLifecycleService} from './planning-multi-lifecycle-service-20.js';
 import {createNotificationCommitWriter20,createNotificationAppendRouter20,createNotificationWorker20,
  createResendNotificationTransport20,notificationOwnerEnabled20,notificationRowId20,
- NOTIFICATION_CONTRACT_20,withNotificationPostCommitDispatch20} from './notification-firestore-runtime-20.js';
+ NOTIFICATION_CONTRACT_20,notificationPayloadDigest20,withNotificationPostCommitDispatch20} from './notification-firestore-runtime-20.js';
 import {buildDirectAuditorAcceptSheets20} from './auditor-accept-direct-sheets-20.mjs';
 import {renderFrozenPlanningNotification20} from './notification-frozen-renderer-20.js';
 import {notificationRendererSources20} from './notification-renderer-build-20.mjs';
+import {setNotificationCanonicalSource20,createNotificationCanonicalReadSource20,
+ readNotificationCanonicalRanges20} from './notification-canonical-read-20.js';
+import {findVerifiedEcasReceipt20} from './ecas-delivery-receipt-20.mjs';
+import {buildEcasLifecycleOutbox20} from './ecas-lifecycle-outbox-20.mjs';
+import {managerApprovalBlocks20,resolveManagerApprovalRecipient20} from './manager-approve-recipient-20.mjs';
 
 const clone=structuredClone;
 const encode=value=>value===null?{nullValue:null}:typeof value==='string'?{stringValue:value}:
@@ -64,9 +72,15 @@ function fakeFirestore(){
 }
 const policy={contract:NOTIFICATION_CONTRACT_20,version:1,environment:'DEV',mode:'TEST_TO_SELF',
  sendNotifications:true,testRecipient:'test@example.test',fromEmail:'planning@example.test',
- fromName:'Audit Planning',replyTo:'reply@example.test',rendererRules:{},scopeColors:{}};
+ fromName:'Audit Planning',replyTo:'reply@example.test',rendererRules:{},scopeColors:{},eventConfigs:{}};
+for(const event of ['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR'])
+ policy.eventConfigs[event]={active:true,sendEmail:true,logOnly:false,consolidate:false,bufferMinutes:0,
+  fromEmail:policy.fromEmail,fromName:policy.fromName,replyTo:policy.replyTo,
+  templateFamily:event==='AUDIT_PLANNED_BY_MANAGER'?'RICH_OPERATIONAL':'MANAGER_APPROVAL_OPERATIONAL',
+  templateKeyDefault:event};
 const blocks=[{date:'2027-03-01',start:'09:00',end:'10:00'}];
-const headers=['Audit ID','Auditor_UID','Status'],before=['audit-1','uid-1','Pending Planning'];
+const headers=['Audit ID','Auditor_UID','Status','Planning JSON','Company_UID','MPS Number','Auditor name','Company'];
+const before=['audit-1','uid-1','Pending Planning','','company-1','MPS-1','Auditor','Example'];
 function planRows(event='AUDIT_PLANNED_BY_MANAGER'){
  const manager=event==='AUDIT_PLANNED_BY_MANAGER';
  const payload={eventType:event,auditId:'audit-1',company:'Example',companyUid:'company-1',
@@ -92,7 +106,10 @@ async function fixture({enabled=true,rows=planRows()}={}){
  let sheetCalls=0,projectionCalls=0,gateHeld=false;
  const legacy={async apply(){sheetCalls++;},async inspect(){sheetCalls++;return {state:'MATCH',count:rows.length};}};
  const appendProjector=enabled?createNotificationAppendRouter20({store,legacy}):legacy;
- const snapshot={auditId:'audit-1',sourceRevision:'b'.repeat(24),headers,row:['audit-1','uid-1','Approved'],assignedTo:'auditor@example.test'};
+ const status=rows[1]?.[2]==='AUDIT_PLANNED_BY_AUDITOR'?'Pending Approval':'Approved';
+ const snapshot={auditId:'audit-1',sourceRevision:'b'.repeat(24),headers,
+  row:['audit-1','uid-1',status,JSON.stringify({blocks}),'company-1','MPS-1','Auditor','Example'],
+  status,blocks,assignedTo:'auditor@example.test'};
  const command=createPlanningAtomicCommandService({atomicStore:store,requireAuditorUid:enabled,gate:{
   acquire:async()=>{gateHeld=true;return {token:'gate'};},release:async()=>{gateHeld=false;},uncertain:async()=>{}
  },availabilityService:{acquirePlanningLease:async()=>({token:'lease',document:{}}),
@@ -151,7 +168,6 @@ for(const event of ['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR']){
 for(const mutate of [
  rows=>{rows[1][1]='FAILED';},
  rows=>{rows[1][8]=1;},
- rows=>{const p=JSON.parse(rows[1][12]);p.payload.config.consolidate=true;rows[1][12]=JSON.stringify(p);},
  rows=>{rows[1][12]='{}';},
  rows=>{rows[0][4]='different';}
 ]){
@@ -185,7 +201,7 @@ for(const mutate of [
   proof:{verified:true,auditId:source.auditId,rowHash:'c'.repeat(64)}});
  assert.equal((await worker.run(id)).state,'SENT');assert.equal(calls,1);
 }
-for(const [status,state] of [[400,'FAILED'],[408,'UNCERTAIN'],[429,'FAILED'],[500,'UNCERTAIN'],[200,'UNCERTAIN']]){
+for(const [status,state] of [[400,'FAILED'],[408,'UNCERTAIN'],[409,'UNCERTAIN'],[429,'FAILED'],[500,'UNCERTAIN'],[200,'UNCERTAIN']]){
  const f=await fixture();await f.command.commit(f.request);
  let calls=0;
  const send=createResendNotificationTransport20({apiKey:'fake',fetchImpl:async()=>{
@@ -195,6 +211,12 @@ for(const [status,state] of [[400,'FAILED'],[408,'UNCERTAIN'],[429,'FAILED'],[50
  assert.equal((await worker.run(id)).state,state);
  assert.equal((await createNotificationWorker20({store:f.store,send}).run(id)).state,state);
  assert.equal(calls,1,'Definite and ambiguous failures are never retried automatically');
+}
+for(const name of ['concurrent_idempotent_requests','invalid_idempotent_request']){
+ const f=await fixture();await f.command.commit(f.request);
+ const send=createResendNotificationTransport20({apiKey:'fake',fetchImpl:async()=>response(409,{name})});
+ const worker=createNotificationWorker20({store:f.store,send});
+ assert.equal((await worker.run(notificationRowId20(f.rows[1]))).state,'UNCERTAIN');
 }
 {
  const f=await fixture();await f.command.commit(f.request);
@@ -257,4 +279,291 @@ for(const [status,state] of [[400,'FAILED'],[408,'UNCERTAIN'],[429,'FAILED'],[50
   auditorId:'uid-1',expectedRevision:0,nextSnapshot:snapshot,blocks:[]});
  assert.equal((await f.store.readNotification(notificationRowId20(queue))).state,'RECORDED');
 }
-console.log('Firestore notification runtime: committed PLAN -> atomic queue -> CAS claim -> Resend receipt -> SENT; replay, concurrency, failures, crashes, policy, UID, historical intake, legacy-off and zero notification Sheets I/O passed');
+const cfgFor=(event,templateFamily,digestGroup,recipientMode='AUDITOR')=>({
+ active:true,sendEmail:true,logOnly:false,consolidate:templateFamily!=='RICH_OPERATIONAL',
+ bufferMinutes:templateFamily==='RICH_OPERATIONAL'?0:10,digestGroup,templateFamily,
+ templateKeyDefault:event,fromEmail:policy.fromEmail,fromName:policy.fromName,replyTo:policy.replyTo,
+ recipientMode,recipientTarget:recipientMode==='EMAIL'?'ecas@example.test':'',
+ requireReason:/CANCELLED|REJECTED/.test(event),includeComment:/CANCELLED|REJECTED/.test(event)
+});
+const lifecyclePolicy={...policy,timeZone:'Europe/Amsterdam',managerUid:'manager-1',eventConfigs:{...policy.eventConfigs,
+ AUDIT_APPROVED:cfgFor('AUDIT_APPROVED','COMPACT_LIFECYCLE','LIFECYCLE_AUDITOR'),
+ AUDIT_ACCEPTED:cfgFor('AUDIT_ACCEPTED','COMPACT_LIFECYCLE','LIFECYCLE_MANAGER','MANAGER'),
+ AUDIT_CANCELLED_BY_MANAGER:cfgFor('AUDIT_CANCELLED_BY_MANAGER','RICH_OPERATIONAL','AUDITOR_OPERATIONAL'),
+ AUDIT_REJECTED_BY_MANAGER:cfgFor('AUDIT_REJECTED_BY_MANAGER','RICH_OPERATIONAL','AUDITOR_OPERATIONAL'),
+ ECAS_AUDIT_APPROVAL_DIGEST:cfgFor('ECAS_AUDIT_APPROVAL_DIGEST','EXTERNAL_OPERATIONAL','ECAS_OPERATIONAL','EMAIL'),
+ ECAS_AUDIT_CANCELLED_DIGEST:cfgFor('ECAS_AUDIT_CANCELLED_DIGEST','EXTERNAL_OPERATIONAL','ECAS_OPERATIONAL','EMAIL'),
+ ECAS_AUDIT_REJECTED_DIGEST:cfgFor('ECAS_AUDIT_REJECTED_DIGEST','EXTERNAL_OPERATIONAL','ECAS_OPERATIONAL','EMAIL')
+}};
+async function actualApproveRows(current){
+ const source=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
+ const handler=source.slice(source.indexOf('async function directManagerApprove('),
+  source.indexOf('let directAcceptSheetIdsCache20='));
+ let captured;
+ const h=[...current.snapshot.headers,'Assigned to','Date - Planned','Hours planned'];
+ const row=[...current.snapshot.row,current.snapshot.assignedTo,blocks[0].date,1];
+ const context={process:{env:{AMS_RUNTIME_ENV:'DEV'}},createHash,managerApprovalBlocks20,resolveManagerApprovalRecipient20,
+  clean:value=>String(value??'').trim(),dateOnly:value=>value,
+  col:(head,names)=>head.findIndex(name=>names.some(wanted=>wanted.toLowerCase()===name.toLowerCase())),
+  val:(values,index)=>index<0?'':String(values[index]??'').trim(),
+  directStatusKey:value=>value.toUpperCase().replace(/[\s-]+/g,'_'),
+  directRowRevision:()=>current.snapshot.sourceRevision,
+  findAudit:()=>({h,row,sourceRow:2}),isoLocalStamp:()=>new Date().toISOString(),
+  a1col:()=> 'K',scopeCatalog:()=>[],scopesForAudit:()=>['GAP'],
+  withDirectManagerActionLock:async(_id,fn)=>fn(),
+  sheetsBatchGet:async()=>[{values:[h,row]},
+   {values:[['Auditor_UID','E-mail','Name'],['uid-1','auditor@example.test','Auditor']]},
+   {values:[['Company_UID','MPS number'],['company-1','MPS-1']]},{values:[]}],
+  sheetsValuesBatchUpdate:async()=>{},
+  sheetsValuesAppend:async(range,rows)=>{assert.equal(range,'Notification Queue!A:M');captured=clone(rows);}
+ };
+ await runInNewContext('('+handler.trim()+')',context)({email:'manager@example.test'},
+  {auditId:'audit-1',options:{reason:'Changed plan'}});
+ return captured;
+}
+async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omitExternal=false}={}){
+ const current=await f.store.readAudit('audit-1'),terminal=['CANCEL','REJECT'].includes(action);
+ let externalEvidence;
+ const preflight=async()=>{
+  setNotificationCanonicalSource20(createNotificationCanonicalReadSource20(f.store));
+  const [queue]=await readNotificationCanonicalRanges20(['Notification Queue!A1:M5000','Notification_Config!A1:Z200'],
+   async()=>assert.fail('Canonical notification preflight must not call Sheets'),
+   {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',AMS_RUNTIME_ENV:'DEV'});
+  externalEvidence=findVerifiedEcasReceipt20({auditId:'audit-1',queueRows:queue.values,expectedRecipient:'ecas@example.test'});
+  const afterStatus=action==='CANCEL'?'Pending Planning':action==='REJECT'?'Rejected':'Accepted';
+  const row=clone(current.snapshot.row);row[2]=afterStatus;
+  if(terminal){row[1]='';row[3]='';}
+  const next={...current.snapshot,row,status:afterStatus,
+   assignedTo:terminal?'':current.snapshot.assignedTo,
+   sourceRevision:createHash('sha256').update(current.snapshot.sourceRevision+action).digest('hex').slice(0,24)};
+  const make=(event,payload,recipient='',trail=false)=>[
+   new Date().toISOString().slice(0,16),trail?'AUDIT_TRAIL':'PENDING',event,recipient,'audit-1','Example',event,'Body',0,'',
+   createHash('md5').update(action+event+current.snapshot.sourceRevision).digest('hex'),'',
+   JSON.stringify({payload:{...payload,auditId:'audit-1'}})
+  ];
+  let rows=[make('LIFECYCLE_STATUS_CHANGED',{type:'LIFECYCLE_STATUS_CHANGED',action,reason:'Changed plan',
+   ecasEvidenceStatus:externalEvidence.verified?'VERIFIED':externalEvidence.reason},'',true)];
+  const events=action==='APPROVE'?['AUDIT_APPROVED','ECAS_AUDIT_APPROVAL_DIGEST']:
+   action==='ACCEPT'?(managerAccept?['AUDIT_ACCEPTED','ECAS_AUDIT_APPROVAL_DIGEST']:[]):
+   [action==='CANCEL'?'AUDIT_CANCELLED_BY_MANAGER':'AUDIT_REJECTED_BY_MANAGER'];
+  for(const event of events){
+   const external=event.startsWith('ECAS_');
+   rows.push(make(event,{eventType:event,company:'Example',companyUid:'company-1',
+    auditorUid:'uid-1',auditorEmail:'auditor@example.test',auditorName:'Auditor',
+    recipientRole:external?'PLANNING':event==='AUDIT_ACCEPTED'?'MANAGER':'AUDITOR',
+    rendererProfile:lifecyclePolicy.eventConfigs[event].templateFamily,
+    resultStatus:afterStatus,config:lifecyclePolicy.eventConfigs[event],
+    scopes:['GAP'],mpsNumber:'MPS-1',blocks,plannedHours:1,
+    ...(terminal?{comment:'Changed plan',reason:'Changed plan'}:{})
+   },external?'ecas@example.test':event==='AUDIT_ACCEPTED'?'manager@example.test':'auditor@example.test'));
+  }
+  if(action==='APPROVE')rows=await actualApproveRows(current);
+  if(terminal&&externalEvidence.verified&&!omitExternal){
+   const external=buildEcasLifecycleOutbox20({auditId:'audit-1',action,reason:'Changed plan',transitionId:'transition-'+action,
+    committedTransition:{committed:true,auditId:'audit-1',action},previousCommunication:{
+     verified:true,receipt:externalEvidence.receipt,recipientEmail:externalEvidence.recipientEmail,
+     schedule:externalEvidence.schedule}}).queueWrites[0];
+   if(tamperExternal)tamperExternal(external.payload);
+   const row=make(external.payload.eventType,external.payload,'ecas@example.test');
+   row[10]=external.idempotencyKey;rows.push(row);
+  }
+  return {success:true,authorityPreflight:true,auditId:'audit-1',
+   sourceRowBefore:clone(current.snapshot.row),expectedSourceRevision:current.snapshot.sourceRevision,
+   canonicalSnapshot:next,projectionWrites:[{range:'Audit planning!A2:H2',values:[row]}],
+   projectionPreconditions:[{range:'Audit planning!A2:H2',before:clone(current.snapshot.row)}],
+   appendIntents:[{range:'Notification Queue!A:M',values:rows}],
+   removedSourceRows:[{sourceRow:2}],successorSnapshots:[]};
+ };
+ const common={atomicStore:f.store,gate:{acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:async()=>{}},
+  projector:{apply:async()=>{},inspect:async()=>({state:'MATCH',detail:[]})},
+  appendProjector:f.appendProjector,preflight,requireAuditorUid:true,
+  roster:async()=>[{role:'auditor',auditorId:'uid-1',email:'auditor@example.test'}]};
+ const service=action==='REJECT'?createPlanningMultiLifecycleService(common):createPlanningLifecycleAtomicService(common);
+ const result=await service.commit({actor:{role:'manager',auditorId:'manager-1'},action,
+  body:{auditId:'audit-1',options:{expectedRevision:current.snapshot.sourceRevision,reason:'Changed plan'}}});
+ return {result,externalEvidence};
+}
+for(const [approval,nextAction] of [['APPROVE','CANCEL'],['APPROVE','REJECT'],['ACCEPT','CANCEL']]){
+ const f=await fixture({rows:planRows(approval==='APPROVE'?'AUDIT_PLANNED_BY_AUDITOR':'AUDIT_PLANNED_BY_MANAGER')});
+ f.db.put('ams_planning_20_dev_notification_policy/active',lifecyclePolicy);
+ await f.command.commit(f.request);
+ await lifecycleCommand(f,approval,{managerAccept:true});
+ const entries=(await f.store.listNotifications({pageSize:100})).entries;
+ const digests=entries.filter(entry=>entry.kind==='DIGEST');
+ assert.equal(digests.length,2,'Compact lifecycle and ECAS keep independent digest ownership');
+ let sends=0;
+ const worker=createNotificationWorker20({store:f.store,now:()=>Date.now(),send:async()=>{sends++;return providerReceipt;}});
+ for(const digest of digests)assert.equal((await worker.run(digest.id)).state,'BUFFERED');
+ assert.equal(sends,0,'No digest may send before its existing window is due');
+ const due=Math.max(...digests.map(entry=>entry.dueAt))+1;
+ const dueWorker=createNotificationWorker20({store:f.store,now:()=>due,send:async()=>{sends++;return providerReceipt;}});
+ for(const digest of digests)assert.equal((await dueWorker.run(digest.id)).state,'SENT');
+ assert.equal(sends,2);
+ const communication=await f.store.readNotificationCommunication('audit-1');
+ assert.equal(communication.state,'REDIRECTED','TEST_TO_SELF is never genuine ECAS communication');
+ assert.equal(communication.deliveryMode,'TEST_TO_SELF');
+ const next=await lifecycleCommand(f,nextAction);
+ assert.equal(next.result.success,true);
+ assert.equal(next.externalEvidence.verified,false);
+ assert.equal(next.externalEvidence.reason,'NO_SENT_ECAS_RECEIPT');
+ const after=(await f.store.listNotifications({pageSize:100})).entries;
+ assert.equal(after.filter(entry=>/ECAS_AUDIT_(CANCELLED|REJECTED)_DIGEST/.test(entry.event||'')).length,0);
+ const notice=after.find(entry=>entry.event===(nextAction==='CANCEL'?'AUDIT_CANCELLED_BY_MANAGER':'AUDIT_REJECTED_BY_MANAGER'));
+ assert.equal((await dueWorker.run(notice.id)).state,'SENT');
+ assert.equal(f.sheetCalls(),0);
+}
+{
+ const f=await fixture();f.db.put('ams_planning_20_dev_notification_policy/active',lifecyclePolicy);
+ await f.command.commit(f.request);
+ assert.equal((await lifecycleCommand(f,'ACCEPT')).result.success,true,'Auditor-ACCEPT trail remains a real supported workflow');
+}
+async function digestFixture(){
+ const f=await fixture({rows:planRows('AUDIT_PLANNED_BY_AUDITOR')});
+ f.db.put('ams_planning_20_dev_notification_policy/active',lifecyclePolicy);
+ await f.command.commit(f.request);
+ const approval=await lifecycleCommand(f,'APPROVE');
+ const entries=(await f.store.listNotifications({pageSize:100})).entries;
+ const event=entries.find(entry=>entry.event==='ECAS_AUDIT_APPROVAL_DIGEST');
+ return {...f,approval:approval.result,event,group:await f.store.readNotification(event.deliveryId)};
+}
+async function secondDigestMember(f){
+ const source=await f.store.readOutbox(f.approval.operationId),snapshot=clone(source.snapshot);
+ snapshot.auditId='audit-2';snapshot.row[0]='audit-2';snapshot.sourceRevision='d'.repeat(24);
+ for(const intent of snapshot.appendIntents)for(const row of intent.values){
+  row[4]='audit-2';const payload=JSON.parse(row[12]);payload.payload.auditId='audit-2';row[12]=JSON.stringify(payload);
+ }
+ await f.store.seed({auditId:'audit-2',auditorId:'uid-1',blocks:[],snapshot});
+ await f.store.commit({operationId:'second-approval',auditId:'audit-2',actorId:'manager-1',action:'APPROVE',
+  auditorId:'uid-1',expectedRevision:0,nextSnapshot:snapshot,blocks:[]});
+ await f.store.markProjected({auditId:'audit-2',operationId:'second-approval',
+  proof:{verified:true,auditId:'audit-2',rowHash:createHash('sha256').update(JSON.stringify(snapshot.row)).digest('hex')}});
+}
+{
+ const f=await fixture(),disabled=clone(policy);
+ disabled.eventConfigs.AUDIT_PLANNED_BY_MANAGER.sendEmail=false;
+ f.db.put('ams_planning_20_dev_notification_policy/active',disabled);
+ await f.command.commit(f.request);
+ const notice=await f.store.readNotification(notificationRowId20(planRows()[1]));
+ assert.equal(notice.state,'SUPPRESSED','Explicit canonical event policy may suppress delivery, not the planning commit');
+ const worker=createNotificationWorker20({store:f.store,send:()=>assert.fail('Suppressed events must not send')});
+ assert.equal((await worker.run(notice.id)).state,'SUPPRESSED');
+ assert.equal(notice.kind,'EVENT');assert.ok(Number.isSafeInteger(notice.createdAt));
+}
+{
+ const payload=JSON.parse(planRows()[1][12]).payload;
+ const rendered=renderFrozenPlanningNotification20({items:[payload,{...payload,auditId:'audit-2'}],
+  policy:lifecyclePolicy,createdAt:Date.now()});
+ assert.match(rendered.subject,/2 audits planned for you/);
+ assert.match(rendered.htmlBody,/Calendar/);
+}
+{
+ const f=await digestFixture(),due=f.group.dueAt+1;let calls=0;
+ await secondDigestMember(f);
+ const group=await f.store.readNotification(f.group.id);
+ assert.equal(group.members.length,2);
+ assert.equal(group.dueAt,f.group.dueAt,'Existing rolling digest windows must not slide with new arrivals');
+ assert.equal((group.envelope.text.match(/Ingepland \|/g)||[]).length,2,'Existing ECAS template includes both frozen audit rows');
+ const worker=createNotificationWorker20({store:f.store,now:()=>due,send:async()=>{calls++;return providerReceipt;}});
+ const outcomes=await Promise.all([worker.run(group.id),worker.run(group.id)]);
+ assert.equal(calls,1);assert.ok(outcomes.some(result=>result.state==='SENT'));
+ for(const member of group.members)assert.equal((await f.store.readNotification(member.id)).state,'SENT');
+ assert.equal((await worker.run(group.id)).state,'SENT');assert.equal(calls,1);
+}
+{
+ const f=await digestFixture();let changed=false,calls=0;
+ const store={...f.store,async changeNotification(...args){
+  if(!changed){changed=true;await secondDigestMember(f);}
+  return f.store.changeNotification(...args);
+ }};
+ const worker=createNotificationWorker20({store,now:()=>f.group.dueAt+1,send:async()=>{calls++;return providerReceipt;}});
+ assert.equal((await worker.run(f.group.id)).state,'BUSY','Stale membership cannot claim a newly enlarged digest');
+ assert.equal(calls,0);
+ assert.equal((await worker.run(f.group.id)).state,'SENT');assert.equal(calls,1);
+}
+{
+ const f=await digestFixture();let clock=f.group.dueAt+1,calls=0;
+ const worker=createNotificationWorker20({store:f.store,now:()=>clock,send:async()=>{calls++;return providerReceipt;}});
+ f.db.failBefore=writes=>writes.some(write=>write.update&&decode(write.update.fields.payload).state==='SENT');
+ await assert.rejects(worker.run(f.group.id),/PLANNING_FIRESTORE_COMMIT_OUTCOME_UNKNOWN/);
+ assert.equal((await f.store.readNotification(f.event.id)).state,'BUFFERED');
+ clock+=61000;
+ assert.equal((await worker.run(f.group.id)).state,'UNCERTAIN');
+ assert.equal((await f.store.readNotification(f.event.id)).state,'UNCERTAIN');
+ assert.equal(await f.store.readNotificationCommunication('audit-1'),null);
+ assert.equal((await worker.run(f.group.id)).state,'UNCERTAIN');assert.equal(calls,1);
+}
+{
+ const f=await digestFixture();let clock=f.group.dueAt+1,accept,started;
+ const atProvider=new Promise(resolve=>{started=resolve;}),receipt=new Promise(resolve=>{accept=resolve;});
+ const worker=createNotificationWorker20({store:f.store,now:()=>clock,send:async()=>{started();return receipt;}});
+ const pending=worker.run(f.group.id);await atProvider;clock+=61000;
+ assert.equal((await worker.run(f.group.id)).state,'UNCERTAIN');
+ accept(providerReceipt);assert.equal((await pending).state,'SENT','A same-lease late receipt settles without resending');
+ const settled=await f.store.readNotification(f.event.id);
+ assert.equal(settled.state,'SENT');assert.equal(settled.reason,null);
+}
+{
+ const f=await digestFixture();let calls=0;
+ const worker=createNotificationWorker20({store:f.store,now:()=>f.group.dueAt+1,
+  send:async()=>{calls++;throw Object.assign(Error('DEFINITE_REJECTION'),{deliveryRejected:true});}});
+ assert.equal((await worker.run(f.group.id)).state,'FAILED');
+ assert.equal((await f.store.readNotification(f.event.id)).state,'FAILED');
+ assert.equal((await worker.run(f.group.id)).state,'FAILED');assert.equal(calls,1);
+}
+async function genuineReceiptFixture(){
+ const f=await digestFixture();
+ const worker=createNotificationWorker20({store:f.store,now:()=>f.group.dueAt+1,send:async()=>providerReceipt});
+ await worker.run(f.group.id);
+ // Explicit fixture for a genuine receipt contract; current DEV runtime only produces TEST_TO_SELF.
+ const member=await f.store.readNotification(f.event.id),group=await f.store.readNotification(f.group.id);
+ member.deliveryMode='DIRECT';member.payloadDigest=notificationPayloadDigest20(member);
+ group.deliveryMode='DIRECT';group.envelope.to=[member.originalRecipient];
+ group.members.find(item=>item.id===member.id).payloadDigest=member.payloadDigest;
+ group.payloadDigest=notificationPayloadDigest20(group);
+ const source=await f.store.readOutbox(member.operationId);
+ source.notificationContract.entries.find(item=>item.id===member.id).payloadDigest=member.payloadDigest;
+ const communication=await f.store.readNotificationCommunication('audit-1');
+ Object.assign(communication,{state:'SENT',deliveryMode:'DIRECT',payloadDigest:member.payloadDigest});
+ f.db.put('ams_planning_20_dev_notifications/'+member.id,member);
+ f.db.put('ams_planning_20_dev_notifications/'+group.id,group);
+ f.db.put('ams_planning_20_dev_outbox/'+member.operationId,source);
+ f.db.put('ams_planning_20_dev_notification_communications/audit-1',communication);
+ return f;
+}
+{
+ const f=await genuineReceiptFixture();
+ const result=await lifecycleCommand(f,'CANCEL');
+ assert.equal(result.externalEvidence.verified,true);
+ const events=(await f.store.listNotifications({pageSize:100})).entries;
+ const external=events.find(entry=>entry.event==='ECAS_AUDIT_CANCELLED_DIGEST');
+ assert.equal(external.state,'BUFFERED');
+ assert.equal(external.payload.priorDeliveryReceipt,f.event.id);
+ assert.equal(external.payload.auditorUid,'uid-1');
+}
+for(const alteration of ['wrong-uid','wrong-schedule','missing-followup','missing-proof','wrong-receipt']){
+ const f=await genuineReceiptFixture();
+ const communication=await f.store.readNotificationCommunication('audit-1');
+ if(alteration==='wrong-uid'){
+  communication.auditorUid='other-uid';f.db.put('ams_planning_20_dev_notification_communications/audit-1',communication);
+ }
+ if(alteration==='missing-proof'){
+  const source=await f.store.readOutbox(f.event.operationId);source.notificationContract.entries=[];
+  f.db.put('ams_planning_20_dev_outbox/'+f.event.operationId,source);
+ }
+ if(alteration==='wrong-receipt'){
+  const group=await f.store.readNotification(f.group.id);group.receipt={...providerReceipt,id:'not-a-provider-receipt'};
+  f.db.put('ams_planning_20_dev_notifications/'+group.id,group);
+ }
+ await assert.rejects(lifecycleCommand(f,'CANCEL',{
+  omitExternal:alteration==='missing-followup',
+  ...(alteration==='wrong-schedule'?{tamperExternal:payload=>{payload.blocks[0].start='11:00';}}:{})
+ }),/NOTIFICATION_/);
+ assert.equal((await f.store.readAudit('audit-1')).snapshot.status,'Accepted');
+}
+{
+ let legacyReads=0;
+ await readNotificationCanonicalRanges20(['Notification Queue!A1:M5000'],async ranges=>{legacyReads++;return ranges;},
+  {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'SHEETS'});
+ assert.equal(legacyReads,1);
+}
+console.log('Firestore notification runtime: PLAN/APPROVE/ACCEPT/CANCEL/REJECT, canonical policy/receipt reads, digest aggregation/CAS/crash recovery, Resend 409 uncertainty, replay, UID/provenance, legacy-off and zero notification Sheets I/O passed');

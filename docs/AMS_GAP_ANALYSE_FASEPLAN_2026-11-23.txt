@@ -11,21 +11,54 @@ Nieuw FIRESTORE_NOTIFICATION_V1 wordt uitsluitend bij nieuwe ondersteunde commit
 atomair met audit/outbox aangemaakt in ams_planning_20_dev_notifications.
 Canonical policy staat in ams_planning_20_dev_notification_policy/active:
 contract/version/environment/mode/sendNotifications/testRecipient/fromEmail/
-fromName/replyTo/rendererRules/scopeColors; uitsluitend expliciet TEST_TO_SELF.
-PLAN bevriest bestaande ontvangers en bestaande rendererbron tot een mailenvelope;
+fromName/replyTo/rendererRules/scopeColors/eventConfigs; uitsluitend TEST_TO_SELF.
+Digestpolicy vereist bovendien timeZone en voor managergroepering managerUid.
+eventConfigs bevriest per event active/sendEmail/logOnly, templateFamily/key,
+consolidate/bufferMinutes/digestGroup, fromEmail/fromName/replyTo en waar nodig
+recipientMode/recipientTarget/requireReason/includeComment. Expliciet uitgezette
+events worden SUPPRESSED, niet verzonden; ontbrekende policy stopt de commit.
+PLAN, APPROVE, manager-ACCEPT en CANCEL/REJECT bewaren nieuwe frozen intents;
 auditor-ACCEPT bewaart de bestaande trail zonder mail te verzinnen.
+EVENT.createdAt en DIGEST.createdAt zijn immutable epoch-ms voor recente reads.
+Compact lifecycle- en ECAS-digests worden met leden, frozen envelope en digesthead
+atomair in dezelfde planningtransactie ingeschreven. ECAS/operational windows
+blijven vast vanaf de eerste intake; compact lifecycle gebruikt bestaande buckets.
+Nieuwe leden veranderen een reeds geclaimde digest niet; CAS voorkomt verzending
+van achterhaalde membership. Maximaal 100 leden per digest, geen stille truncatie.
 Alle notification-appendprojectoren, ook recovery, controleren committed bewijs
 zonder Notification Queue als canonical bron te lezen of te schrijven.
+De R4 CANCEL/REJECT-preflight leest Notification Queue/Notification_Config in
+deze modus uit Firestore; overige bestaande projectie-/referentiereads blijven
+buiten deze notificatie-unit. Deze begrensde compatibility-read faalt gesloten
+vanaf 5.000 rijen, niet terug naar Sheets of een onvolledige historie.
 Worker: CAS CLAIMED -> DISPATCHING -> SENT met Resendreceipt; definite failure
 wordt FAILED, onzekere uitkomst UNCERTAIN. Geen automatische retry van beide.
+Resend HTTP 409, ook concurrent_idempotent_requests/invalid_idempotent_request,
+is UNCERTAIN: dit bewijst geen niet-acceptatie door de provider.
 Een verlopen pre-dispatchlease is herstelbaar; na DISPATCHING nooit blind resend.
-Directe PLAN-dispatch loopt na vrijgave van planninglock binnen het bestaande
-geautoriseerde request. Startup/interval alleen biedt bij request-based CPU en
+Digestresultaat en memberreceipts worden atomair vastgelegd; een latere receipt
+van dezelfde dispatchlease mag UNCERTAIN zonder resend naar SENT afwikkelen.
+ECAS-communication-index staat in ams_planning_20_dev_notification_communications.
+TEST_TO_SELF levert daar REDIRECTED op, nooit een genuine ECAS-ontvangstbewijs.
+Extern CANCEL/REJECT vereist een echte DIRECT/SENT-priorreceipt met juiste UID,
+audit, frozen schedule, committed outboxproof en bevestigde deliverygroupreceipt.
+Zonder genuine prior blijft de bestaande externe no-send-regel gelden. Met zo'n
+prior en actieve eventpolicy mag een ontbrekende externe intent niet verdwijnen:
+de commit faalt gesloten. De bestaande ECAS-lifecycle-queuegate blijft vereist;
+de nieuwe ownershipvlag zet die niet aan. DIRECT-delivery is hier niet geactiveerd.
+Postcommit-dispatch voor PLAN en lifecycle loopt na vrijgave van planninglock
+binnen het bestaande geautoriseerde request, ook voor al vervallen digestgroepen.
+Startup/interval alleen biedt bij request-based CPU en
 scale-to-zero GEEN wakeupgarantie; duurzame recovery/wakeup blijft operationele gate.
-Lokale echte-functiefakes bewijzen commit/claim/provider/replay/concurrentie/crashes.
-OPEN: buffered compact/ECAS en overige lifecycle/extension-intake zijn nog niet
-gemigreerd en worden fail-closed geweigerd, niet via legacyfallback uitgevoerd.
-Managerconfigmutaties/UI hebben in deze modus nog geen canonical FS-implementatie.
+Lokale echte-functiefakes bewijzen PLAN -> APPROVE/ACCEPT -> CANCEL/REJECT,
+de werkelijke R4 APPROVE-payload, digestaggregatie, policy/UID/provenance,
+claimconcurrentie, membershipraces, providerfouten, receiptverlies en restart.
+Een expliciete genuine-receiptfixture test followupvalidatie, niet echte DIRECT-mail.
+OPEN: CB-extension-/overige niet-ondersteunde intake blijft fail-closed; dit is
+geen volledige migratie van alle completion/extension/realized-hoursflows.
+Managerconfig/send/adminmutaties blijven 409; GET/overview is een aparte bronunit.
+Afzonderlijke RESEND_API_KEY-binding, policyprovisioning, gecoördineerde GAS-fences/
+cutover en betrouwbare delayed/recovery-wakeup blijven ongeopende operationele gates.
 Alle flags blijven UIT, geen deploy/calls/mail/datawijzigingen; de 4.062 historische
 FAILED zijn niet ingelezen, overgezet of opnieuw verzonden. Dit is geen totale
 migratievoltooiing of live DEV-E2E-bewijs.

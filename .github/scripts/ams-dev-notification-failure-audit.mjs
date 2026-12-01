@@ -31,7 +31,13 @@ function failureCause(error,knownReferences){
  const reference=/\b([A-Za-z_$][A-Za-z0-9_$]{0,100}) is not defined\b/.exec(error);
  if(reference)return{code:'RUNTIME_REFERENCE_MISSING',
   ...(knownReferences.has(reference[1])?{reference:reference[1]}:{})};
+ const extensionField=/ECAS_EXTENSION_RENDERER_MISSING_([A-Z_]+)/.exec(error);
+ if(extensionField){
+  const allowed=new Set(['COMPANY_NAME','MPS_NUMBER','SCOPE_NAME','PREVIOUS_EXPIRY','EFFECTIVE_EXPIRY']);
+  return{code:'EXTENSION_RENDERER_MISSING_'+(allowed.has(extensionField[1])?extensionField[1]:'OTHER_FIELD')};
+ }
  if(/refused partial digest/i.test(error))return{code:'RENDERER_INCOMPLETE_DIGEST'};
+ if(/CB_NOTIFICATION_SOURCE_LIMIT/.test(error))return{code:'CB_NOTIFICATION_SOURCE_LIMIT'};
  if(/CB_NOTIFICATION_/.test(error))return{code:'CB_NOTIFICATION_GUARD'};
  if(/NotificationDeliveryGuard/.test(error))return{code:'DELIVERY_GUARD'};
  if(/\b429\b|RESOURCE_EXHAUSTED|QUOTA|RATE[_ -]?LIMIT/i.test(error))return{code:'QUOTA_OR_RATE_LIMIT'};

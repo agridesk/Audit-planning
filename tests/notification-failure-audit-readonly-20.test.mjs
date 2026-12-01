@@ -68,12 +68,15 @@ assert.doesNotMatch(JSON.stringify(report),/private@example|private-content|secr
 for(const [error,expected] of [
  ['NotificationMailGateway Resend acceptance ID missing or invalid after HTTP 200','MAIL_PROVIDER_RECEIPT_INVALID'],
  ['NotificationMailGateway Resend fetch failed: private@example.test','MAIL_PROVIDER_FETCH_FAILED'],
- ['Error: message private@example.test failed PERMISSION_DENIED','AUTHORIZATION']
+ ['Error: message private@example.test failed PERMISSION_DENIED','AUTHORIZATION'],
+ ['Error: ECAS_EXTENSION_RENDERER_MISSING_MPS_NUMBER','EXTENSION_RENDERER_MISSING_MPS_NUMBER'],
+ ['Error: ECAS_EXTENSION_RENDERER_MISSING_PRIVATE_SECRET','EXTENSION_RENDERER_MISSING_OTHER_FIELD'],
+ ['Error: CB_NOTIFICATION_SOURCE_LIMIT','CB_NOTIFICATION_SOURCE_LIMIT']
 ]){
  const f=fixture({rows:[queueRow('FAILED','AUDIT_ACCEPTED',error)]});
  const result=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:f.fetchImpl});
  assert.deepEqual({...result.failureCauses},{[expected]:1});
- assert.doesNotMatch(JSON.stringify(result),/private@example/);
+ assert.doesNotMatch(JSON.stringify(result),/private@example|PRIVATE_SECRET/);
 }
 const empty=fixture({rows:[]});
 const emptyReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:empty.fetchImpl});

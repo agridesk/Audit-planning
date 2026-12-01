@@ -11,11 +11,29 @@ Firestore-roster en geeft pas een bevestiging uit een PROJECTED-outbox;
 onzekere resultaten leiden niet automatisch tot retry of legacy-save.
 Een extension wordt niet meer als voorstap van een bridge-save geschreven:
 die moet apart worden afgehandeld, waarna de Toolkit opnieuw wordt geopend.
-Lokale tests zijn geen live bewijs. Regulier DEV-verkeer blijft op revisie
-ams-fase12-dev-00447-rem (100%); deze bridge en planningCodec zijn daar niet
-actief. Oudere lezers en schrijvers moeten worden gefenced en parity moet
-worden vastgesteld voordat codec of bridge kan worden geactiveerd. Geen deploy,
-vlag-, configuratie-, verkeers- of bedrijfsdatawijziging door deze integratie.
+Lokale tests zijn geen live bewijs. Gepubliceerde DEV-bron 23ea1f12 integreert
+de bridge op dd6 inclusief reviewfixes; geïsoleerde automatische workflow
+46654129549 PASS. Metadata 13:18:57Z: kandidaat 00449-nin, tag
+dev-23ea1f128e2e-1, source 23ea1f12. Regulier DEV-verkeer blijft 100% op
+ams-fase12-dev-00447-rem; bridge- en startup-recoveryvlaggen ontbreken/staan
+uit. Geen live E2E of activatie bewezen.
+Anonieme HEAD 302 is IAP (accounts.google.com), geen bewijs van app-fencing;
+offline canonical guards zijn wel bewezen. De werkelijk gedeployde decodeDoc
+van oude actieve r1-recovery 121 en preflight 418 decodeert de nieuwe synthetische
+codec stil als wrappermap in plaats van rijarray. De werkelijke r1-entry en
+write-freeze laten composition recovery toe; managerbevestiging, CAS en
+quarantaine blijven vereist. Fencing van oude lezers/schrijvers blijft OPEN;
+geen live codecdocumenten of writes getest. PROD non-deploying workflow
+46654129585 FAIL op dezelfde drie readiness gates als 46641973139; niet alle
+CI is groen.
+
+Aanvulling approval-bronfix (2026-12-01, nog niet live): directManagerApprove
+leidt geplande uren af uit opgeslagen planning en bereidt/serialiseert de drie
+bestaande queue-rijen vóór de auditmutatie. Ongeldige of ontbrekende effectieve
+uren en voorbereidingsfouten stoppen zonder gemockte mutatie of append in de
+lokale actual-function VM-test. De vooraf gereproduceerde ReferenceError is geen
+bewijs van een live partial write of oorzaak van historische failures. Geen
+herstel, resend, live E2E of activatie uitgevoerd.
 
 Aanvulling 2026-12-01, uitsluitend broncode: de planning Firestore-store ondersteunt
 geneste arrays (o.a. projectionWrites/appendIntents-rijmatrices) met een versie-1
@@ -31,7 +49,8 @@ fencing en gecontroleerde reconciliatie/migratie; ontbrekende metadata kan niet 
 van een legitieme map worden onderscheiden. Andere Firestore-stores zijn niet aangepast.
 Wrappers en padmetadata verhogen documentgrootte en nesting; de normale Firestore-
 limieten voor documentgrootte, indexering en veld-/mapdiepte blijven gelden en zijn
-niet in deze fake gevalideerd. Geen deploy, verkeer of bedrijfsdata gewijzigd.
+niet in deze fake gevalideerd. Deze bronwijziging zelf wijzigde geen deploy,
+verkeer of bedrijfsdata.
 
 1. LIVE KETEN (feit)
 Aanvulling notification-recovery (2026-12-01): de GET-only canonical

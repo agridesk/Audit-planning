@@ -11,30 +11,69 @@ const str=x=>String(x??'').trim();
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!=='.'&&x!=='..';
 const hex=x=>createHash('sha256').update(x).digest('hex');
 const stableRotationAudit=value=>JSON.stringify(Object.fromEntries(Object.keys(value).sort().map(key=>[key,key==='scopeSlots'?[...value[key]].sort():value[key]])));
-function encode(v){
+// Only paths recorded in the document codec identify wrappers; ordinary maps remain data.
+function encode(v,paths=[],path=[],inArray=false){
  if(v===null)return {nullValue:null};
  if(typeof v==='string')return {stringValue:v};
  if(typeof v==='boolean')return {booleanValue:v};
  if(typeof v==='number'&&Number.isSafeInteger(v))return {integerValue:String(v)};
  if(typeof v==='number'&&Number.isFinite(v))return {doubleValue:v};
- if(Array.isArray(v))return {arrayValue:{values:v.map(encode)}};
- if(v&&typeof v==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).map(([k,x])=>[k,encode(x)]))}};
+ if(Array.isArray(v)){
+  if(inArray){
+   paths.push(JSON.stringify(path));
+   return {mapValue:{fields:{values:encode(v,paths,path,false)}}};
+  }
+  return {arrayValue:{values:v.map((x,i)=>encode(x,paths,[...path,i],true))}};
+ }
+ if(v&&typeof v==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).map(([k,x])=>[k,encode(x,paths,[...path,k],false)]))}};
  throw Error('PLANNING_FIRESTORE_INVALID_VALUE');
 }
-function decode(v){
+function decode(v,paths=null,path=[],inArray=false){
+ if(!v||typeof v!=='object'||Array.isArray(v))throw Error('PLANNING_FIRESTORE_DECODE_INVALID');
+ if(paths&&Object.keys(v).length!==1)throw Error('PLANNING_FIRESTORE_DECODE_INVALID');
+ const key=JSON.stringify(path);
+ if(paths?.has(key)){
+  const fields=v.mapValue?.fields;
+  if(!inArray||Object.keys(v).length!==1||!fields||Object.keys(fields).length!==1||!fields.values?.arrayValue)throw Error('PLANNING_FIRESTORE_CODEC_CORRUPT');
+  paths.delete(key);
+  return decode(fields.values,paths,path,false);
+ }
  if('nullValue'in v)return null;
  if('stringValue'in v)return v.stringValue;
  if('booleanValue'in v)return v.booleanValue;
  if('integerValue'in v)return Number(v.integerValue);
  if('doubleValue'in v)return Number(v.doubleValue);
- if('arrayValue'in v)return (v.arrayValue.values||[]).map(decode);
- if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));
+ if('arrayValue'in v){
+  if(!v.arrayValue||typeof v.arrayValue!=='object'||inArray&&paths)throw Error('PLANNING_FIRESTORE_DECODE_INVALID');
+  const values=v.arrayValue.values??[];
+  if(!Array.isArray(values))throw Error('PLANNING_FIRESTORE_DECODE_INVALID');
+  return values.map((x,i)=>decode(x,paths,[...path,i],true));
+ }
+ if('mapValue'in v){
+  const fields=v.mapValue?.fields??{};
+  if(!v.mapValue||typeof fields!=='object'||Array.isArray(fields))throw Error('PLANNING_FIRESTORE_DECODE_INVALID');
+  return Object.fromEntries(Object.entries(fields).map(([k,x])=>[k,decode(x,paths,[...path,k],false)]));
+ }
  throw Error('PLANNING_FIRESTORE_DECODE_INVALID');
 }
 const decodeDoc=raw=>{
  if(!raw)return null;
  if(!raw.fields?.payload||!raw.updateTime)throw Error('PLANNING_FIRESTORE_CORRUPT');
- return {value:decode(raw.fields.payload),updateTime:raw.updateTime,createTime:raw.createTime};
+ let paths=null;
+ if(raw.fields.planningCodec!==undefined){
+  const codec=decode(raw.fields.planningCodec);
+  if(!codec||typeof codec!=='object'||Array.isArray(codec)||Object.keys(codec).length!==2||codec.version!==1||!Array.isArray(codec.nestedArrayPaths)||!codec.nestedArrayPaths.length)throw Error('PLANNING_FIRESTORE_CODEC_CORRUPT');
+  paths=new Set();
+  for(const entry of codec.nestedArrayPaths){
+   let path;
+   try{path=JSON.parse(entry);}catch{throw Error('PLANNING_FIRESTORE_CODEC_CORRUPT');}
+   if(typeof entry!=='string'||!Array.isArray(path)||!path.length||path.some(x=>typeof x!=='string'&&(!Number.isSafeInteger(x)||x<0))||JSON.stringify(path)!==entry||paths.has(entry))throw Error('PLANNING_FIRESTORE_CODEC_CORRUPT');
+   paths.add(entry);
+  }
+ }
+ const value=decode(raw.fields.payload,paths);
+ if(paths?.size)throw Error('PLANNING_FIRESTORE_CODEC_CORRUPT');
+ return {value,updateTime:raw.updateTime,createTime:raw.createTime};
 };
 const time=x=>{if(!/^\d\d:\d\d$/.test(str(x)))throw Error('PLANNING_TIME_INVALID');const [h,m]=x.split(':').map(Number);const n=h*60+m;if(h>23||m>59||n%15)throw Error('PLANNING_TIME_INVALID');return n;};
 function claimsFor(blocks,auditorId){
@@ -184,7 +223,10 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   const set=(type,id,value)=>{
    const target=writeName(type,id),seen=reads.get(type+':'+id);
    if(seen===undefined)throw Error('PLANNING_TX_WRITE_WITHOUT_READ');
-   const update={name:target,fields:{payload:encode(value)}};
+   const paths=[],payload=encode(value,paths);
+   const fields={payload};
+   if(paths.length)fields.planningCodec=encode({version:1,nestedArrayPaths:paths});
+   const update={name:target,fields};
    writes.push({update,currentDocument:seen?{updateTime:seen.updateTime}:{exists:false}});
   };
   const remove=(type,id)=>{

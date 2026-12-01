@@ -2,6 +2,22 @@ AMS – GAP-ANALYSE, AFHANKELIJKHEDEN EN FASEPLAN (overdracht 2026-11-23, roadma
 Status: werkdocument. Firestore = enige leidende bron; auditoren via Auditor_UID; Sheets = afgeleide projectie.
 Principe: Snelheid, Schaalbaar, Solide. Geen productie-, verkeers- of bedrijfsdatawijziging zonder expliciete toestemming.
 
+Aanvulling 2026-12-01, uitsluitend broncode: de planning Firestore-store ondersteunt
+geneste arrays (o.a. projectionWrites/appendIntents-rijmatrices) met een versie-1
+planningCodec-documentveld met exacte paden naar ingepakte arrays. Vlakke documenten
+blijven ongewijzigd; bestaande documenten zonder codec blijven leesbaar. Headers en
+row blijven getypte velden onder payload.snapshot. Een onbekende versie of ongeldige
+codec wordt geweigerd. Lokale strikte fake toont de vroegere HTTP-400-afwijzing van
+het ongeldige requestformaat; er is geen live Firestore-fout of live succes getest.
+Compatibiliteit: oudere revisies en losse scripts kennen de codec niet en kunnen
+matrices verkeerd lezen; oude schrijvers kunnen bij herschrijven de metadata verliezen.
+Niet terugrollen of oude lezers/schrijvers gebruiken voor betrokken documenten zonder
+fencing en gecontroleerde reconciliatie/migratie; ontbrekende metadata kan niet veilig
+van een legitieme map worden onderscheiden. Andere Firestore-stores zijn niet aangepast.
+Wrappers en padmetadata verhogen documentgrootte en nesting; de normale Firestore-
+limieten voor documentgrootte, indexering en veld-/mapdiepte blijven gelden en zijn
+niet in deze fake gevalideerd. Geen deploy, verkeer of bedrijfsdata gewijzigd.
+
 1. LIVE KETEN (feit)
 - npm start -> server-r15.js -> r12 -> r11 -> r10 -> r9 ... -> r4. Grid-enrichment (r10) en detail-patch (r12) zijn live.
 - Toolkit Save (ManagerPlanningUI_boot.html doSave) roept GAS saveManagerPlanning aan, niet de Cloud Run atomaire commandservice.

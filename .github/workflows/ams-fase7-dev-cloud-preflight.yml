@@ -9,6 +9,7 @@ on:
       - '.github/scripts/ams-fase7-dev-migration-preflight.mjs'
       - '.github/scripts/ams-fase7-dev-writer-fence-survey.mjs'
       - '.github/scripts/ams-dev-atomic-blocker-readonly.mjs'
+      - 'tests/ams-dev-atomic-blocker-readonly.test.mjs'
       - 'cloudrun/transport-proof/model-c-scope-extension-firestore-backfill-20.mjs'
       - 'cloudrun/transport-proof/model-c-scope-extension-staging-gate-20.mjs'
       - 'cloudrun/transport-proof/model-c-scope-extension-data-audit-20.mjs'
@@ -23,6 +24,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Test atomic blocker diagnostic
+        run: node tests/ams-dev-atomic-blocker-readonly.test.mjs
       - name: Verify cloud credentials configuration
         env:
           WIF_PROVIDER: ${{ secrets.AMS_DEV_WIF_PROVIDER }}

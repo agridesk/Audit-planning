@@ -88,6 +88,7 @@ COPY reference-tables-gateway-20.js ./
 COPY audit-planning-write-guard-20.js ./
 COPY realized-hours-atomic-service-20.js ./
 COPY planning-atomic-extension-writeset-20.mjs ./
+COPY planning-scope-extension-joint-20.mjs ./
 COPY planning-cutover-compatibility-20.mjs ./
 COPY availability-manager-calendar-20.html ./
 COPY availability-my-calendar-20.html ./

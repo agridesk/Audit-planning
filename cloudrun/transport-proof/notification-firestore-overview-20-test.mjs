@@ -103,7 +103,7 @@ const records=[make(1,'RECORDED'),make(2,'SENT'),make(3,'FAILED'),make(4,'UNCERT
  assert.deepEqual(first.queue.kindCounts,{EVENT:9,DIGEST:1});
  assert.equal(first.historicalRecovery.failedCount,null);assert.equal(first.historicalRecovery.included,false);
  assert.equal(first.mutations.enabled,false);
- assert.deepEqual(first.queue.statusCounts,{QUEUED:1,CLAIMED:1,DISPATCHING:1,RECORDED:1,SUPPRESSED:1,BUFFERED:1,SENT:2,FAILED:1,UNCERTAIN:1});
+ assert.deepEqual(first.queue.statusCounts,{QUEUED:1,CLAIMED:1,DISPATCHING:1,RECORDED:1,SUPPRESSED:1,BUFFERED:1,SENT:2,FAILED:1,UNCERTAIN:1,SUPERSEDED:0});
  assert.deepEqual(first.queue.recentEntries.map(e=>e.id),records.slice(-3).reverse().map(e=>e.id));
  assert.deepEqual(first.queue.recentEntries[0].receipt,{confirmed:true,provider:'RESEND',statusCode:202,deliveryMode:'TEST_TO_SELF'});
  const second=await f.read({limit:3,pageToken:first.queue.nextPageToken});
@@ -153,6 +153,7 @@ for(const bad of [
  make(1,'SENT',{deliveryMode:'LIVE'}),make(1,'SENT',{finishedAt:1}),
  make(1,'QUEUED',{deliveryMode:'LIVE'}),make(1,'QUEUED',{kind:'DIGEST',dueAt:1}),
  make(1,'QUEUED',{event:'contact@example.test'}),make(1,'RECORDED',{kind:'DIGEST'}),
+ make(1,'SUPERSEDED'),make(1,'SUPERSEDED',{event:'CB_EXTENSION_APPLIED',receipt}),
  make(1,'QUEUED',{createdAt:Number.MAX_SAFE_INTEGER})
 ]){
  await assert.rejects(()=>fixture([bad]).read(),/INCOMPLETE/);
@@ -302,6 +303,15 @@ async function browser(data,status=200){
  data.readOnly=false;
  await b.$('refresh').handlers.click();
  assert.equal(b.$('canonicalRecords').hiddenClasses.has('hidden'),true,'a later failed refresh cannot keep stale incomplete counts on screen');
+}
+{
+ const cb=[make(1,'SUPERSEDED',{event:'CB_EXTENSION_APPLIED'}),make(2,'SUPERSEDED',{kind:'DIGEST'})];
+ const data={success:true,...await fixture(cb).read()},b=await browser(data);
+ assert.equal(data.queue.statusCounts.SUPERSEDED,2);
+ assert.ok(cb.every(record=>record.auditorUid===undefined),'Canonical CB events do not need an invented auditor');
+ assert.match(b.$('canonicalCoverage').textContent,/SUPERSEDED means replaced before dispatch, not sent or awaiting retry/);
+ assert.ok(b.$('canonicalRows').children.every(row=>row.children.at(-1).textContent==='Not sent (superseded)'));
+ assert.equal(data.historicalRecovery.included,false);
 }
 assert.ok(readFileSync(new URL('./Dockerfile',import.meta.url),'utf8').includes('COPY notification-firestore-overview-20.mjs ./'));
 console.log('Firestore notification overview: aggregate snapshot, redacted bounded paging, malformed/partial failures, real manager route/auth/legacy delegation, mutation fences and actual UI passed');

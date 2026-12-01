@@ -12,6 +12,7 @@ export function createScopeExtensionSheetsProjector20({store,sheets,cutoverVerif
  return async function project(operationId){
   if(!str(operationId)||str(operationId).length>180)throw Error('EXT_PROJECTOR_OPERATION_INVALID');
   const out=await store.readOutbox(operationId);
+  if(out?.projectionOwner)throw Error('EXT_PROJECTION_OWNED_BY_PLANNING');
   if(!out||out.type!=='SCOPE_EXTENSION_PROJECTION'||out.operationId!==operationId||!str(out.companyUid)||!str(out.auditId)||!str(out.obligationId)||!Number.isSafeInteger(out.revision))throw Error('EXT_PROJECTOR_OUTBOX_INVALID');
   if(out.state==='PROJECTED')return{operationId,state:'PROJECTED',replayed:true};
   if(out.state!=='PENDING')throw Error('EXT_PROJECTOR_OUTBOX_NOT_PENDING');

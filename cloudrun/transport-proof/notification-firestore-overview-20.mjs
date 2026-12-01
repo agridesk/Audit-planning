@@ -1,6 +1,6 @@
 import {NOTIFICATION_CONTRACT_20,validateNotificationPolicy20} from './notification-firestore-runtime-20.js';
 
-const states=['QUEUED','CLAIMED','DISPATCHING','RECORDED','SUPPRESSED','BUFFERED','SENT','FAILED','UNCERTAIN'];
+const states=['QUEUED','CLAIMED','DISPATCHING','RECORDED','SUPPRESSED','BUFFERED','SENT','FAILED','UNCERTAIN','SUPERSEDED'];
 const scope='new committed intents only; legacy historical recovery not included';
 const field=fieldPath=>({fieldPath});
 const filter=(fieldPath,op,value)=>({fieldFilter:{field:field(fieldPath),op,value}});
@@ -95,7 +95,8 @@ export function createNotificationFirestoreOverview20({projectId,getToken,fetchI
      !['EVENT','DIGEST'].includes(value.kind)||
      value.kind==='DIGEST'&&(!key.startsWith('digest-')||['RECORDED','SUPPRESSED','BUFFERED'].includes(value.state)||
       !Number.isSafeInteger(value.dueAt)||value.dueAt<value.createdAt||!Number.isFinite(new Date(value.dueAt).getTime()))||
-     value.kind==='EVENT'&&(key.startsWith('digest-')||typeof value.event!=='string'||!/^[A-Z][A-Z0-9_]{0,99}$/.test(value.event))||
+     value.kind==='EVENT'&&(key.startsWith('digest-')||typeof value.event!=='string'||!/^[A-Z][A-Z0-9_]{0,99}$/.test(value.event)||
+      value.state==='SUPERSEDED'&&!/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(value.event))||
      !Number.isSafeInteger(value.policyVersion)||value.policyVersion<1||
      !Number.isSafeInteger(value.createdAt)||value.createdAt<=0||!Number.isFinite(new Date(value.createdAt).getTime())||!timestamp(raw.createTime)||
      !timestamp(raw.updateTime))return invalid();

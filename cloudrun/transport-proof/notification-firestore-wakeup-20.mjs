@@ -3,7 +3,7 @@ import {notificationOwnerEnabled20} from './notification-firestore-runtime-20.js
 
 const limitPerState=5;
 const allowedStates=new Set(['SENT','FAILED','UNCERTAIN','BUSY','BUFFERED','QUEUED','CLAIMED',
- 'DISPATCHING','RECORDED','SUPPRESSED','WAITING_FOR_PLANNING_PROJECTION']);
+ 'DISPATCHING','RECORDED','SUPPRESSED','SUPERSEDED','WAITING_FOR_PLANNING_PROJECTION']);
 export function createNotificationWakeup20({env,isDev,atomicEnabled,projectId,worker,fetchImpl=fetch,now=Date.now}){
  return async function notificationWakeup20(req,res){
   const respond=(status,body)=>{

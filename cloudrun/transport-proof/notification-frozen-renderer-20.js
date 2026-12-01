@@ -5,7 +5,9 @@ let scripts;
 export function renderFrozenPlanningNotification20({event,payload,policy,items,createdAt}){
  const payloads=items||[payload];
  if(!policy.rendererRules||!policy.scopeColors||payloads.some(item=>
-    !item||!Array.isArray(item.blocks)||!item.auditorUid||!item.company)||
+    !item||!Array.isArray(item.blocks)||!item.company||
+    (!item.auditorUid&&(!/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(item.eventType||'')||
+     !item.companyUid||!item.obligationId||!item.actorUid)))||
     (items&&(!createdAt||!policy.timeZone)))
   throw Error('NOTIFICATION_FROZEN_RENDER_CONTEXT_REQUIRED');
  if(!scripts){
@@ -53,7 +55,21 @@ export function renderFrozenPlanningNotification20({event,payload,policy,items,c
    });
   });
   var first=normalized[0],profile=first.config.templateFamily,rendered;
-  if(profile==='EXTERNAL_OPERATIONAL')
+  if(/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(first.eventType||'')){
+   if(normalized.length!==1)throw Error('NOTIFICATION_CB_GROUP_UNSUPPORTED');
+   first.payload=input.payloads[0];
+   if(first.payload.certificationBodyId==='ECAS')
+    rendered=NB_renderEcasExtensionDigest_(first.recipientEmail,first);
+   else {
+    var table=CBN20_values_(null,input.policy.cbTemplates,
+     ['TEMPLATE_KEY','ACTIVE','SUBJECT_TEMPLATE','TEXT_BODY']);
+    rendered=CBN20_template_(table,'CB_EXTENSION_NOTIFICATION',first.payload.extensionDetails);
+    rendered.htmlBody='<pre>'+rendered.body.replace(/[&<>"]/g,function(c){
+     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
+    })+'</pre>';
+   }
+  }
+  else if(profile==='EXTERNAL_OPERATIONAL')
    rendered=NB_renderExternalOperationalDigest_(first.recipientEmail,normalized);
   else if(profile==='COMPACT_LIFECYCLE')
    rendered=NB_renderLifecycleDigest_(first.recipientEmail,normalized);

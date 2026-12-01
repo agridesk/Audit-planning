@@ -194,13 +194,14 @@ function renderFirestore(){
  $('canonicalRecords').querySelectorAll('.cards').forEach(node=>node.remove());
  $('canonicalRecords').prepend(summary,counts);
  $('canonicalCoverage').textContent=m.complete?
-  'Newest committed records first; bounded page, not all history. Status counts combine EVENT and DIGEST records, not unique emails. Counts cover only the new canonical collection at '+m.readTime+'. SENT requires a persisted provider receipt; no recipient, message body or receipt ID is shown.':
+  'Newest committed records first; bounded page, not all history. Status counts combine EVENT and DIGEST records, not unique emails. Counts cover only the new canonical collection at '+m.readTime+'. SUPERSEDED means replaced before dispatch, not sent or awaiting retry. SENT requires a persisted provider receipt; no recipient, message body or receipt ID is shown.':
   'Incomplete: '+m.error+'. Aggregate snapshot: '+(m.readTime||'unavailable')+'. Recent records are unavailable; do not interpret this as an empty queue or successful recovery.';
  const rows=$('canonicalRows');rows.replaceChildren();
  for(const entry of m.queue?.recentEntries||[]){
   const row=element('tr');
   for(const value of [entry.timestamp,entry.type,entry.kind,entry.state==='Accepted'?'Ready':entry.state,
-   entry.receipt.confirmed?'DEV test receipt ('+entry.receipt.provider+' '+entry.receipt.statusCode+')':'Not confirmed'])
+   entry.receipt.confirmed?'DEV test receipt ('+entry.receipt.provider+' '+entry.receipt.statusCode+')':
+    entry.state==='SUPERSEDED'?'Not sent (superseded)':'Not confirmed'])
    row.append(element('td','',value));
   rows.append(row);
  }

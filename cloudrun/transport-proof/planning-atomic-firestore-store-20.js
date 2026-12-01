@@ -6,7 +6,7 @@
  */
 import {createHash} from 'node:crypto';
 import {isValidRotationRealizedAudit20,rotationRealizedAuditDocumentId20} from './rotation-realized-audit-firestore-20.mjs';
-import {validateNotificationPolicy20,notificationPayloadDigest20} from './notification-firestore-runtime-20.js';
+import {validateNotificationPolicy20,notificationPayloadDigest20,NOTIFICATION_CONTRACT_20} from './notification-firestore-runtime-20.js';
 const clone=x=>structuredClone(x);
 const str=x=>String(x??'').trim();
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!=='.'&&x!=='..';
@@ -558,6 +558,43 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   });
   return result.record;
  }
+ async function listDueNotifications({now,limit=5}={}){
+  if(!notificationWriter)throw Error('NOTIFICATION_FIRESTORE_OWNER_REQUIRED');
+  if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(limit)||limit<1||limit>50)
+   throw Error('NOTIFICATION_DUE_QUERY_INPUT_INVALID');
+  const states=[['QUEUED','dueAt'],['CLAIMED','leaseUntil'],['DISPATCHING','leaseUntil']];
+  const batches=await Promise.all(states.map(async([state,timeField])=>{
+   const filters=[
+    ['contract','EQUAL',{stringValue:NOTIFICATION_CONTRACT_20}],
+    ['state','EQUAL',{stringValue:state}],
+    [timeField,'LESS_THAN_OR_EQUAL',{integerValue:String(now)}]
+   ].map(([fieldPath,op,value])=>({fieldFilter:{field:{fieldPath:'payload.'+fieldPath},op,value}}));
+   const response=await request(base+':runQuery','POST',{structuredQuery:{
+    from:[{collectionId:coll.notification}],
+    select:{fields:['id','contract','state',timeField].map(fieldPath=>({fieldPath:'payload.'+fieldPath}))},
+    where:{compositeFilter:{op:'AND',filters}},
+    orderBy:[{field:{fieldPath:'payload.'+timeField},direction:'ASCENDING'},
+     {field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit
+   }});
+   if(!response.ok)throw Error('NOTIFICATION_DUE_QUERY_'+response.status);
+   const rows=await response.json();
+   if(!Array.isArray(rows)||!rows.length||rows.length>limit+1||rows.some(row=>!row||row.skippedResults||
+      !row.document&&(typeof row.readTime!=='string'||
+       Object.keys(row).some(key=>key!=='readTime'&&!(key==='done'&&row.done===true)))))
+    throw Error('NOTIFICATION_DUE_QUERY_CORRUPT');
+   const entries=rows.filter(row=>row.document).map(row=>{
+    const raw=row.document,entry=decodeDoc(raw).value;
+    if(!validId(entry.id)||raw.name!==writeName('notification',entry.id)||
+       entry.contract!==NOTIFICATION_CONTRACT_20||entry.state!==state||
+       !Number.isSafeInteger(entry[timeField])||entry[timeField]<0||entry[timeField]>now)
+     throw Error('NOTIFICATION_DUE_QUERY_CORRUPT');
+    return entry;
+   });
+   if(entries.length>limit)throw Error('NOTIFICATION_DUE_QUERY_CORRUPT');
+   return entries;
+  }));
+  return [...new Map(batches.flat().map(entry=>[entry.id,entry])).values()];
+ }
  async function listNotifications({pageSize=50,pageToken=''}={}){
   if(!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>100||typeof pageToken!=='string')throw Error('NOTIFICATION_SCAN_INPUT_INVALID');
   const url=new URL(base+'/'+coll.notification);
@@ -574,5 +611,5 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  }
  async function readNotificationCommunication(auditId){return clone((await get('notificationCommunication',auditId))?.value??null);}
  return Object.freeze({readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain,
-  readNotification,readNotificationPolicy,changeNotification,listNotifications,readNotificationCommunication});
+  readNotification,readNotificationPolicy,changeNotification,listNotifications,listDueNotifications,readNotificationCommunication});
 }

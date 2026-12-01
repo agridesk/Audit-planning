@@ -1,18 +1,9 @@
 /** DEV SWAP Firestore reconciliation. Requires verified Cloud Scheduler OIDC. */
+import {createSchedulerOidcVerifier20} from './scheduler-oidc-auth-20.mjs';
 export function createSwapIndexScheduler({index,roster,gasCall,serviceEmail,audience,readCanonicalProposal,readJournalOperationIds,stageCanonicalProposal,readHistoricalJournalRows,classifyHistoricalJournal,stageHistoricalJournal,fetchImpl=fetch,now=Date.now}={}){
  if(!index||typeof roster!=='function'||typeof gasCall!=='function')throw Error('SWAP_SCHEDULER_DEPENDENCIES');
  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(serviceEmail||'')||!/^https:\/\/[^/]+$/.test(audience||''))throw Error('SWAP_SCHEDULER_CONFIG');
- async function verify(auth){
-  const matched=/^Bearer ([A-Za-z0-9._-]+)$/.exec(String(auth||''));
-  if(!matched)return false;
-  const response=await fetchImpl('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(matched[1]),{signal:AbortSignal.timeout(10000)});
-  if(!response.ok)return false;
-  const t=await response.json();
-  return t.aud===audience&&t.email===serviceEmail&&
-   (t.email_verified===true||t.email_verified==='true')&&
-   ['https://accounts.google.com','accounts.google.com'].includes(t.iss)&&
-   Number(t.exp)>Math.floor(now()/1000)&&typeof t.sub==='string'&&t.sub.length>0;
- }
+ const verify=createSchedulerOidcVerifier20({serviceEmail,audience,fetchImpl,now});
  let migrationPreflightAttempted=false;
  async function reconcile(){
   const records=await roster(),manager=records.find(x=>x.role==='manager'&&x.email&&x.auditorId);

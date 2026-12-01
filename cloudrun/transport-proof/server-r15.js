@@ -27,6 +27,7 @@ import {assertAuditorQualificationFirestoreRoster20,createAuditorScopeQualificat
 import {createSwapFirestoreReadmodel} from './swap-firestore-readmodel-20.mjs';
 import {createSwapProposalIndex} from './swap-proposal-index-20.mjs';
 import {createSwapIndexScheduler} from './swap-index-scheduler-20.mjs';
+import {createNotificationWakeup20} from './notification-firestore-wakeup-20.mjs';
 import {createSwapFirestoreDevTransport} from './swap-firestore-dev-transport-20.mjs';
 import {resolveSwapExpectedAvailabilityDocuments} from './swap-expected-availability-count-20.mjs';
 import {createSwapDirectProposalStore} from './swap-direct-proposal-store-20.mjs';
@@ -221,6 +222,8 @@ if(notificationFirestoreEnabled)validateNotificationPolicy20(await planningAtomi
 if(notificationFirestoreEnabled)setNotificationCanonicalSource20(createNotificationCanonicalReadSource20(planningAtomicStore));
 const notificationWorker=notificationFirestoreEnabled?createNotificationWorker20({store:planningAtomicStore,
  send:createResendNotificationTransport20({apiKey:process.env.RESEND_API_KEY})}):null;
+const notificationWakeup20=createNotificationWakeup20({env:process.env,isDev:runtime.isDev,
+ atomicEnabled:planningAtomicEnabled,projectId:project,worker:notificationWorker});
 function createAtomicAppendProjector20(options){
  const legacy=createPlanningSheetsAppendProjector(options);
  return notificationFirestoreEnabled?createNotificationAppendRouter20({store:planningAtomicStore,legacy}):legacy;
@@ -978,23 +981,6 @@ if(planningAtomicRecovery&&process.env.AMS_DEV_ATOMIC_RECOVERY_STARTUP_ENABLED==
  void reconcileAtomicOutbox();
  const interval=setInterval(()=>{void reconcileAtomicOutbox();},300000);
  interval.unref();
-}
-if(notificationFirestoreEnabled){
- let running=false,pageToken='';
- async function notificationTick20(){
-  if(running)return;
-  running=true;
-  try{
-   const page=await notificationWorker.scan({pageToken,limit:50});
-   pageToken=page.nextPageToken||'';
-   console.info('[AMS_NOTIFICATION_FIRESTORE_TICK]',JSON.stringify({count:page.results.length,
-    states:page.results.reduce((counts,item)=>({...counts,[item.state]:(counts[item.state]||0)+1}),{})}));
-  }catch(error){console.error('[AMS_NOTIFICATION_FIRESTORE_TICK_FAILED]',String(error?.message||error).slice(0,120));}
-  finally{running=false;}
- }
- void notificationTick20();
- const notificationTimer=setInterval(()=>{void notificationTick20();},60000);
- notificationTimer.unref();
 }
 const planningCache=createPlanningReadCache({load:readPlanningRows,ttlMs:10000});
 const scopeNamesCache=createPlanningReadCache({load:async()=>{
@@ -3001,6 +2987,9 @@ http.createServer(async(req,res)=>{
    }
    planningCache.invalidate();
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({success:true,reconciled:true,auditId,auditorId,version:result.version}));return;
+  }
+  if(u.pathname==='/api/v1/internal/notifications20/wakeup'){
+   await notificationWakeup20(req,res);return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/internal/swap20/reconcile'){
    if(!runtime.isDev||!swap20Scheduler){res.writeHead(404,{'cache-control':'no-store'});res.end('Not found');return;}

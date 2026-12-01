@@ -32,6 +32,32 @@ met finite hoursDedicated; geen opbouw uit de Sheetarchive bij ontbrekende autho
 De echte COMPLETE-preflight bewaart daarvoor de geverifieerde outcome.hoursDedicated.
 Managerautorisatie gebruikt de bestaande Firestore-roster en actor-UID, niet email.
 De archive blijft uitsluitend projectielocator/driftfence; legacy-uit blijft ongewijzigd.
+Delayed delivery (uitsluitend lokale bron, geen activatie): de notificationtimer
+en gepagineerde historiescan zijn verwijderd. Nieuwe sendbare writerrecords hebben
+een immutable dueAt in epoch-ms. Worker.scan selecteert met drie begrensde
+Firestorequeries contract+state+time: QUEUED/dueAt, CLAIMED/leaseUntil en
+DISPATCHING/leaseUntil, telkens <=now en oplopend; nooit FAILED/UNCERTAIN-retries.
+POST /api/v1/internal/notifications20/wakeup wacht de bestaande worker.run,
+provenance, claim-CAS en receiptpersistency af; GET heeft geen sideeffects.
+Alleen de geverifieerde DEV-Firestoreowner met geldige scheduler-OIDC-identiteit
+mag dit pad gebruiken. De OIDC-verifier is gedeeld met de bestaande SWAP-scheduler.
+Vereiste, NIET ingestelde configuratie: AMS_DEV_NOTIFICATION_WAKEUP_SA_EMAIL en
+AMS_DEV_NOTIFICATION_WAKEUP_AUDIENCE (de HTTPS-serviceorigin). Ontbrekende/ongeldige
+configuratie of owner stopt voor data-I/O; alleen server-side Google-tokenverificatie
+mag voorafgaan aan een authweigering. Het antwoord bevat uitsluitend batchgrens,
+samplecount en statetellingen, geen identities/contacts/envelopes/receipt-ID's en
+geen claim dat alle werk is verwerkt. Maximaal vijf kandidaten per state per POST.
+Operationeel OPEN: de twee composite indexes op payload.contract ASC,
+payload.state ASC en respectievelijk payload.dueAt ASC / payload.leaseUntil ASC;
+geen fallback als die ontbreken. Eveneens OPEN: afzonderlijk geautoriseerde
+Cloud Scheduler-provisioning/cadans/deadline, serviceaccount/OIDC-credential/IAM,
+cutover en echte DEV-workflow. Niets hiervan is aangemaakt of aangepast.
+Fakebewijs: echte writer/store -> BUFFERED; zonder CPU/timer/ander verkeer tot due;
+geauthenticeerde awaited wakeup -> een Resend-digestsend en opgeslagen receipt;
+restart/concurrent/repeat geen dubbelmail; >15000 SENT/future/legacyrecords veranderen
+de drie queries en kleine requestgrens niet. Verlopen claims zijn hervatbaar,
+verlopen dispatch wordt UNCERTAIN zonder resend; auth/owner/configfouten geven
+geen Firestore/provider-I/O. Dit is geen live-E2E- of historisch-herstelbewijs.
 EVENT.createdAt en DIGEST.createdAt zijn immutable epoch-ms voor recente reads.
 Compact lifecycle- en ECAS-digests worden met leden, frozen envelope en digesthead
 atomair in dezelfde planningtransactie ingeschreven. ECAS/operational windows

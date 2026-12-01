@@ -68,6 +68,8 @@ COPY server-r12.js ./
 COPY notification-overview-20.mjs ./
 COPY notification-firestore-overview-20.mjs ./
 COPY notification-firestore-runtime-20.js ./
+COPY notification-firestore-wakeup-20.mjs ./
+COPY scheduler-oidc-auth-20.mjs ./
 COPY notification-frozen-renderer-20.js ./
 COPY notification-canonical-read-20.js ./
 COPY notification-renderer-sources-20.json ./

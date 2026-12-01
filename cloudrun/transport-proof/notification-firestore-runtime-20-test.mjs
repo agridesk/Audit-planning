@@ -22,6 +22,7 @@ import {buildEcasLifecycleOutbox20} from './ecas-lifecycle-outbox-20.mjs';
 import {managerApprovalBlocks20,resolveManagerApprovalRecipient20} from './manager-approve-recipient-20.mjs';
 import {createNotificationFirestoreOverview20} from './notification-firestore-overview-20.mjs';
 import {createRealizedHoursAtomicService20,createRealizedHoursBatchProjector20} from './realized-hours-atomic-service-20.js';
+import {createNotificationWakeup20} from './notification-firestore-wakeup-20.mjs';
 
 const clone=structuredClone;
 const encode=value=>value===null?{nullValue:null}:typeof value==='string'?{stringValue:value}:
@@ -54,15 +55,16 @@ function fakeFirestore(){
   if(where.compositeFilter)return where.compositeFilter.filters.every(filter=>matches(doc,filter));
   const filter=where.fieldFilter,value=fieldAt({payload:decode(doc.fields.payload)},filter.field.fieldPath);
   const expected=decode(filter.value);
-  assert.ok(['EQUAL','GREATER_THAN'].includes(filter.op));
-  return filter.op==='EQUAL'?value===expected:typeof value==='number'&&value>expected;
+  assert.ok(['EQUAL','GREATER_THAN','LESS_THAN_OR_EQUAL'].includes(filter.op));
+  return filter.op==='EQUAL'?value===expected:typeof value==='number'&&
+   (filter.op==='GREATER_THAN'?value>expected:value<=expected);
  }
  const db={
   docs,calls:[],failBefore:null,failAfter:false,
   put(key,value){docs.set(prefix+key,{name:prefix+key,fields:{payload:encode(value)},updateTime:'v'+(++revision)});},
   async fetch(url,init={}){
    assert.match(url,/^https:\/\/firestore\.googleapis\.com\//,'No real or non-Firestore I/O');
-   db.calls.push({url,method:init.method});
+   db.calls.push({url,method:init.method,...(init.body?{body:JSON.parse(init.body)}:{})});
    const path=decodeURIComponent(new URL(url).pathname).slice('/v1/'.length),input=init.body&&JSON.parse(init.body);
    if(/:(runAggregationQuery|batchGet|runQuery)$/.test(path)){
     const readTime=input.readTime||new Date(Date.UTC(2026,11,1,16,0,0,++readId)).toISOString();
@@ -86,8 +88,14 @@ function fakeFirestore(){
     }
     const query=input.structuredQuery;
     assert.deepEqual(query.from,[{collectionId:'ams_planning_20_dev_notifications'}]);
-    const ordered=all.sort((a,b)=>decode(b.fields.payload).createdAt-decode(a.fields.payload).createdAt||
-     b.name.localeCompare(a.name));
+    const ordered=all.filter(doc=>matches(doc,query.where)).sort((a,b)=>{
+     for(const {field,direction} of query.orderBy){
+      const read=doc=>field.fieldPath==='__name__'?doc.name:fieldAt({payload:decode(doc.fields.payload)},field.fieldPath);
+      const av=read(a),bv=read(b),result=av<bv?-1:av>bv?1:0;
+      if(result)return direction==='DESCENDING'?-result:result;
+     }
+     return 0;
+    });
     const cursor=query.startAt?.values;
     const page=ordered.filter(doc=>!cursor||decode(doc.fields.payload).createdAt<Number(cursor[0].integerValue)||
      decode(doc.fields.payload).createdAt===Number(cursor[0].integerValue)&&doc.name<cursor[1].referenceValue);
@@ -274,6 +282,29 @@ const gates={AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',K_SERVICE:'ams-
 assert.equal(notificationOwnerEnabled20(gates,{isDev:true,atomicEnabled:true,projectId:'audit-management-system-dev'}),true);
 assert.throws(()=>notificationOwnerEnabled20({...gates,RESEND_API_KEY:undefined,AMS_AUTH_RESEND_API_KEY:'auth-only'},
  {isDev:true,atomicEnabled:true,projectId:'audit-management-system-dev'}),/ACTIVATION/);
+const wakeupEnv={...gates,AMS_DEV_NOTIFICATION_WAKEUP_SA_EMAIL:'notifications@example.iam.gserviceaccount.com',
+ AMS_DEV_NOTIFICATION_WAKEUP_AUDIENCE:'https://notifications.example.run.app'};
+function wakeupHandler(worker,{clock=Date.now,env=wakeupEnv,claims={},authStatus=200,...context}={}){
+ let authCalls=0;
+ const handler=createNotificationWakeup20({env,isDev:true,atomicEnabled:true,
+  projectId:'audit-management-system-dev',worker,now:clock,...context,
+  fetchImpl:async url=>{
+   authCalls++;assert.match(url,/^https:\/\/oauth2\.googleapis\.com\/tokeninfo\?id_token=trusted-token$/);
+   return response(authStatus,{aud:wakeupEnv.AMS_DEV_NOTIFICATION_WAKEUP_AUDIENCE,
+    email:wakeupEnv.AMS_DEV_NOTIFICATION_WAKEUP_SA_EMAIL,email_verified:'true',
+    iss:'https://accounts.google.com',exp:String(Math.floor(clock()/1000)+3600),sub:'scheduler-uid',...claims});
+  }});
+ return {handler,authCalls:()=>authCalls};
+}
+async function invokeWakeup(handler,{method='POST',authorization='Bearer trusted-token',...extra}={}){
+ let status,body;
+ await handler({method,headers:{authorization},...extra},{
+  writeHead(value,headers){status=value;assert.equal(headers['cache-control'],'no-store');},
+  end(value){body=JSON.parse(value);}
+ });
+ assert.ok(body,'The awaited handler must have completed its bounded response');
+ return {status,body};
+}
 
 for(const event of ['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR']){
  const f=await fixture({rows:planRows(event)}),receipt=await f.command.commit(f.request);
@@ -298,7 +329,7 @@ for(const event of ['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR']){
  assert.equal((await f.command.commit(f.request)).operationId,receipt.operationId);
  assert.equal(f.projectionCalls(),1);assert.equal(f.sheetCalls(),0);
  const page=await worker.scan({limit:1});
- assert.equal(page.results.length,1);assert.ok(page.nextPageToken);
+ assert.equal(page.results.length,0,'Due selection must exclude terminal history and recorded trails');
 }
 {
  const f=await fixture({enabled:false});
@@ -360,8 +391,9 @@ for(const name of ['concurrent_idempotent_requests','invalid_idempotent_request'
 }
 {
  const f=await fixture();await f.command.commit(f.request);
- let calls=0,time=1;
- const id=notificationRowId20(f.rows[1]),send=async()=>{calls++;return providerReceipt;};
+ const id=notificationRowId20(f.rows[1]);
+ let calls=0,time=(await f.store.readNotification(id)).dueAt;
+ const send=async()=>{calls++;return providerReceipt;};
  f.db.failBefore=writes=>writes.some(write=>write.update?.name.includes('_notifications/')&&
   decode(write.update.fields.payload).state==='SENT');
  await assert.rejects(()=>createNotificationWorker20({store:f.store,send,now:()=>time}).run(id),/COMMIT_OUTCOME_UNKNOWN/);
@@ -374,7 +406,8 @@ for(const name of ['concurrent_idempotent_requests','invalid_idempotent_request'
  const f=await fixture();await f.command.commit(f.request);const id=notificationRowId20(f.rows[1]);
  await f.store.changeNotification(id,current=>({...current,state:'CLAIMED',leaseToken:'dead',leaseUntil:1}));
  let calls=0;
- const worker=createNotificationWorker20({store:f.store,now:()=>100,send:async()=>{calls++;return providerReceipt;}});
+ const clock=(await f.store.readNotification(id)).dueAt+1;
+ const worker=createNotificationWorker20({store:f.store,now:()=>clock,send:async()=>{calls++;return providerReceipt;}});
  assert.equal((await worker.run(id)).state,'SENT');assert.equal(calls,1,'A pre-dispatch expired lease is recoverable');
 }
 {
@@ -634,6 +667,185 @@ async function secondDigestMember(f){
   auditorId:'uid-1',expectedRevision:0,nextSnapshot:snapshot,blocks:[]});
  await f.store.markProjected({auditId:'audit-2',operationId:'second-approval',
   proof:{verified:true,auditId:'audit-2',rowHash:createHash('sha256').update(JSON.stringify(snapshot.row)).digest('hex')}});
+}
+async function bufferedPlanningFixture(){
+ const f=await fixture(),bufferedPolicy=clone(policy);
+ bufferedPolicy.timeZone='Europe/Amsterdam';
+ Object.assign(bufferedPolicy.eventConfigs.AUDIT_PLANNED_BY_MANAGER,{
+  consolidate:true,bufferMinutes:10,digestGroup:'AUDITOR_OPERATIONAL'
+ });
+ f.db.put('ams_planning_20_dev_notification_policy/active',bufferedPolicy);
+ await f.command.commit(f.request);
+ const member=await f.store.readNotification(notificationRowId20(f.rows[1]));
+ assert.equal(member.state,'BUFFERED');
+ return {...f,member,group:await f.store.readNotification(member.deliveryId)};
+}
+{
+ const f=await bufferedPlanningFixture();
+ let clock=f.group.createdAt,sends=0,accept,started,finished=0;
+ const providerStarted=new Promise(resolve=>{started=resolve;});
+ const receipt=new Promise(resolve=>{accept=resolve;});
+ const send=createResendNotificationTransport20({apiKey:'fake',fetchImpl:async(url,init)=>{
+  sends++;assert.equal(url,'https://api.resend.com/emails');
+  assert.equal(init.headers['idempotency-key'],f.group.id);
+  assert.deepEqual(JSON.parse(init.body).to,[policy.testRecipient]);
+  started();return receipt;
+ }});
+ const worker=()=>createNotificationWorker20({store:f.store,now:()=>clock,send});
+ const beforeDue=wakeupHandler(worker(),{clock:()=>clock});
+ assert.equal((await worker().run(f.group.id)).state,'BUFFERED');
+ assert.equal((await invokeWakeup(beforeDue.handler)).body.examined,0);
+ const quiet=f.db.calls.length;
+ clock=f.group.dueAt;
+ assert.equal(f.db.calls.length,quiet,'Advancing time without CPU/timers/requests performs no I/O');
+ for(let index=0;index<5001;index++){
+  for(const [state,dueAt,contract] of [['SENT',clock-1,NOTIFICATION_CONTRACT_20],
+   ['QUEUED',clock+86400000,NOTIFICATION_CONTRACT_20],['QUEUED',clock-1,'LEGACY']]){
+   const id=state+'-'+contract+'-'+index;
+   f.db.put('ams_planning_20_dev_notifications/'+id,{id,contract,kind:'EVENT',state,dueAt,createdAt:clock-1000});
+  }
+ }
+ const start=f.db.calls.length,first=wakeupHandler(worker(),{clock:()=>clock});
+ // Exercise the real R15 route, not a test-only background dispatcher.
+ const server=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
+ assert.doesNotMatch(server,/notificationTick20|notificationTimer/);
+ const routeStart=server.indexOf("  if(u.pathname==='/api/v1/internal/notifications20/wakeup'){");
+ assert.ok(routeStart>0);
+ const route=server.slice(routeStart,server.indexOf("  if(req.method==='POST'&&u.pathname==='/api/v1/internal/swap20/reconcile')",routeStart));
+ const routed=(req,res)=>runInNewContext('(async()=>{'+route+'})()',{
+  u:new URL('https://notifications.example.run.app/api/v1/internal/notifications20/wakeup'),
+  notificationWakeup20:first.handler,req,res
+ });
+ const pending=invokeWakeup(routed,{body:{limit:999999,proof:{verified:true}}}).then(result=>{finished++;return result;});
+ await providerStarted;
+ assert.equal(finished,0,'The authenticated POST must await dispatch and durable receipt persistence');
+ const requests=f.db.calls.slice(start);
+ assert.equal(requests.filter(call=>call.url.endsWith(':runQuery')).length,3);
+ assert.ok(requests.length<=15,'Before receipt: at most 15 Firestore requests despite >15000 irrelevant entries');
+ assert.ok(!requests.some(call=>call.url.includes('_notifications?')),'Never list all notification history');
+ for(const call of requests.filter(call=>call.url.endsWith(':runQuery'))){
+  assert.equal(call.body.structuredQuery.limit,5,'Client input cannot enlarge a due query');
+  assert.equal(call.body.structuredQuery.where.compositeFilter.filters.length,3);
+ }
+ const concurrent=wakeupHandler(worker(),{clock:()=>clock});
+ assert.equal((await invokeWakeup(concurrent.handler)).body.examined,0,
+  'A concurrent/restarted process must not select a live dispatch lease');
+ accept(response(200,{id:providerReceipt.id}));
+ const result=await pending;
+ assert.equal(result.status,200);
+ assert.ok(f.db.calls.length-start<=22,'Whole awaited delivery plus concurrent empty wakeup stays within 22 Firestore requests');
+ assert.deepEqual(result.body.states,{SENT:1});
+ assert.equal(result.body.examined,1);
+ assert.equal(sends,1);
+ assert.equal((await f.store.readNotification(f.group.id)).state,'SENT');
+ assert.deepEqual((await f.store.readNotification(f.member.id)).receipt,providerReceipt);
+ assert.doesNotMatch(JSON.stringify(result.body),/@|trusted-token|receipt|envelope|11111111/);
+ const restart=wakeupHandler(worker(),{clock:()=>clock}),offset=f.db.calls.length;
+ assert.equal((await invokeWakeup(restart.handler)).body.examined,0);
+ assert.equal(f.db.calls.length-offset,3,'A repeat wakeup performs only three indexed due queries');
+ assert.equal(sends,1);
+}
+{
+ const f=await fixture();await f.command.commit(f.request);
+ const id=notificationRowId20(f.rows[1]);
+ let clock=(await f.store.readNotification(id)).dueAt,sends=0;
+ const crashAfterClaim=createNotificationWorker20({store:{...f.store,async changeNotification(...args){
+  const record=await f.store.changeNotification(...args);
+  if(record?.state==='CLAIMED')throw Error('CRASH_AFTER_DURABLE_CLAIM');
+  return record;
+ }},now:()=>clock,send:()=>assert.fail('The crashed claimant must never reach the provider')});
+ await assert.rejects(crashAfterClaim.run(id),/CRASH_AFTER_DURABLE_CLAIM/);
+ const worker=()=>createNotificationWorker20({store:f.store,now:()=>clock,
+  send:async()=>{sends++;return providerReceipt;}});
+ assert.equal((await invokeWakeup(wakeupHandler(worker(),{clock:()=>clock}).handler)).body.examined,0);
+ clock+=60001;
+ const [one,two]=await Promise.all([1,2].map(()=>invokeWakeup(wakeupHandler(worker(),{clock:()=>clock}).handler)));
+ assert.equal(one.status,200);assert.equal(two.status,200);
+ assert.equal((await f.store.readNotification(id)).state,'SENT');
+ assert.equal(sends,1,'Concurrent authenticated recovery wakeups must share the existing claim CAS');
+}
+for(const failure of ['lost-receipt','definite-rejection']){
+ const f=await bufferedPlanningFixture();let clock=f.group.dueAt,sends=0;
+ const send=async()=>{
+  sends++;
+  if(failure==='definite-rejection')throw Object.assign(Error('DEFINITE_REJECTION'),{deliveryRejected:true});
+  return providerReceipt;
+ };
+ if(failure==='lost-receipt')f.db.failBefore=writes=>writes.some(write=>
+  write.update&&decode(write.update.fields.payload).state==='SENT');
+ const worker=()=>createNotificationWorker20({store:f.store,now:()=>clock,send});
+ const first=await invokeWakeup(wakeupHandler(worker(),{clock:()=>clock}).handler);
+ assert.equal(first.status,failure==='lost-receipt'?503:200);
+ clock+=60001;
+ const after=await invokeWakeup(wakeupHandler(worker(),{clock:()=>clock}).handler);
+ assert.equal(after.status,200);
+ assert.equal((await f.store.readNotification(f.group.id)).state,failure==='lost-receipt'?'UNCERTAIN':'FAILED');
+ const repeat=await invokeWakeup(wakeupHandler(worker(),{clock:()=>clock}).handler);
+ assert.equal(repeat.body.examined,0);
+ assert.equal(sends,1,'Expired DISPATCHING becomes UNCERTAIN; neither UNCERTAIN nor FAILED may resend');
+}
+{
+ const f=await fixture();await f.command.commit(f.request);
+ const worker=createNotificationWorker20({store:f.store,send:()=>assert.fail('Denied wakeups must never reach the provider')});
+ const offset=f.db.calls.length;
+ for(const options of [
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:undefined},status:404},
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'SHEETS'},status:404},
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'INVALID'},status:503},
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_WAKEUP_SA_EMAIL:undefined},status:503},
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_WAKEUP_AUDIENCE:'https://wrong.test/path'},status:503},
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_WAKEUP_AUDIENCE:'https://wrong.test?query'},status:503},
+  {env:{...wakeupEnv,RESEND_API_KEY:''},status:503},
+  {env:{...wakeupEnv,AMS_DEV_NOTIFICATION_GAS_FENCED_VERIFIED:'false'},status:503},
+  {isDev:false,status:503},{atomicEnabled:false,status:503},{projectId:'production-project',status:503}
+ ]){
+  const {status,...context}=options,test=wakeupHandler(worker,context);
+  assert.equal((await invokeWakeup(test.handler)).status,status);
+  assert.equal(test.authCalls(),0,'Owner/configuration rejection must precede all I/O');
+ }
+ const invalid=wakeupHandler(worker);
+ for(const authorization of [undefined,'','Basic attacker','Bearer bad token']){
+  assert.equal((await invokeWakeup(invalid.handler,{headers:{authorization,
+   'x-goog-authenticated-user-email':wakeupEnv.AMS_DEV_NOTIFICATION_WAKEUP_SA_EMAIL}})).status,403);
+ }
+ assert.equal((await invokeWakeup(invalid.handler,{method:'GET'})).status,405);
+ assert.equal(invalid.authCalls(),0,'GET and malformed/missing credentials perform zero I/O');
+ for(const claims of [{email:'attacker@example.test'},{aud:'https://wrong.test'},{iss:'https://attacker.test'},
+  {email_verified:false},{exp:'1'},{sub:''}]){
+  const denied=wakeupHandler(worker,{claims});
+  assert.equal((await invokeWakeup(denied.handler)).status,403);
+  assert.equal(denied.authCalls(),1,'Only Google token verification may run for an invalid identity');
+ }
+ assert.equal((await invokeWakeup(wakeupHandler(worker,{authStatus:403}).handler)).status,403);
+ assert.equal(f.db.calls.length,offset,'No rejected request may read Firestore or invoke a provider');
+ const legacy=await fixture({enabled:false}),legacyOffset=legacy.db.calls.length;
+ await assert.rejects(legacy.store.listDueNotifications({now:Date.now()}),/OWNER_REQUIRED/);
+ assert.equal(legacy.db.calls.length,legacyOffset);
+ for(const input of [{now:NaN},{now:Date.now(),limit:0},{now:Date.now(),limit:51}])
+  await assert.rejects(f.store.listDueNotifications(input),/DUE_QUERY_INPUT_INVALID/);
+ assert.equal(f.db.calls.length,offset);
+}
+for(const queryFailure of ['missing-index','corrupt-result']){
+ const f=await bufferedPlanningFixture(),clock=f.group.dueAt;
+ let queryCalls=0,otherCalls=0;
+ const store=createPlanningAtomicFirestoreStore({projectId:'audit-management-system-dev',getToken:async()=>'fake-token',
+  notificationWriter:createNotificationCommitWriter20({render:renderFrozenPlanningNotification20}),
+  fetchImpl:async(url,init)=>{
+   if(url.endsWith(':runQuery')){
+    queryCalls++;
+    if(queryFailure==='missing-index')return response(400,{error:{status:'FAILED_PRECONDITION'}});
+    const raw=clone(f.db.docs.get('projects/audit-management-system-dev/databases/(default)/documents/ams_planning_20_dev_notifications/'+f.group.id));
+    raw.fields.payload.mapValue.fields.state={stringValue:'SENT'};
+    return response(200,[{readTime:new Date(clock).toISOString(),document:raw}]);
+   }
+   otherCalls++;return f.db.fetch(url,init);
+  }});
+ const worker=createNotificationWorker20({store,now:()=>clock,send:()=>assert.fail('Unindexed/corrupt selection must never send')});
+ const result=await invokeWakeup(wakeupHandler(worker,{clock:()=>clock}).handler);
+ assert.equal(result.status,503);
+ assert.deepEqual(result.body,{ok:false,error:'NOTIFICATION_WAKEUP_UNAVAILABLE'});
+ assert.equal(queryCalls,3);
+ assert.equal(otherCalls,0,'No historiescan fallback, provenance read, business write or send after a query failure');
 }
 {
  const f=await fixture(),disabled=clone(policy);

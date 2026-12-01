@@ -304,7 +304,8 @@ export function createNotificationCommitWriter20({render}){
    entries.push({id,contract:NOTIFICATION_CONTRACT_20,kind:'EVENT',operationId,auditId,auditorUid:auditorId,
     sourceRevision:snapshot.sourceRevision,index,event:row[2],row:structuredClone(row),
     payload:structuredClone(payload),envelope,policyVersion:policy.version,originalRecipient:recipient,
-    deliveryMode:policy.mode,createdAt,state:trail?'RECORDED':suppressed?'SUPPRESSED':'QUEUED',
+    deliveryMode:policy.mode,createdAt,...(trail?{}:{dueAt:createdAt}),
+    state:trail?'RECORDED':suppressed?'SUPPRESSED':'QUEUED',
     ...(suppressed?{reason:'EVENT_POLICY_SUPPRESSED'}:{})});
    if(buffered)await enrollDigest(tx,entries.at(-1),policy,render,groups,heads,entries);
   }
@@ -464,12 +465,11 @@ export function createNotificationWorker20({store,send,now=Date.now,token=random
   if(!result)throw Error('NOTIFICATION_RECEIPT_PERSISTENCE_UNCONFIRMED');
   return {state:result.state,...(receipt?{receipt}:{})};
  }
- async function scan({pageToken='',limit=50}={}){
-  const page=await store.listNotifications({pageSize:limit,pageToken});
+ async function scan({limit=5}={}){
+  const entries=await store.listDueNotifications({now:now(),limit});
   const results=[];
-  for(const entry of page.entries)results.push({id:entry.id,...(
-   ['QUEUED','CLAIMED','DISPATCHING'].includes(entry.state)?await run(entry.id):{state:entry.state,replayed:true})});
-  return {results,nextPageToken:page.nextPageToken};
+  for(const entry of entries)results.push({id:entry.id,...await run(entry.id)});
+  return {results,limitPerState:limit};
  }
  return Object.freeze({run,scan});
 }

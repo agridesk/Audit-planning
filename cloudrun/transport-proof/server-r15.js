@@ -1012,6 +1012,50 @@ async function legacyHardMigration(req,res){
  res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
  res.end(JSON.stringify(result));
 }
+async function readNotificationQueueForOverview(queueName){
+ const rowLimit=50000,quotedName="'"+queueName.replace(/'/g,"''")+"'";
+ const readRanges=async ranges=>{
+  const url=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(spreadsheet)+'/values:batchGet');
+  for(const range of ranges)url.searchParams.append('ranges',range);
+  const response=await fetch(url,{headers:{authorization:'Bearer '+await getToken()},cache:'no-store'});
+  if(!response.ok)throw Error('NOTIFICATION_QUEUE_UNAVAILABLE');
+  const valueRanges=(await response.json()).valueRanges;
+  if(!Array.isArray(valueRanges)||valueRanges.length!==ranges.length)throw Error('NOTIFICATION_QUEUE_SOURCE_INCOMPLETE');
+  return valueRanges.map(item=>item.values||[]);
+ };
+ const headers=(await readRanges([quotedName+'!A1:M1']))[0][0]||[];
+ const normalized=headers.map(value=>String(value||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,''));
+ const timestampIndex=normalized.indexOf('TIMESTAMPCREATED'),statusIndex=normalized.indexOf('STATUS'),
+  typeIndex=normalized.indexOf('TYPE'),errorIndex=normalized.indexOf('LASTERROR');
+ if(statusIndex<0)throw Error('NOTIFICATION_QUEUE_STATUS_MISSING');
+ const column=index=>{
+  let value='',n=index+1;
+  while(n){value=String.fromCharCode(65+(n-1)%26)+value;n=Math.floor((n-1)/26);}
+  return value;
+ };
+ const summaryColumns=[['timestamp',timestampIndex],['status',statusIndex],['type',typeIndex]].filter(([,index])=>index>=0);
+ const rangeValues=await readRanges(summaryColumns.map(([,index])=>{
+  const letter=column(index);return quotedName+'!'+letter+'2:'+letter+(rowLimit+1);
+ }));
+ const values=Object.fromEntries(summaryColumns.map(([name],index)=>[name,rangeValues[index]]));
+ const rowCount=Math.max(...rangeValues.map(values=>values.length));
+ if(rowCount>=rowLimit)throw Error('NOTIFICATION_QUEUE_SOURCE_TRUNCATED');
+ const cell=(name,index)=>values[name]?.[index]?.[0]??'';
+ const rows=Array.from({length:rowCount},(_,index)=>[cell('timestamp',index),cell('status',index),cell('type',index),'']);
+ const failedRows=[];
+ for(let index=0;index<rowCount;index++)
+  if(String(rows[index][1]||'').trim().toUpperCase()==='FAILED')failedRows.push(index);
+ const recentFailedRows=failedRows.slice(-20);
+ if(recentFailedRows.length&&errorIndex>=0){
+  const errorLetter=column(errorIndex);
+  const errorValues=await readRanges(recentFailedRows.map(index=>{
+   const row=index+2;return quotedName+'!'+errorLetter+row+':'+errorLetter+row;
+  }));
+  for(let index=0;index<recentFailedRows.length;index++)
+   rows[recentFailedRows[index]][3]=errorValues[index]?.[0]?.[0]??'';
+ }
+ return [['TimestampCreated','Status','Type','LastError'],...rows];
+}
 async function notificationsManagerOverview(req,res){
  const actor=await session(req);
  if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
@@ -1033,12 +1077,7 @@ async function notificationsManagerOverview(req,res){
  const configuredQueue=queueRule&&valueCol>=0?String(queueRule[valueCol]||'').trim():'';
  const queueName=configuredQueue||'Notification Queue';
  if(!queueName||queueName.length>100||/[\x00-\x1f]/.test(queueName))throw Error('NOTIFICATION_QUEUE_NAME_INVALID');
- const queueRange="'"+queueName.replace(/'/g,"''")+"'!A1:AZ5000";
- const queueUrl='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(spreadsheet)+'/values/'+encodeURIComponent(queueRange);
- const queueResponse=await fetch(queueUrl,{headers:{authorization:'Bearer '+await getToken()}});
- if(!queueResponse.ok)throw Error('NOTIFICATION_QUEUE_UNAVAILABLE');
- const queue=(await queueResponse.json()).values||[];
- if(queue.length>=5000)throw Error('NOTIFICATION_QUEUE_SOURCE_TRUNCATED');
+ const queue=await readNotificationQueueForOverview(queueName);
  const sysRowsForCount=data.System_Config||[];const sysHeadersForCount=(sysRowsForCount[0]||[]).map(v=>String(v||'').trim().toUpperCase());const devColForCount=sysHeadersForCount.indexOf(runtime.mode);const systemSettingsForCount=[['SETTING_KEY','SETTING_VALUE']];if(devColForCount>=0)for(const row of sysRowsForCount.slice(1)){const key=String(row[0]||'').trim().toUpperCase();if(key)systemSettingsForCount.push([key,'CONFIGURED']);}
  const result=notificationOverview({config:data.Notification_Config,rules:data.Notification_Rules,settings:systemSettingsForCount,queue});
  if(runtime.isDev){
@@ -1717,10 +1756,14 @@ async function proxy(req,res){
  // writer, API mutation or cross-origin request receives this exception.
  const preflightHost='preflight---ams-fase12-dev-zwtcar7xpa-ew.a.run.app';
  const recoveryHost='r1-recovery---ams-fase12-dev-zwtcar7xpa-ew.a.run.app';
+ const notificationPreviewHost='notification-overview-20261201---ams-fase12-dev-zwtcar7xpa-ew.a.run.app';
  const preflightAuthRoutes=new Set(['/auth/otp/request','/auth/otp/verify','/auth/dev-login','/auth/logout']);
- if(runtime.isDev&&process.env.AMS_DEV_PREFLIGHT_READONLY_BROWSER_ENABLED==='true'&&
+ const notificationPreviewLogin=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&
+  String(req.headers.host||'').toLowerCase()===notificationPreviewHost&&
+  req.method==='POST'&&writerPath==='/auth/dev-login';
+ if(notificationPreviewLogin||(runtime.isDev&&process.env.AMS_DEV_PREFLIGHT_READONLY_BROWSER_ENABLED==='true'&&
     [preflightHost,recoveryHost].includes(String(req.headers.host||'').toLowerCase())&&
-    req.method==='POST'&&preflightAuthRoutes.has(writerPath)){
+    req.method==='POST'&&preflightAuthRoutes.has(writerPath))){
   const expectedPreflightOrigin='https://'+String(req.headers.host||'').toLowerCase();
   const requestOrigin=String(req.headers.origin||'');
   // The login HTML deliberately uses Referrer-Policy: no-referrer.

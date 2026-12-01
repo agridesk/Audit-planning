@@ -66,6 +66,7 @@ cloudrun/transport-proof/server-r15.js
   Manager portal API; DEV overview now reads System_Config instead of Notification_Settings, including sender identity and overlap diagnostics. Notification_Settings is not fetched by the overview. Verify other consumers separately.
 cloudrun/transport-proof/notification-overview-20.mjs
   Read-only overview aggregation; setting counts are inventory, not authoritative configuration.
+  The source change reads up to 49,999 queue rows using summary columns and only the latest 20 FAILED error cells, returning categories rather than raw errors. At 50,000 rows it fails closed. This does not repair queue entries or eliminate GAS writes. The regular live DEV page retains its deployed behavior until promotion; candidate deployment and verification are separate.
 cloudrun/transport-proof/notifications-gas-contract-20-test.mjs
   Regression/contract checks.
 

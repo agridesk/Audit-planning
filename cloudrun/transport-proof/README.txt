@@ -29,6 +29,7 @@ Runtime
 - Rollback preparation: preserve the previous DEV revision and traffic mapping. Do not route traffic or switch readers back to Sheets unless the operator has authorized that change and verified that the Sheets projection is complete and current; disabling a Firestore flag alone does not establish parity or safely undo migrated data.
 - Cloud Run service identity has DEV spreadsheet Editor access for controlled server-side writes.
 - PROD is not configured and must not be touched.
+- Notifications overview source reads a bounded 50,000-row queue summary and redacts failure details to categories; it fails closed at the limit. The regular live DEV page retains its deployed behavior until a revision containing this change is promoted. The dedicated notification-overview-20261201 tag is fenced to the overview, health reads and DEV login; candidate deployment and verification are separate operations.
 
 Required environment
 DEV_SSOT_SPREADSHEET_ID = DEV Audit Management spreadsheet ID

@@ -52,6 +52,14 @@ export function canonicalDevEntry20({isDev,service,host,method,url,taggedPreflig
  const path=String(url||'/');
  if(!path.startsWith('/')||path.startsWith('//'))
   return {action:'REJECT',status:400};
+ if(requestHost==='notification-overview-20261201---'+canonical){
+  const route=path.split('?')[0];
+  const reads=new Set(['/','/notifications-manager-20',
+   '/api/v1/notifications-manager-20/overview','/api/v1/manager/runtime-readiness',
+   '/api/v1/planning/atomic-write-health']);
+  if((verb==='GET'&&reads.has(route))||(verb==='POST'&&route==='/auth/dev-login'))return {action:'PASS'};
+  return {action:'REJECT',status:421};
+ }
  // The exact preflight tag can serve a read-only browser acceptance session,
  // but only on an explicitly opted-in revision. This is never a second
  // writable DEV environment and does not change canonical writer authority.

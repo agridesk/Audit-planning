@@ -51,3 +51,22 @@ console.log('Canonical AMS DEV URL: tagged previews redirect; writes fail closed
 
 assert.deepEqual(canonicalDevEntry20({...base,host:'r1-recovery---'+canonical,method:'GET',url:'/manager/atomic-composition-login'}),{action:'PASS'});
 assert.deepEqual(canonicalDevEntry20({...base,host:'r1-recovery---'+canonical,method:'POST',url:'/api/v1/planning/direct-commit'}),{action:'REJECT',status:421});
+
+const notificationPreview='notification-overview-20261201---'+canonical;
+for(const url of ['/','/notifications-manager-20','/api/v1/notifications-manager-20/overview',
+ '/api/v1/manager/runtime-readiness','/api/v1/planning/atomic-write-health']){
+ assert.deepEqual(canonicalDevEntry20({...base,host:notificationPreview,method:'GET',url:url+'?test=1'}),{action:'PASS'});
+}
+assert.deepEqual(canonicalDevEntry20({...base,host:notificationPreview,method:'POST',url:'/auth/dev-login'}),{action:'PASS'});
+for(const [method,url] of [
+ ['GET','/api/v1/manager/open'],['GET','/auth/otp/request'],['HEAD','/'],
+ ['POST','/api/v1/notifications-manager-20/events'],['POST','/api/v1/notifications-manager-20/rules'],
+ ['POST','/api/v1/notifications-manager-20/cb-settings'],['POST','/api/v1/notifications-manager-20/dev-mode'],
+ ['POST','/api/v1/notifications-manager-20/send-test'],['POST','/api/v1/notifications-manager-20/preview'],
+ ['POST','/auth/otp/request'],['POST','/auth/logout'],['DELETE','/auth/dev-login']
+])assert.deepEqual(canonicalDevEntry20({...base,host:notificationPreview,method,url}),{action:'REJECT',status:421});
+assert.deepEqual(canonicalDevEntry20({...base,host:'other-'+notificationPreview,method:'GET',url:'/notifications-manager-20'}),{
+ action:'REDIRECT',status:302,location:'https://'+canonical+'/notifications-manager-20'
+});
+assert.deepEqual(canonicalDevEntry20({...base,service:'other-service',host:notificationPreview,method:'POST',url:'/business'}),{action:'PASS'});
+assert.deepEqual(canonicalDevEntry20({...base,isDev:false,host:notificationPreview,method:'POST',url:'/business'}),{action:'PASS'});

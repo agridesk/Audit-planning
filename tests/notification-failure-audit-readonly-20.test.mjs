@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {auditDevNotificationFailures20} from '../.github/scripts/ams-dev-notification-failure-audit.mjs';
+import {auditDevNotificationFailures20,notificationSourceErrors20} from '../.github/scripts/ams-dev-notification-failure-audit.mjs';
 
 const headers=['TimestampCreated','Status','Type','Recipient','Audit ID','Company','Subject',
  'Body','Attempts','LastError','PayloadHash','TimestampSent','Reserved'];
@@ -84,6 +84,30 @@ const inheritedReport=await auditDevNotificationFailures20({
  getToken:async()=> 'synthetic-token',fetchImpl:inheritedName.fetchImpl,knownReferences:new Set(['toString'])
 });
 assert.equal(inheritedReport.missingReferences.toString,1);
+const sourceErrors=notificationSourceErrors20('NotificationFixture.js',[
+ "throw new Error('Real notification delivery blocked in DEV.' + ' event=' + sensitiveRecipient);",
+ "throw Error('CB_NOTIFICATION_SOURCE_LIMIT');",
+ "throw Error('It\\'s a fixed diagnostic error.');",
+ "throw Error('short');"
+].join('\n'));
+assert.equal(sourceErrors.length,3);
+const sourceFixture=fixture({rows:[
+ queueRow('FAILED','AUDIT_ACCEPTED','Error: Real notification delivery blocked in DEV. event=private@example.test'),
+ queueRow('FAILED','AUDIT_ACCEPTED','Error: CB_NOTIFICATION_SOURCE_LIMIT'),
+ queueRow('FAILED','AUDIT_ACCEPTED',"Error: It's a fixed diagnostic error. private@example.test"),
+ queueRow('FAILED','AUDIT_ACCEPTED','Error: PlanningToClientDigest refused partial digest: [{"company":"private@example.test","missing":["mpsNumber","private@example.test","mpsNumber"]}]'),
+ queueRow('FAILED','AUDIT_ACCEPTED','Error: PlanningToClientDigest refused partial digest: truncated private@example.test')
+]});
+const sourceReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',
+ fetchImpl:sourceFixture.fetchImpl,sourceErrors});
+assert.deepEqual({...sourceReport.sourceErrorMatches},{
+ 'NotificationFixture.js:1':1,'NotificationFixture.js:2':1,'NotificationFixture.js:3':1
+});
+assert.equal(sourceReport.unmatchedSourceErrors,2);
+assert.deepEqual({...sourceReport.rendererMissingFields},{mpsNumber:1,OTHER_FIELD:1});
+assert.equal(sourceReport.rendererDetailsUnparseable,1);
+assert.equal(sourceReport.failureGroups.reduce((total,group)=>total+group.rows,0),5);
+assert.doesNotMatch(JSON.stringify(sourceReport),/private@example|Real notification delivery blocked|fixed diagnostic error/);
 const withinLimit=fixture({syntheticRows:49999});
 const withinLimitReport=await auditDevNotificationFailures20({getToken:async()=> 'synthetic-token',fetchImpl:withinLimit.fetchImpl});
 assert.equal(withinLimitReport.scannedRows,49999);

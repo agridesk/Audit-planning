@@ -1816,6 +1816,7 @@ function toISODate_(d){
           (ctx.auditors || []).forEach(function(x){
             var opt = document.createElement("option");
             opt.value = String(x.email || "").trim();
+            opt.dataset.auditorUid = String(x.auditorUid || x.auditorId || "").trim();
             opt.textContent = (x.name || '') + " (" + (x.email || '') + ")" + __mp_rotSuffix_(x);
             if (x.ineligible || x.hardBlockQualification) {
               opt.disabled = true;
@@ -2361,6 +2362,7 @@ if(!res || !res.success){
         (res.auditors||[]).forEach(x=>{
           const opt=document.createElement("option");
           opt.value=String(x.email||"").trim();
+          opt.dataset.auditorUid=String(x.auditorUid||x.auditorId||"").trim();
           opt.textContent = x.name + " (" + x.email + ")" + formatRotationOptionSuffix_(x);
           sel.appendChild(opt);
         });
@@ -4204,6 +4206,8 @@ async function savePlanning(){
         const payload = {
           auditorName: auditorSel.options[auditorSel.selectedIndex].text.split(" (")[0],
           auditorEmail: auditorSel.value,
+          auditorUid: String(auditorSel.options[auditorSel.selectedIndex].dataset.auditorUid||'').trim(),
+          sourceRevision: String(ctx.audit.sourceRevision||'').trim(),
           blocks: blocks,
           comment: document.getElementById("comment").value,
           actorEmail: (function(){
@@ -4239,7 +4243,7 @@ async function savePlanning(){
             // Success only on an explicit, complete confirmation from the server.
             if(!res || res.success!==true || !String(res.newStatus||'').trim()){
               resetSaveUi_();
-              var __definiteFailure = !!(res && (res.success===false || res.ok===false));
+              var __definiteFailure = !!(res && res.outcomeUnconfirmed!==true && (res.success===false || res.ok===false));
               await v5ShowError_(__definiteFailure
                 ? "Save failed: "+(res.message || res.error || "unknown")
                 : "Save outcome unconfirmed (no valid server confirmation). Reopen the Planning Toolkit from the grid to verify the audit status before saving again.");
@@ -4285,7 +4289,8 @@ async function savePlanning(){
           }catch(err){
             clearTimeout(__saveWatchdog);
             resetSaveUi_();
-            await v5ShowError_("Save failed: "+(err && err.message ? err.message : "unknown"));
+            await v5ShowError_("Save outcome unconfirmed: "+(err && err.message ? err.message : "unknown")+
+              ". Reopen the Planning Toolkit from the grid to verify the audit status before saving again.");
           }
         }
 
@@ -4340,12 +4345,14 @@ async function savePlanning(){
               });
               if(askApply){
                 try{
-                  await v5GasCall_('v5_applyExtension', auditId);
+                  await v5GasCall_('v5_applyExtension', auditId, {planningPreSave:true});
                   await doSaveWithHoursCheck();
                   return;
                 }catch(e){
                   resetSaveUi_();
-                  await v5ShowError_("Planning window hard block: extension could not be applied, planning cannot be saved outside expiry.");
+                  await v5ShowError_(String(e && e.message || e).includes('PLANNING_GAS_BRIDGE_EXTENSION_REQUIRES_SEPARATE_ACTION')
+                    ? "Apply the extension separately, then reopen the Planning Toolkit before saving."
+                    : "Planning window hard block: extension could not be applied, planning cannot be saved outside expiry.");
                   return;
                 }
               }

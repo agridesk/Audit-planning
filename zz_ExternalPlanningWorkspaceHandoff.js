@@ -142,6 +142,7 @@ function ExternalPlanningWorkspaceHandoff_verify_(p) {
     mode:mode === 'commit' ? 'commit' : (mode === 'rotation' ? 'rotation' : 'open'),
     auditorEmail:auditorEmail,
     planningPayloadJson:planningPayloadJson,
+    commitSignature:mode === 'commit' ? supplied : '',
     selectedAuditIds:selectedAuditIds,
     selectionMode:selectionMode
   };
@@ -167,6 +168,9 @@ function ExternalPlanningWorkspaceHandoff_prewarm_(auditId) {
 }
 
 function ExternalPlanningWorkspaceHandoff_commit_(identity) {
+  if (!identity || identity.ok !== true || identity.mode !== 'commit' || identity.role !== 'Manager') {
+    return { success:false, error:'HANDOFF_IDENTITY_REQUIRED' };
+  }
   if (typeof saveManagerPlanning !== 'function') {
     return { success:false, error:'CANONICAL_PLANNING_OWNER_UNAVAILABLE', message:'saveManagerPlanning is unavailable' };
   }
@@ -174,6 +178,9 @@ function ExternalPlanningWorkspaceHandoff_commit_(identity) {
   var body = {};
   try { body = JSON.parse(String(identity.planningPayloadJson || '{}')); }
   catch (eJson) { return { success:false, error:'PLANNING_PAYLOAD_BAD_JSON', message:'Invalid planning payload JSON' }; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { success:false, error:'PLANNING_PAYLOAD_BAD_JSON' };
+  }
 
   var auditId = String(identity.auditId || '').trim();
   var auditorEmail = String(body.auditorEmail || '').trim().toLowerCase();
@@ -181,7 +188,15 @@ function ExternalPlanningWorkspaceHandoff_commit_(identity) {
   var blocks = Array.isArray(body.blocks) ? body.blocks : [];
   var comment = String(body.comment || '').trim();
 
-  if (!auditId || !auditorEmail || !blocks.length) {
+  var firestoreBridgeEnabled = false;
+  try {
+    firestoreBridgeEnabled = typeof V5_planningFirestoreBridgeEnabled_ === 'function' &&
+      V5_planningFirestoreBridgeEnabled_();
+  } catch (bridgeFlagError) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_FLAG_READ_FAILED',
+      message:String(bridgeFlagError && bridgeFlagError.message || bridgeFlagError).slice(0,120) };
+  }
+  if (!auditId || (!firestoreBridgeEnabled && !auditorEmail) || !blocks.length) {
     return { success:false, error:'PLANNING_REQUIRED_FIELDS_MISSING', message:'auditId, auditorEmail and blocks are required' };
   }
   var payload = {
@@ -207,13 +222,22 @@ function ExternalPlanningWorkspaceHandoff_commit_(identity) {
   var started = Date.now();
   var saved;
   try {
-    saved = saveManagerPlanning(auditId, payload);
+    if (firestoreBridgeEnabled) {
+      saved = V5_saveManagerPlanningFirestoreBridge_(auditId, payload, identity);
+    } else {
+      saved = saveManagerPlanning(auditId, payload);
+    }
   } catch (eSave) {
-    return { success:false, error:'CANONICAL_PLANNING_SAVE_THROW', message:String(eSave && eSave.message ? eSave.message : eSave), totalMs:Date.now()-started };
+    return { success:false, error:'CANONICAL_PLANNING_SAVE_THROW',
+      outcomeUnconfirmed:firestoreBridgeEnabled,
+      message:firestoreBridgeEnabled ?
+        'Save outcome unconfirmed. Verify the audit status before saving again.' :
+        String(eSave && eSave.message ? eSave.message : eSave),
+      totalMs:Date.now()-started };
   }
   var bridgeMs = Date.now() - started;
   if (!saved || saved.success !== true) return saved || { success:false, error:'EMPTY_SAVE_RESULT', totalMs:bridgeMs };
-  return {
+  var receipt = {
     success:true,
     auditId:auditId,
     newStatus:String(saved.newStatus || (saved.statusTransition && saved.statusTransition.afterStatus) || ''),
@@ -228,6 +252,16 @@ function ExternalPlanningWorkspaceHandoff_commit_(identity) {
     debugTimingJson:saved.debugTiming ? JSON.stringify(saved.debugTiming) : '',
     notificationQueued:!!(saved.notificationBridge && saved.notificationBridge.success)
   };
+  if (firestoreBridgeEnabled) {
+    receipt.authority = saved.authority;
+    receipt.projection = saved.projection;
+    receipt.operationId = saved.operationId;
+    receipt.idempotent = saved.idempotent === true;
+    receipt.notificationQueued = saved.projection === 'PROJECTED';
+    receipt.postCommitRepairRequired = saved.postCommitRepairRequired === true;
+    receipt.postCommitRepairReason = String(saved.postCommitRepairReason || '');
+  }
+  return receipt;
 }
 
 function ExternalPlanningWorkspaceHandoff_render_(identity) {

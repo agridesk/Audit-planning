@@ -485,6 +485,7 @@ function _mp_lookupAuditorBasic_(ss, key){
   var idxActive = _mp_findHeaderIdxCI_(hdr, ['Active','Is active']);
   var idxRole   = _mp_findHeaderIdxCI_(hdr, ['Role','Function']);
   var idxBW     = _mp_findHeaderIdxCI_(hdr, ['Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays']);
+  var idxUid    = _mp_findHeaderIdxCI_(hdr, ['Auditor_UID','Auditor UID','AuditorUID']);
 
   if (idxName < 0 && idxEmail < 0) return { found:false };
 
@@ -502,7 +503,8 @@ function _mp_lookupAuditorBasic_(ss, key){
         email: em,
         blockedWeekdays: (idxBW>=0) ? String(row[idxBW]||'').trim() : '',
         active: (idxActive>=0) ? _mp_isYes_(row[idxActive]) : null,
-        role: (idxRole>=0) ? String(row[idxRole]||'').trim() : ''
+        role: (idxRole>=0) ? String(row[idxRole]||'').trim() : '',
+        auditorUid: (idxUid>=0) ? String(row[idxUid]||'').trim() : ''
       };
     }
   }
@@ -560,7 +562,10 @@ function _mp_getEligibleAuditorsList_(ss, requiredScopes, preassignedName, audit
 
     if (__d35_auditId && typeof elig_cacheRead_ === 'function') {
       var __d35_hit = elig_cacheRead_(__d35_cacheCtx);
-      if (__d35_hit && Array.isArray(__d35_hit.auditors)) {
+      if (__d35_hit && Array.isArray(__d35_hit.auditors) &&
+          __d35_hit.auditors.every(function(auditor){
+            return auditor && Object.prototype.hasOwnProperty.call(auditor, 'auditorUid');
+          })) {
         return __d35_hit;
       }
     } else {
@@ -603,6 +608,7 @@ function _mp_getEligibleAuditorsList_(ss, requiredScopes, preassignedName, audit
   var idxActive = _mp_findHeaderIdxCI_(hdr, ['Active','Is active']);
   var idxRole   = _mp_findHeaderIdxCI_(hdr, ['Role','Function']);
   var idxBW     = _mp_findHeaderIdxCI_(hdr, ['Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays']);
+  var idxUid    = _mp_findHeaderIdxCI_(hdr, ['Auditor_UID','Auditor UID','AuditorUID']);
 
   if (idxName < 0 || idxEmail < 0 || idxActive < 0 || idxRole < 0) {
     return { auditors:[], meta:{ build:'d22_3S_CANONICAL_OWNER', requiredScopes:required, note:'Auditors headers missing (Name/E-mail/Active/Role)' } };
@@ -687,6 +693,7 @@ function _mp_getEligibleAuditorsList_(ss, requiredScopes, preassignedName, audit
     out.push({
       name: name,
       email: email,
+      auditorUid: (idxUid >= 0) ? String(row[idxUid] || '').trim() : '',
       blockedWeekdays: (idxBW >= 0) ? String(row[idxBW] || '').trim() : '',
       isPreassigned: isPre,
       softBlockRotation: soft,

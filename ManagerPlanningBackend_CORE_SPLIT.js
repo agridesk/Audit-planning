@@ -520,6 +520,7 @@ function getPlanningContextV5(auditId) {
       slotTemplates: companyConstraints.slotTemplates || null,
       audit:{
         auditId: auditId,
+        sourceRevision: V5_planningBridgeSourceRevision_(sh, rowIndex, hdr, auditId),
         companyUid: _mp_safeStr_(companyConstraints.companyUid || companyUid),
         company: auditCompany,
         location: auditLoc,
@@ -738,6 +739,150 @@ function __mp_resolveManagerNotificationRecipientForAudit_(auditId) {
   return '';
 }
 
+function V5_planningFirestoreBridgeEnabled_() {
+  return typeof V5_ENTRY_isDevEnv_ === 'function' && V5_ENTRY_isDevEnv_() === true &&
+    PropertiesService.getScriptProperties().getProperty('AMS_DEV_FIRESTORE_PLANNING_GAS_BRIDGE_ENABLED') === 'true';
+}
+
+function V5_planningBridgeSourceRevision_(sheet, rowNumber, headers, auditId) {
+  if (!V5_planningFirestoreBridgeEnabled_()) return '';
+  if (!sheet || rowNumber < 2 || !headers.length) throw new Error('PLANNING_GAS_BRIDGE_SOURCE_ROW_REQUIRED');
+  var row = sheet.getRange(rowNumber, 1, 1, headers.length).getDisplayValues()[0];
+  function key(value) { return String(value || '').trim().toLowerCase().replace(/\s+/g, '_'); }
+  function cell(aliases) {
+    for (var a = 0; a < aliases.length; a++) {
+      for (var h = 0; h < headers.length; h++) {
+        if (key(headers[h]) === key(aliases[a])) return String(row[h] || '').trim();
+      }
+    }
+    return '';
+  }
+  var id = cell(['Audit ID','Audit_ID','AuditId','Audit Id']);
+  if (id !== auditId) throw new Error('PLANNING_GAS_BRIDGE_SOURCE_ROW_CHANGED');
+  var fields = [id, cell(['Status']), cell(['Assigned to','Assigned auditor','Auditor']),
+    cell(['Planning JSON','Planning_JSON']), cell(['Last decision timestamp']), cell(['Status since'])];
+  var uid = cell(['Auditor_UID','Assigned_Auditor_UID']);
+  if (uid) fields.push(uid);
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, fields.join('|'), Utilities.Charset.UTF_8)
+    .map(function(byte){ return ('0' + ((byte + 256) % 256).toString(16)).slice(-2); }).join('').slice(0,24);
+}
+
+function V5_saveManagerPlanningFirestoreBridge_(auditId, payload, signedHandoff) {
+  var started = Date.now();
+  if (typeof V5_ENTRY_isDevEnv_ !== 'function' || V5_ENTRY_isDevEnv_() !== true) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_DEV_ONLY' };
+  }
+  var props = PropertiesService.getScriptProperties();
+  var endpoint = String(props.getProperty('AMS_DEV_FIRESTORE_PLANNING_BRIDGE_URL') || '').trim().replace(/\/+$/, '');
+  var bridgeKey = String(props.getProperty('AMS_EXTERNAL_WRITE_BRIDGE_KEY') || '').trim();
+  var callerEmail = '';
+  if (signedHandoff) {
+    if (typeof ExternalPlanningWorkspaceHandoff_verify_ !== 'function' || signedHandoff.mode !== 'commit') {
+      return { success:false, error:'PLANNING_GAS_BRIDGE_SIGNED_CALLER_INVALID' };
+    }
+    var verified = ExternalPlanningWorkspaceHandoff_verify_({
+      mode:'commit', email:signedHandoff.email, role:signedHandoff.role, auditId:signedHandoff.auditId,
+      exp:signedHandoff.expMs, signature:signedHandoff.commitSignature,
+      planningPayload:signedHandoff.planningPayloadJson
+    });
+    if (!verified || verified.ok !== true || verified.auditId !== auditId) {
+      return { success:false, error:'PLANNING_GAS_BRIDGE_SIGNED_CALLER_INVALID',
+        detail:String(verified && verified.error || 'AUDIT_ID_MISMATCH') };
+    }
+    try { payload = JSON.parse(verified.planningPayloadJson); } catch (signedPayloadError) {
+      return { success:false, error:'PLANNING_GAS_BRIDGE_SIGNED_PAYLOAD_INVALID' };
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { success:false, error:'PLANNING_GAS_BRIDGE_SIGNED_PAYLOAD_INVALID' };
+    }
+    callerEmail = V5_normalizeEmail_(verified.email);
+  } else {
+    try { callerEmail = V5_normalizeEmail_(Session.getActiveUser().getEmail()); } catch (identityError) {
+      return { success:false, error:'PLANNING_GAS_BRIDGE_CALLER_IDENTITY_REQUIRED' };
+    }
+  }
+  if (!callerEmail) return { success:false, error:'PLANNING_GAS_BRIDGE_CALLER_IDENTITY_REQUIRED' };
+  if (endpoint !== 'https://ams-fase12-dev-zwtcar7xpa-ew.a.run.app' &&
+      endpoint !== 'https://ams-fase12-dev-510075419067.europe-west1.run.app') {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_ENDPOINT_INVALID' };
+  }
+  if (bridgeKey.length < 16) return { success:false, error:'PLANNING_GAS_BRIDGE_KEY_UNAVAILABLE' };
+  var auditorUid = String(payload.auditorUid || '').trim();
+  if (!auditorUid) return { success:false, error:'PLANNING_GAS_BRIDGE_AUDITOR_UID_REQUIRED' };
+  var sourceRevision = String(payload.sourceRevision || '').trim();
+  if (!/^[a-f0-9]{24}$/.test(sourceRevision)) return { success:false, error:'PLANNING_GAS_BRIDGE_SOURCE_REVISION_REQUIRED' };
+  if ((payload.composition !== undefined && String(payload.composition).toUpperCase() !== 'SINGLE') ||
+      payload.visitAuditIds !== undefined || payload.visitMembers !== undefined || payload.scopeAllocations !== undefined) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_COMPOSITION_UNSUPPORTED' };
+  }
+  if (!Array.isArray(payload.blocks) || payload.blocks.length < 1 || payload.blocks.length > 10 ||
+      payload.blocks.some(function(block){ return !block || typeof block !== 'object' || Array.isArray(block); })) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_BLOCKS_REQUIRED' };
+  }
+  var blocks = (Array.isArray(payload.blocks) ? payload.blocks : []).map(function(block){
+    return {
+      date:V5_normDateISO_Strict_(block.date),
+      start:V5_minutesToHHMM_(V5_timeToMinutes_(block.start)),
+      end:V5_minutesToHHMM_(V5_timeToMinutes_(block.end)),
+      executionType:String(block.executionType || block.workType || 'ONSITE').toUpperCase(),
+      execLoc:String(block.execLoc || block.executionLocation || block.location || '').trim(),
+      slotComment:String(block.slotComment || block.comment || '').trim()
+    };
+  });
+  if (blocks.some(function(block){ return !block.date || !block.start || !block.end; })) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_BLOCKS_REQUIRED' };
+  }
+  var request = {
+    actorEmail:callerEmail,
+    planning:{
+      auditId:auditId,
+      auditorUid:auditorUid,
+      sourceRevision:sourceRevision,
+      blocks:blocks,
+      composition:'SINGLE'
+    }
+  };
+  var response;
+  try {
+    response = UrlFetchApp.fetch(endpoint + '/api/v1/planning/gas-commit', {
+      method:'post',
+      contentType:'application/json',
+      headers:{'x-ams-bridge-key':bridgeKey},
+      payload:JSON.stringify(request),
+      muteHttpExceptions:true,
+      followRedirects:false
+    });
+  } catch (fetchError) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_REQUEST_FAILED',
+      outcomeUnconfirmed:true, message:'Save outcome unconfirmed. Reopen the Planning Toolkit from the grid to verify before saving again.' };
+  }
+  var status = response.getResponseCode();
+  var result = null;
+  try { result = JSON.parse(response.getContentText() || '{}'); } catch (parseError) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_RESPONSE_INVALID', httpStatus:status,
+      outcomeUnconfirmed:true, message:'Save outcome unconfirmed. Reopen the Planning Toolkit from the grid to verify before saving again.' };
+  }
+  if (status < 200 || status >= 300 || !result || result.success !== true ||
+      result.newStatus !== 'Approved' || result.auditId !== auditId ||
+      result.authority !== 'FIRESTORE' || result.projection !== 'PROJECTED' ||
+      !/^[a-f0-9]{64}$/.test(String(result.operationId || ''))) {
+    return {
+      success:false,
+      error:String(result && (result.error || result.message) || 'PLANNING_GAS_BRIDGE_COMMIT_FAILED').slice(0,160),
+      httpStatus:status,
+      outcomeUnconfirmed:!!(result && result.outcomeUnconfirmed) || status >= 500 || (status >= 200 && status < 300),
+      message:'Save not confirmed: ' + String(result && result.error || status).slice(0,100) +
+        ((result && result.outcomeUnconfirmed) || status >= 500 || (status >= 200 && status < 300) ?
+          '. Reopen the Planning Toolkit from the grid to verify before saving again.' : '')
+    };
+  }
+  try { V5_invalidateToolkitCachesAfterAuditRowMutation_(auditId, result.assignedTo || ''); } catch (cacheError) {
+    result.cacheInvalidationWarning = String(cacheError && cacheError.message || cacheError).slice(0,120);
+  }
+  result.totalMs = Date.now() - started;
+  return result;
+}
+
 function saveManagerPlanning(auditId, payload) {
   // GATE J (20260502): do NOT reset exec cache here. openFast just primed
   // it with 'Audit planning' data; the inline companyConstraints check and
@@ -760,6 +905,14 @@ function saveManagerPlanning(auditId, payload) {
   auditId = String(auditId || '').trim();
   if (!payload || typeof payload !== 'object') payload = {};
   if (!auditId) return { success:false, message:'Missing auditId' };
+  var __firestoreBridgeEnabled = false;
+  try {
+    __firestoreBridgeEnabled = V5_planningFirestoreBridgeEnabled_();
+  } catch (__bridgeFlagError) {
+    return { success:false, error:'PLANNING_GAS_BRIDGE_FLAG_READ_FAILED',
+      message:String(__bridgeFlagError && __bridgeFlagError.message || __bridgeFlagError).slice(0,120) };
+  }
+  if (__firestoreBridgeEnabled) return V5_saveManagerPlanningFirestoreBridge_(auditId, payload);
 
   // AMS-01 external save: request-scoped execution cache starts clean already;
   // do not reset it again before the canonical save path.
@@ -1814,6 +1967,7 @@ function _mp_getAuditorsList_() {
   var idxEmail  = _mp_findCol_(hdr, ["Email","E-mail","E-mail address","Auditor Email","Auditor_Email"]);
   var idxActive = _mp_findCol_(hdr, ["Active","active"]);
   var idxRole   = _mp_findCol_(hdr, ["Role","role","Function"]);
+  var idxUid    = _mp_findCol_(hdr, ["Auditor_UID","Auditor UID","AuditorUID"]);
   var idxBlocked = _mp_findCol_(hdr, ["Blocked weekdays","Default blocked weekdays","Default blocked days","Blocked weekdays (default)"]);
 
   if (idxName < 0 || idxEmail < 0) return res;
@@ -1839,6 +1993,7 @@ function _mp_getAuditorsList_() {
     res.push({
       name:  String(name),
       email: String(email),
+      auditorUid: idxUid >= 0 ? String(row[idxUid] || '').trim() : '',
       active: (idxActive >= 0 ? String(row[idxActive]||"").trim() : ""),
       blockedWeekdays: blocked
     });
@@ -2401,7 +2556,10 @@ function v5_getExpiryInfo(auditId) {
   };
 }
 
-function v5_applyExtension(auditId) {
+function v5_applyExtension(auditId, options) {
+  if (options && options.planningPreSave === true && V5_planningFirestoreBridgeEnabled_()) {
+    throw new Error('PLANNING_GAS_BRIDGE_EXTENSION_REQUIRES_SEPARATE_ACTION');
+  }
   var ctx = V5_getAuditRowForExtension_(auditId);
   if (!ctx.success) return ctx;
   var status = ctx.col.status >= 0 ? String(ctx.row[ctx.col.status] || '').trim() : '';
@@ -3653,7 +3811,9 @@ function _mp_fastOpenQualifiedCacheGet_(requiredScopes, preassignedName) {
     var raw = CacheService.getScriptCache().get(key);
     if (!raw) return null;
     var parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
+    if (!Array.isArray(parsed) || !parsed.every(function(auditor) {
+      return auditor && Object.prototype.hasOwnProperty.call(auditor, 'auditorUid');
+    })) return null;
     return parsed;
   } catch (e) {
     Logger.log('[MP_OPEN_QUAL_FAST_3S_R4] cache get failed: ' + e);
@@ -3895,6 +4055,7 @@ function getToolkitOpenLiteV5(auditId) {
       slotTemplates: companyConstraints.slotTemplates || null,
       audit: {
         auditId: auditId,
+        sourceRevision: V5_planningBridgeSourceRevision_(sh, rowIndex, hdr, auditId),
         companyUid: _mp_safeStr_(companyConstraints.companyUid || companyUid),
         company: auditCompany,
         location: auditLoc,
@@ -4777,6 +4938,7 @@ function getToolkitOpenFastV5(auditId, monthKey, opts) {
       auditors.push({
         name: nm,
         email: em,
+        auditorUid: String(obj.auditorUid || '').trim(),
         blockedWeekdays: String(obj.blockedWeekdays || '').trim(),
         isPreassigned: !!flags.isPreassigned,
         isSelected: !!flags.isSelected,
@@ -5144,6 +5306,7 @@ function getToolkitOpenFastV5(auditId, monthKey, opts) {
       slotTemplates: companyConstraints.slotTemplates || null,
       audit: {
         auditId: auditId,
+        sourceRevision: V5_planningBridgeSourceRevision_(sh, rowIndex, hdr, auditId),
         companyUid: _mp_safeStr_(companyConstraints.companyUid || companyUid),
         company: auditCompany,
         location: auditLoc,

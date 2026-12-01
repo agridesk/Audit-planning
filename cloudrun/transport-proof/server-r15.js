@@ -37,6 +37,7 @@ import {createPlanningDistributedGate} from './planning-distributed-gate-20.js';
 import {createPlanningOutboxReconciler} from './planning-outbox-reconciler-20.js';
 import {createPlanningAtomicFirestoreStore} from './planning-atomic-firestore-store-20.js';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
+import {assertGasPlanningPreview20,normalizeGasPlanningRequest20,resolveGasPlanningManager20,resolveGasPlanningTarget20} from './planning-gas-bridge-20.mjs';
 import {createAtomicSelfPlanningService20} from './planning-atomic-self-planning-service-20.js';
 import {createAtomicExtensionService20} from './planning-atomic-extension-service-20.js';
 import {createAtomicConfigurationBridge20,atomicConfigurationRoutes20} from './planning-atomic-config-bridge-20.js';
@@ -63,6 +64,7 @@ import {buildPlanningValuesFromAudits20,compareManagerGridOutputs20,comparePlann
 import {executeSnapshotShapeUpgrades20,planSnapshotShapeUpgrades20} from './planning-snapshot-shape-upgrade-20.js';
 import {managerGridBuilder20,setFirestoreGridAuditSource20,setFirestoreGridReferenceSource20} from './planning-grid-source-registry-20.js';
 import {createGridReferenceSource20,createReferenceTablesFirestoreStore20,createVersionedReferenceTableReader20} from './reference-tables-firestore-20.js';
+import {createPlanningFirestoreRoster20} from './planning-firestore-roster-20.js';
 import {createReferenceTablesGateway20} from './reference-tables-gateway-20.js';
 import {createAuditPlanningWriteGuard20} from './audit-planning-write-guard-20.js';
 import {createPlanningGlobalClaimsParity} from './planning-global-claims-parity-20.js';
@@ -206,6 +208,12 @@ if(compositionWriteRequested&&(!runtime.isDev||!planningAtomicEnabled||
 const planningAtomicPrepEnabled=runtime.isDev&&process.env.AMS_DEV_ATOMIC_PREFLIGHT_ENABLED==='true';
 validatePlanningAtomicRuntime20({enabled:planningAtomicEnabled,legacyWriterRetired:process.env.AMS_GAS_LIFECYCLE_WRITER_RETIRED_VERIFIED==='true',managerOwnerShared:process.env.AMS_MANAGER_LIFECYCLE_OWNER_SHARED_VERIFIED==='true',backfillParityVerified:process.env.AMS_DEV_ATOMIC_BACKFILL_PARITY_VERIFIED==='true',liveWriterRouteParityVerified:process.env.AMS_DEV_ATOMIC_LIVE_WRITER_ROUTE_PARITY_VERIFIED==='true',otherAuthorityEnabled:planningAuthorityEnabled,deferredManagementRoutes:planningAtomicDeferredManagementRoutes20});
 const planningAtomicStore=(planningAtomicEnabled||planningAtomicPrepEnabled)?createPlanningAtomicFirestoreStore({projectId:project,getToken}):null;
+const planningFirestoreRoster20=planningAtomicEnabled||planningAtomicPrepEnabled?createPlanningFirestoreRoster20(
+ createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken}))):null;
+async function getPlanningRoster(){
+ if(!planningFirestoreRoster20)throw Error('PLANNING_FIRESTORE_UID_ROSTER_NOT_ENABLED');
+ return planningFirestoreRoster20.list();
+}
 // Manager Grid reads Firestore instead of Sheets only with this explicit DEV flag; r4 falls back to Sheets on any error.
 const gridFirestoreReadEnabled=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&
  process.env.AMS_DEV_FIRESTORE_GRID_READ_ENABLED==='true'&&Boolean(planningAtomicStore);
@@ -311,6 +319,35 @@ const planningAtomicProjector=planningAtomicEnabled?createPlanningSheetsWriteset
   if(gate.holder?.token!==gateToken||gate.holder.operationId!==operationId||gate.holder.state!=='ACTIVE')throw Error('PLANNING_ATOMIC_DISTRIBUTED_FENCE_LOST');
  }
 }):null;
+async function planningAtomicPreflight20({actor,body}){
+ const payload={...body,authorityPreflight:true};
+ let response;
+ if(actor?.gasPlanningBridge===true){
+  const key=String(process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY||'');
+  if(key.length<16||process.env.AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED!=='true')
+   throw Error('PLANNING_GAS_BRIDGE_NOT_CONFIGURED');
+  const roster=await getPlanningRoster(),manager=resolveGasPlanningManager20(roster,actor.email),
+   target=resolveGasPlanningTarget20(roster,body.auditorUid);
+  if(manager.auditorId!==actor.auditorId||target.email!==body.auditorEmail)
+   throw Error('PLANNING_GAS_BRIDGE_IDENTITY_CHANGED');
+  payload.auditorName=target.displayName;
+  response=await fetch('http://127.0.0.1:'+(port+9)+'/api/v1/internal/planning/direct-preflight',{
+   method:'POST',headers:{'content-type':'application/json','x-ams-bridge-key':key},
+   body:JSON.stringify({identity:{role:actor.role,email:actor.email,auditorId:actor.auditorId},body:payload}),
+   redirect:'manual'
+  });
+ }else{
+  response=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/planning/direct-commit',{
+   method:'POST',headers:{'content-type':'application/json',cookie:String(actor.cookie||'')},
+   body:JSON.stringify(payload),redirect:'manual'
+  });
+ }
+ const result=await response.json().catch(()=>null);
+ if(!response.ok||result?.success!==true||result?.authorityPreflight!==true)
+  throw Error('PLANNING_ATOMIC_BUSINESS_PREFLIGHT_FAILED_'+String(result?.error||response.status).slice(0,80));
+ if(actor?.gasPlanningBridge===true)assertGasPlanningPreview20(result,body);
+ return result;
+}
 const planningAtomicAppendProjector=planningAtomicEnabled?createPlanningSheetsAppendProjector({
  spreadsheetId:spreadsheet,getToken,fetchImpl:atomicProjectionFetch,verifyFence:async({operationId,gateToken})=>{
   const gate=await planningGlobalGate.read();
@@ -319,7 +356,8 @@ const planningAtomicAppendProjector=planningAtomicEnabled?createPlanningSheetsAp
 }):null;
 const planningAtomicCommands=planningAtomicEnabled?createPlanningAtomicCommandService({
  atomicStore:planningAtomicStore,gate:planningGlobalGate,availabilityService:service,
- hardGate:enforceAvailabilityHardGate20,projector:planningAtomicProjector,appendProjector:planningAtomicAppendProjector,roster:getRoster,
+ hardGate:enforceAvailabilityHardGate20,projector:planningAtomicProjector,appendProjector:planningAtomicAppendProjector,
+ roster:({actor,body})=>actor?.gasPlanningBridge===true||body?.auditorUid!==undefined?getPlanningRoster():getRoster(),
  postCommit:async({actor,body})=>{
   if(!conceptReservationsFirestoreEnabled)return {success:true,released:false,reason:'FIRESTORE_RESERVATION_CUTOVER_DISABLED'};
   const result=await conceptReservationStore.release({
@@ -330,14 +368,7 @@ const planningAtomicCommands=planningAtomicEnabled?createPlanningAtomicCommandSe
   return {success:result.released===true||alreadyFinal,released:result.released===true,reason:result.reason,
    repairRequired:result.released!==true&&!alreadyFinal};
  },
- preflight:async({actor,body})=>{
-  const r=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/planning/direct-commit',{
-   method:'POST',headers:{'content-type':'application/json',cookie:String(actor.cookie||'')},
-   body:JSON.stringify({...body,authorityPreflight:true}),redirect:'manual'});
-  const j=await r.json().catch(()=>null);
-  if(!r.ok||j?.success!==true||j?.authorityPreflight!==true)throw Error('PLANNING_ATOMIC_BUSINESS_PREFLIGHT_FAILED_'+String(j?.error||r.status).slice(0,80));
-  return j;
- }
+ preflight:planningAtomicPreflight20
 }):null;
 const planningAtomicConfigBridge=planningAtomicEnabled?createAtomicConfigurationBridge20({
  gate:planningGlobalGate,
@@ -1884,6 +1915,10 @@ http.createServer(async(req,res)=>{
    return;
   }
   const u=new URL(req.url||'/','http://localhost');
+  if(u.pathname==='/api/v1/internal/planning/direct-preflight'){
+   res.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});
+   res.end(JSON.stringify({success:false,error:'NOT_FOUND'}));return;
+  }
   const cutoverFreeze=devCutoverFreezeDecision20({
    isDev:runtime.isDev,
    freezeEnabled:process.env.AMS_DEV_CUTOVER_HTTP_WRITE_FREEZE_ENABLED==='true',
@@ -2517,6 +2552,59 @@ http.createServer(async(req,res)=>{
    planningCache.invalidate();
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify({...result,directCommit:true}));return;
+  }
+  if(req.method==='POST'&&u.pathname==='/api/v1/planning/gas-commit'){
+   if(!runtime.isDev||process.env.K_SERVICE!=='ams-fase12-dev'||
+    process.env.AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED!=='true'||!planningAtomicEnabled||!planningAtomicCommands){
+    res.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:'NOT_FOUND'}));return;
+   }
+   const expected=Buffer.from(String(process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY||'')),
+    supplied=Buffer.from(String(req.headers['x-ams-bridge-key']||''));
+   if(expected.length<16||supplied.length!==expected.length||!timingSafeEqual(expected,supplied)){
+    res.writeHead(403,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:'PLANNING_GAS_BRIDGE_FORBIDDEN'}));return;
+   }
+   let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536){
+    res.writeHead(413,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:'REQUEST_TOO_LARGE'}));return;
+   }}
+   let request;
+   try{request=JSON.parse(raw||'{}');}catch{
+    res.writeHead(400,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:'BAD_JSON'}));return;
+   }
+   let commitAttempted=false;
+   try{
+    const body=normalizeGasPlanningRequest20(request?.planning),
+     roster=await getPlanningRoster(),
+     actor={...resolveGasPlanningManager20(roster,request?.actorEmail),gasPlanningBridge:true};
+    resolveGasPlanningTarget20(roster,body.auditorUid);
+    commitAttempted=true;
+    const outcome=await planningAtomicCommands.commit({actor,body});
+    const receipt=await planningAtomicStore.readOutbox(outcome.operationId),snapshot=receipt?.snapshot;
+    if(receipt?.state!=='PROJECTED'||receipt.auditId!==body.auditId||
+     receipt.actorId!==actor.auditorId||receipt.auditorId!==body.auditorUid||
+     snapshot?.auditId!==body.auditId||snapshot.status!=='Approved'||!snapshot.assignedTo)
+     throw Error('PLANNING_GAS_BRIDGE_COMMIT_RECEIPT_UNCONFIRMED');
+    if(!Array.isArray(snapshot.blocks)||!snapshot.blocks.length||
+     snapshot.blocks.some(block=>!Number.isFinite(block.hours)||block.hours<=0||
+      !/^\d{4}-\d{2}-\d{2}$/.test(block.date)))
+     throw Error('PLANNING_GAS_BRIDGE_COMMIT_RECEIPT_UNCONFIRMED');
+    assertGasPlanningPreview20({success:true,authorityPreflight:true,auditId:body.auditId,
+     expectedSourceRevision:body.sourceRevision,canonicalSnapshot:snapshot},body);
+    planningCache.invalidate();
+    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({...outcome,newStatus:snapshot.status,assignedTo:snapshot.assignedTo,
+     planningJson:snapshot.planningJson,
+     plannedDates:[...new Set(snapshot.blocks.map(block=>block.date))].sort(),
+     plannedHours:Math.round(snapshot.blocks.reduce((sum,block)=>sum+block.hours,0)*100)/100,
+     directCommit:true,writeOwner:'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING'}));return;
+   }catch(error){
+    res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:String(error?.message||'PLANNING_GAS_BRIDGE_FAILED').slice(0,120),
+     outcomeUnconfirmed:commitAttempted}));return;
+   }
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/reconcile-outbox'){
    if(!planningOutboxReconciler){res.writeHead(404);res.end();return;}

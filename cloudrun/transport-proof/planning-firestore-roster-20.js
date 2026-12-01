@@ -1,0 +1,42 @@
+const normalize=x=>String(x??'').trim().toLowerCase().replace(/[\s_-]+/g,'');
+const activeValue=x=>['yes','true','1','active','x'].includes(String(x??'').trim().toLowerCase());
+function column(headers,...names){
+ const normalized=headers.map(normalize);
+ for(const name of names){
+  const index=normalized.indexOf(normalize(name));
+  if(index>=0)return index;
+ }
+ return -1;
+}
+
+/** Read the Firestore-backed Auditors reference table as the planning UID roster. */
+export function createPlanningFirestoreRoster20(readReferenceTable){
+ if(typeof readReferenceTable!=='function')throw Error('PLANNING_FIRESTORE_ROSTER_READER_INVALID');
+ return Object.freeze({
+  async list(){
+   const table=await readReferenceTable('auditors');
+   if(!Array.isArray(table?.headers)||!Array.isArray(table?.rows))
+    throw Error('PLANNING_FIRESTORE_ROSTER_SNAPSHOT_INVALID');
+   const uidColumn=column(table.headers,'Auditor UID','Auditor_UID','AuditorUID','UID','Auditor ID','AuditorID'),
+    emailColumn=column(table.headers,'E-mail','Email','E-mail address'),
+    nameColumn=column(table.headers,'Name','Auditor Name','Full Name','Display Name'),
+    roleColumn=column(table.headers,'Role','Function'),
+    activeColumn=column(table.headers,'Active','Is active');
+   if(uidColumn<0||emailColumn<0||roleColumn<0)
+    throw Error('PLANNING_FIRESTORE_ROSTER_SCHEMA_INVALID');
+   const all=table.rows.map(({key,cells})=>{
+    if(!Array.isArray(cells))throw Error('PLANNING_FIRESTORE_ROSTER_ROW_INVALID');
+    const auditorId=String(cells[uidColumn]??'').trim(),
+     email=String(cells[emailColumn]??'').trim().toLowerCase(),
+     role=String(cells[roleColumn]??'').trim().toLowerCase();
+    if(!auditorId||!email||!role||String(key??'').trim()!==auditorId)
+     throw Error('PLANNING_FIRESTORE_ROSTER_IDENTITY_INVALID');
+    return {auditorId,email,displayName:String((nameColumn>=0?cells[nameColumn]:null)||cells[emailColumn]||'').trim(),
+     role,active:activeColumn<0||activeValue(cells[activeColumn])};
+   });
+   if(new Set(all.map(x=>x.auditorId)).size!==all.length||new Set(all.map(x=>x.email)).size!==all.length)
+    throw Error('PLANNING_FIRESTORE_ROSTER_DUPLICATE_IDENTITY');
+   return all.filter(x=>x.active);
+  }
+ });
+}

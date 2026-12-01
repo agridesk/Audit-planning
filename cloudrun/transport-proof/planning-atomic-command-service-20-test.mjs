@@ -43,4 +43,33 @@ failAt='projection';
 await assert.rejects(()=>service.commit({actor,body:{...body,sourceRevision:'r2'}}),/TIMEOUT/);
 assert.equal(uncertain,3);assert.equal(activeLease.state,'UNCERTAIN');assert.equal(activeGate.state,'UNCERTAIN');
 assert.equal(writeCount,2);
+{
+ let email='first@example.test',leaseEmail='',projected=null,uidPreflights=0;
+ const uidStore={
+  async readOutbox(id){return projected?.operationId===id?projected:null;},
+  async readAudit(){return {revision:0,snapshot:{sourceRevision:'r1',headers,row:sourceRow}};},
+  async commit(x){projected={operationId:x.operationId,auditId:x.auditId,actorId:x.actorId,state:'PENDING'};return {revision:1};},
+  async markProjected(){projected.state='PROJECTED';}
+ };
+ const uidService=createPlanningAtomicCommandService({atomicStore:uidStore,gate:{
+  acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:async()=>{}
+ },availabilityService:{
+  acquirePlanningLease:async x=>{leaseEmail=x.auditorEmail;return {token:'lease',document:{}};},
+  releasePlanningLease:async()=>{},markPlanningLeaseUncertain:async()=>{}
+ },hardGate:()=>{},preflight:async({body:input})=>{
+  uidPreflights++;assert.equal(input.auditorUid,'uid-1');assert.equal(input.auditorEmail,email);
+  return {...preview,expectedSourceRevision:'r1',sourceRowBefore:sourceRow,canonicalSnapshot:{auditId:'audit-1',sourceRevision:'r2',headers}};
+ },projector,appendProjector,roster:async()=>[{role:'auditor',auditorId:'uid-1',email}]});
+ const uidBody={auditId:'audit-1',auditorUid:'uid-1',auditorEmail:'untrusted@example.test',sourceRevision:'r1',blocks};
+ await assert.rejects(()=>uidService.commit({actor,body:{...uidBody,auditorUid:''}}),/AUDITOR_UID_REQUIRED/);
+ await assert.rejects(()=>uidService.commit({actor,body:{...uidBody,auditorUid:'other'}}),/AUDITOR_UID_UNRESOLVED/);
+ failAt='';
+ const first=await uidService.commit({actor,body:uidBody});
+ assert.equal(leaseEmail,'first@example.test');
+ email='changed@example.test';
+ const replay=await uidService.commit({actor,body:{...uidBody,auditorEmail:'another-untrusted@example.test'}});
+ assert.equal(replay.operationId,first.operationId);
+ assert.equal(replay.idempotent,true);
+ assert.equal(uidPreflights,1);
+}
 console.log('Atomic command: Firestore commit before projection, replay and conservative timeout fencing passed');

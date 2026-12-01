@@ -746,7 +746,7 @@ function activeRoleEmails(values,role){if(!values.length)return[];const h=values
 function canonicalManagerRecipient(values){const emails=activeRoleEmails(values,'Manager');if(emails.length)return emails[0];throw new Error('MANAGER_APPROVAL_RECIPIENT_MISSING');}
 function candidates(audValues,catalog,required,pre){
   if(!audValues.length)return[];
-  const h=audValues[0],n=col(h,['Name','Auditor','Auditor name']),e=col(h,['E-mail','Email','E-mail address','Mail']),a=col(h,['Active','Is active']),r=col(h,['Role','Function']),bw=col(h,['Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays']);
+  const h=audValues[0],n=col(h,['Name','Auditor','Auditor name']),e=col(h,['E-mail','Email','E-mail address','Mail']),a=col(h,['Active','Is active']),r=col(h,['Role','Function']),bw=col(h,['Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays']),uid=col(h,['Auditor_UID','Auditor UID','AuditorUID']);
   const aliases=new Map();
   for(const s of catalog){
     const canonical=key(s.displayName||s.scopeCode||s.slotKey);
@@ -762,7 +762,7 @@ function candidates(audValues,catalog,required,pre){
       }
       return false;
     }))
-    .map(row=>({email:val(row,e).toLowerCase(),name:val(row,n),blockedWeekdays:val(row,bw),isPreassigned:[val(row,e).toLowerCase(),val(row,n).toLowerCase()].includes(clean(pre).toLowerCase()),rotationState:'DEFERRED',rotationWarning:null,performedCount:null,maxAllowed:null}))
+    .map(row=>({auditorUid:val(row,uid),email:val(row,e).toLowerCase(),name:val(row,n),blockedWeekdays:val(row,bw),isPreassigned:[val(row,e).toLowerCase(),val(row,n).toLowerCase()].includes(clean(pre).toLowerCase()),rotationState:'DEFERRED',rotationWarning:null,performedCount:null,maxAllowed:null}))
     .filter(x=>x.email)
     .sort((x,y)=>{if(x.isPreassigned!==y.isPreassigned)return x.isPreassigned?-1:1;return clean(x.name||x.email).localeCompare(clean(y.name||y.email));});
 }
@@ -2340,7 +2340,7 @@ function directPlanningCommit(identity,body){
     const catalog=scopeCatalog(vr[4]?.values||[]),audit=project(found,catalog,vr[1]?.values||[]),companyCtx=companyPlanningContext(vr[5]?.values||[],audit.companyUid,audit.company),allowedExecLocs=new Set((companyCtx.locations||[]).map(x=>clean(x.code||x.name)).filter(Boolean));if(requested.some(b=>b.executionType==='ONSITE'&&!allowedExecLocs.has(clean(b.execLoc))))throw new Error('PLANNING_EXECUTION_LOCATION_INVALID');
     const currentStatus=clean(audit.status).toUpperCase().replace(/[\s-]+/g,'_'),currentPlanning=blocks(found.row[col(found.h,['Planning JSON','PlanningJSON','Planning'])]),sameBlocks=currentPlanning.length===requested.length&&currentPlanning.every((b,i)=>dateOnly(b?.date)===requested[i].date&&clean(b?.start)===requested[i].start&&clean(b?.end)===requested[i].end&&clean(b?.executionType||b?.workType||'ONSITE').toUpperCase()===requested[i].executionType&&clean(b?.execLoc||b?.executionLocation||b?.location||'HQ')===clean(requested[i].execLoc||'HQ')&&clean(b?.slotComment||b?.comment)===clean(requested[i].slotComment)),currentAssigned=clean(found.row[col(found.h,['Assigned to','Assigned To','Assigned auditor','Assigned Auditor','Assigned'])]).toLowerCase();
     if(actorRole==='AUDITOR'){const assignedCanonical=directResolveAuditorEmail(vr[1]?.values||[],audit.assignedTo),preassignedCanonical=directResolveAuditorEmail(vr[1]?.values||[],audit.preassignedAuditor),owned=(assignedCanonical&&assignedCanonical===actorEmail)||(preassignedCanonical&&preassignedCanonical===actorEmail),freeSelfPlan=currentStatus==='PENDING_PLANNING'&&!assignedCanonical&&!preassignedCanonical;if(!audit.allowSelfPlanning||(!owned&&!freeSelfPlan))throw new Error('AUDITOR_SELF_PLANNING_NOT_AUTHORIZED');}
-    if(((actorRole==='MANAGER'&&currentStatus==='APPROVED')||(actorRole==='AUDITOR'&&currentStatus==='PENDING_APPROVAL'))&&currentAssigned===auditorEmail&&sameBlocks){
+    if(!authorityPreflight&&((actorRole==='MANAGER'&&currentStatus==='APPROVED')||(actorRole==='AUDITOR'&&currentStatus==='PENDING_APPROVAL'))&&currentAssigned===auditorEmail&&sameBlocks){
       const conceptReservationRelease=await releaseFirestoreReservation();
       return{success:true,idempotent:true,auditId,newStatus:actorRole==='MANAGER'?'Approved':'Pending Approval',assignedTo:auditorEmail,planningJson:clean(found.row[col(found.h,['Planning JSON','PlanningJSON','Planning'])]),totalMs:Date.now()-started,readMs,writeMs:0,sideEffectMs:0,sideEffectQueue:{success:true,skipped:true,reason:'IDEMPOTENT_REPLAY'},conceptReservationRelease,owner:actorRole==='MANAGER'?'CLOUD_RUN_DIRECT_SHEETS_MANAGER_PLAN':'CLOUD_RUN_DIRECT_SHEETS_AUDITOR_SELF_PLAN'};
     }
@@ -2778,6 +2778,26 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     }catch(e){
       return send(res,409,{ok:false,error:clean(e?.message||e)||'DIRECT_MANAGER_CANCEL_BLOCKED',detail:clean(e?.message||e)});
     }
+  }
+  if(u.pathname==='/api/v1/internal/planning/direct-preflight'&&req.method==='POST'){
+    if(process.env.AMS_RUNTIME_ENV!=='DEV'||process.env.K_SERVICE!=='ams-fase12-dev'||
+      process.env.AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED!=='true'||
+      process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED!=='true')
+      return send(res,404,{ok:false,error:'NOT_FOUND'});
+    if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress))
+      return send(res,403,{ok:false,error:'LOOPBACK_REQUIRED'});
+    if(!WRITE_KEY)return send(res,503,{ok:false,error:'WRITE_BRIDGE_NOT_CONFIGURED'});
+    const supplied=clean(req.headers['x-ams-bridge-key']);
+    if(!supplied||!safeEq(supplied,WRITE_KEY))return send(res,403,{ok:false,error:'BRIDGE_FORBIDDEN'});
+    let raw='';for await(const chunk of req)raw+=chunk;
+    if(raw.length>65536)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});
+    let request={};try{request=JSON.parse(raw||'{}')}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
+    const identity=request.identity||{},body=request.body||{};
+    if(clean(identity.role).toLowerCase()!=='manager'||!clean(identity.email)||
+      !clean(identity.auditorId)||body.authorityPreflight!==true)
+      return send(res,403,{ok:false,error:'MANAGER_PREFLIGHT_REQUIRED'});
+    try{return send(res,200,await directPlanningCommit(identity,body));}
+    catch(e){return send(res,409,{ok:false,error:clean(e?.message||e)||'DIRECT_PLANNING_PREFLIGHT_BLOCKED',detail:clean(e?.message||e)});}
   }
   if(u.pathname==='/api/v1/planning/direct-commit'&&req.method==='POST'){const s=await sessionFromRequestValidated(req);if(!s)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});if(!['manager','auditor'].includes(clean(s.role).toLowerCase()))return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'});let raw='';for await(const chunk of req)raw+=chunk;if(raw.length>65536)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});let b={};try{b=JSON.parse(raw||'{}')}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}try{return send(res,200,await directPlanningCommit(s,b));}catch(e){return send(res,409,{ok:false,error:clean(e?.message||e)||'DIRECT_PLANNING_COMMIT_BLOCKED',detail:clean(e?.message||e)});}}
 

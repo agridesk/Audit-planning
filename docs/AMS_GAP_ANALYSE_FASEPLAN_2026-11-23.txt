@@ -2,6 +2,21 @@ AMS – GAP-ANALYSE, AFHANKELIJKHEDEN EN FASEPLAN (overdracht 2026-11-23, roadma
 Status: werkdocument. Firestore = enige leidende bron; auditoren via Auditor_UID; Sheets = afgeleide projectie.
 Principe: Snelheid, Schaalbaar, Solide. Geen productie-, verkeers- of bedrijfsdatawijziging zonder expliciete toestemming.
 
+Aanvulling 2026-12-01, uitsluitend broncode: de DEV-only GAS-naar-R15 planning
+bridge is geïntegreerd maar standaard uit. GAS gebruikt
+AMS_DEV_FIRESTORE_PLANNING_GAS_BRIDGE_ENABLED; R15 gebruikt
+AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED. Bij uitgeschakelde bridge blijft de legacy
+GAS-save actief. De bridge resolveert manager en doel-Auditor_UID via de
+Firestore-roster en geeft pas een bevestiging uit een PROJECTED-outbox;
+onzekere resultaten leiden niet automatisch tot retry of legacy-save.
+Een extension wordt niet meer als voorstap van een bridge-save geschreven:
+die moet apart worden afgehandeld, waarna de Toolkit opnieuw wordt geopend.
+Lokale tests zijn geen live bewijs. Regulier DEV-verkeer blijft op revisie
+ams-fase12-dev-00447-rem (100%); deze bridge en planningCodec zijn daar niet
+actief. Oudere lezers en schrijvers moeten worden gefenced en parity moet
+worden vastgesteld voordat codec of bridge kan worden geactiveerd. Geen deploy,
+vlag-, configuratie-, verkeers- of bedrijfsdatawijziging door deze integratie.
+
 Aanvulling 2026-12-01, uitsluitend broncode: de planning Firestore-store ondersteunt
 geneste arrays (o.a. projectionWrites/appendIntents-rijmatrices) met een versie-1
 planningCodec-documentveld met exacte paden naar ingepakte arrays. Vlakke documenten

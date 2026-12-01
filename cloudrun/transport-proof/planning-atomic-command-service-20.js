@@ -11,21 +11,30 @@ const trim=x=>String(x??'').trim();
 export function createPlanningAtomicCommandService({atomicStore,gate,availabilityService,hardGate,preflight,projector,appendProjector,roster,postCommit}={}){
  if(!atomicStore||typeof atomicStore.commit!=='function'||typeof atomicStore.readAudit!=='function'||typeof atomicStore.readOutbox!=='function'||typeof atomicStore.markProjected!=='function'||typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||typeof gate?.uncertain!=='function'||typeof availabilityService?.acquirePlanningLease!=='function'||typeof availabilityService?.releasePlanningLease!=='function'||typeof availabilityService?.markPlanningLeaseUncertain!=='function'||typeof hardGate!=='function'||typeof preflight!=='function'||typeof projector?.apply!=='function'||typeof projector?.inspect!=='function'||typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function'||typeof roster!=='function')throw Error('PLANNING_ATOMIC_SERVICE_CONFIG_INVALID');
  async function commit({actor,body}){
-  if(!['manager','auditor'].includes(actor?.role)||!trim(actor?.auditorId)||!body||typeof body!=='object'||!trim(body.auditId)||!trim(body.auditorEmail)||!trim(body.sourceRevision)||!Array.isArray(body.blocks)||!body.blocks.length)throw Error('PLANNING_ATOMIC_INPUT_INVALID');
-  const auditId=trim(body.auditId),auditorEmail=trim(body.auditorEmail).toLowerCase();
+  if(!['manager','auditor'].includes(actor?.role)||!trim(actor?.auditorId)||!body||typeof body!=='object'||!trim(body.auditId)||!trim(body.sourceRevision)||!Array.isArray(body.blocks)||!body.blocks.length)throw Error('PLANNING_ATOMIC_INPUT_INVALID');
+  const uidRequest=actor.gasPlanningBridge===true||body.auditorUid!==undefined;
+  const auditId=trim(body.auditId),requestedAuditorId=trim(body.auditorUid);
+  if(uidRequest&&!requestedAuditorId)throw Error('PLANNING_ATOMIC_AUDITOR_UID_REQUIRED');
+  if(!uidRequest&&!trim(body.auditorEmail))throw Error('PLANNING_ATOMIC_INPUT_INVALID');
   async function finalizePostCommit(operationId){
    if(typeof postCommit!=='function')return {repairRequired:false,reason:''};
    try{
-    const result=await postCommit({actor,body,operationId});
+    const result=await postCommit({actor,body:canonicalBody,operationId});
     return {repairRequired:result?.repairRequired===true||result?.success===false,
      reason:result?.repairRequired===true||result?.success===false?trim(result?.reason)||'POST_COMMIT_FINALIZATION_FAILED':''};
    }catch{return {repairRequired:true,reason:'POST_COMMIT_FINALIZATION_FAILED'};}
   }
-  const matches=(await roster()).filter(x=>x.role==='auditor'&&x.email===auditorEmail&&x.active!==false);
+  const matches=(await roster({actor,body})).filter(x=>x.role==='auditor'&&x.active!==false&&
+   (uidRequest?trim(x.auditorId)===requestedAuditorId:x.email===trim(body.auditorEmail).toLowerCase()));
   if(matches.length!==1||!trim(matches[0].auditorId))throw Error('PLANNING_ATOMIC_AUDITOR_UID_UNRESOLVED');
-  const auditorId=matches[0].auditorId;
+  const auditorId=matches[0].auditorId,auditorEmail=uidRequest?trim(matches[0].email).toLowerCase():trim(body.auditorEmail).toLowerCase();
+  if(uidRequest&&!auditorEmail)throw Error('PLANNING_ATOMIC_AUDITOR_EMAIL_UNRESOLVED');
   if(actor.role==='auditor'&&actor.auditorId!==auditorId)throw Error('PLANNING_ATOMIC_AUDITOR_OWNERSHIP_DENIED');
-  const operationId=hash(JSON.stringify({auditId,auditorId,actorId:actor.auditorId,sourceRevision:body.sourceRevision,body}));
+  const canonicalBody=uidRequest?{...body,auditorUid:auditorId,auditorEmail}:body;
+  if(uidRequest)delete canonicalBody.auditorId;
+  const operationBody=uidRequest?{...canonicalBody}:body;
+  if(uidRequest){delete operationBody.auditorEmail;delete operationBody.auditorId;}
+  const operationId=hash(JSON.stringify({auditId,auditorId,actorId:actor.auditorId,sourceRevision:body.sourceRevision,body:operationBody}));
   const replay=await atomicStore.readOutbox(operationId);
   if(replay){
    if(replay.auditId!==auditId||replay.actorId!==actor.auditorId)throw Error('PLANNING_ATOMIC_REPLAY_IDENTITY_CONFLICT');
@@ -42,7 +51,7 @@ export function createPlanningAtomicCommandService({atomicStore,gate,availabilit
    lease=await availabilityService.acquirePlanningLease({actor:leaseActor,auditorId,auditId,auditorEmail,plannedBlocks:body.blocks});
    hardGate({document:lease.document,blocks:body.blocks});
    lock=await gate.acquire({operationId,actorId:actor.auditorId,kind:'ATOMIC_PLANNING'});
-   const preview=await preflight({actor,body:{...body,authorityPreflight:true}});
+   const preview=await preflight({actor,body:{...canonicalBody,authorityPreflight:true}});
    if(preview?.authorityPreflight!==true||preview?.success!==true||preview.auditId!==auditId||!preview.canonicalSnapshot||!Array.isArray(preview.projectionWrites)||!Array.isArray(preview.projectionPreconditions))throw Error('PLANNING_ATOMIC_PREFLIGHT_NOT_AUTHORITATIVE');
    if(preview.expectedSourceRevision!==trim(body.sourceRevision))throw Error('PLANNING_ATOMIC_SOURCE_REVISION_CONFLICT');
    if(body.composition==='SEPARATELY')throw Error('VISIT_COMPOSITION_SPLIT_ATOMIC_ROUTE_REQUIRED');

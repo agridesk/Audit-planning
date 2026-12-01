@@ -519,17 +519,7 @@ function NB_externalTdHtml_(html, extraStyle) {
  * an extension is tied to one obligation and has no required audit-date blocks.
  */
 function NB_renderEcasExtensionDigest_(recipientEmail, item) {
-  var p=(item&&item.payload)||{},d=p.extensionDetails||{};
-  if(p.certificationBodyId!=='ECAS'||p.rendererProfile!=='ECAS_AUDIT_APPROVAL_DIGEST'
-      ||p.templateKey!=='ECAS_AUDIT_APPROVAL_DIGEST'
-      ||!/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(String(item&&item.eventCode||'')))
-    throw Error('ECAS_EXTENSION_RENDERER_IDENTITY_MISMATCH');
-
-  // Like the established Ecert audit table, an operational row must have
-  // a company identity, an MPS number and complete actionable date values.
-  var required=['COMPANY_NAME','MPS_NUMBER','SCOPE_NAME','PREVIOUS_EXPIRY','EFFECTIVE_EXPIRY'];
-  for(var i=0;i<required.length;i++)
-    if(!String(d[required[i]]||'').trim())throw Error('ECAS_EXTENSION_RENDERER_MISSING_'+required[i]);
+  var d=NB_requireEcasExtensionDetails_(item);
 
   var status=item.eventCode==='CB_EXTENSION_APPLIED'?'Verlenging toegepast':'Verlenging ingetrokken';
   var compactDate=function(value) {
@@ -580,20 +570,25 @@ function NB_renderEcasExtensionDigest_(recipientEmail, item) {
   return {subject:NB_externalOperationalSubject_(),body:txt.join('\n'),htmlBody:html.join('')};
 }
 
+function NB_requireEcasExtensionDetails_(item) {
+  var p=(item&&item.payload)||{},d=p.extensionDetails||{};
+  if(p.certificationBodyId!=='ECAS'||p.rendererProfile!=='ECAS_AUDIT_APPROVAL_DIGEST'
+      ||p.templateKey!=='ECAS_AUDIT_APPROVAL_DIGEST'
+      ||!/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(String(item&&item.eventCode||'')))
+    throw Error('ECAS_EXTENSION_RENDERER_IDENTITY_MISMATCH');
+  var required=['COMPANY_NAME','MPS_NUMBER','SCOPE_NAME','PREVIOUS_EXPIRY','EFFECTIVE_EXPIRY'];
+  for(var i=0;i<required.length;i++)
+    if(!String(d[required[i]]||'').trim())throw Error('ECAS_EXTENSION_RENDERER_MISSING_'+required[i]);
+  return d;
+}
+
 /**
  * Shared ECAS extension/Undo table used inside a complete operational digest.
  * The standalone test/delivery renderer remains separate with its own greeting.
  */
 function NB_ecasExtensionsData_(items) {
   return (items || []).map(function(item) {
-    var p=(item&&item.payload)||{},d=p.extensionDetails||{};
-    if(p.certificationBodyId!=='ECAS'||p.rendererProfile!=='ECAS_AUDIT_APPROVAL_DIGEST'
-       ||p.templateKey!=='ECAS_AUDIT_APPROVAL_DIGEST'
-       ||!/^CB_EXTENSION_(APPLIED|UNDONE)$/.test(String(item&&item.eventCode||'')))
-      throw Error('ECAS_EXTENSION_RENDERER_IDENTITY_MISMATCH');
-    ['COMPANY_NAME','MPS_NUMBER','SCOPE_NAME','PREVIOUS_EXPIRY','EFFECTIVE_EXPIRY'].forEach(function(key){
-      if(!String(d[key]||'').trim())throw Error('ECAS_EXTENSION_RENDERER_MISSING_'+key);
-    });
+    var d=NB_requireEcasExtensionDetails_(item);
     var fmt=function(x){var v=String(x||'').trim(),m=v.match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?m[3]+'-'+m[2]+'-'+m[1]:v;};
     return [String(d.MPS_NUMBER),String(d.COMPANY_NAME),String(d.SCOPE_NAME),
       fmt(d.PREVIOUS_EXPIRY),fmt(d.EFFECTIVE_EXPIRY),

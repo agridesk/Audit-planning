@@ -37,7 +37,8 @@ function NB_recentQueueDuplicate_(sh, hash, eventCode, recipientEmail, auditId) 
 
     for (var i = rowCount - 1; i >= 0; i--) {
       var status = NB_clean_(statuses[i] && statuses[i][0]).toUpperCase();
-      if (status !== 'PENDING' && status !== 'RESERVED' && status !== 'SENT' && status !== 'SENT_DEV_REDIRECT') continue;
+      if (status !== 'PENDING' && status !== 'RESERVED' && status !== 'SENT' && status !== 'SENT_DEV_REDIRECT' &&
+          status !== 'DELIVERY_UNCONFIRMED' && status !== 'RECEIPT_REPAIR_REQUIRED') continue;
 
       var rowHash = NB_clean_(hashes[i] && hashes[i][0]);
       if (rowHash && rowHash === hash) {

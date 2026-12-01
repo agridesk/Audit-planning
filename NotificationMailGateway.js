@@ -35,7 +35,12 @@ var NMG_DEFAULT_FROM_NAME = 'Agri Quality Assurance – Audit Planning';
 var NMG_RESEND_ENDPOINT = 'https://api.resend.com/emails';
 
 function NotificationMailGateway_SendEmail(to, subject, textBody, options, context) {
-  return NMG_sendEmail_(to, subject, textBody, options, context);
+  try {
+    return NMG_sendEmail_(to, subject, textBody, options, context);
+  } catch (error) {
+    if (error.deliveryUnconfirmed !== true) error.deliveryRejected = true;
+    throw error;
+  }
 }
 
 function NMG_sendEmail_(to, subject, textBody, options, context) {
@@ -101,16 +106,34 @@ function NMG_sendViaResend_(payload, context) {
       muteHttpExceptions: true
     });
   } catch (eFetch) {
-    throw new Error('NotificationMailGateway Resend fetch failed: ' + String(eFetch && eFetch.message ? eFetch.message : eFetch));
+    var fetchError = new Error('NotificationMailGateway Resend fetch failed: ' + String(eFetch && eFetch.message ? eFetch.message : eFetch));
+    fetchError.deliveryUnconfirmed = true;
+    throw fetchError;
   }
 
-  var code = Number(res.getResponseCode());
-  var body = String(res.getContentText() || '');
+  var code;
+  var body;
+  try {
+    code = Number(res.getResponseCode());
+    body = String(res.getContentText() || '');
+  } catch (eResponse) {
+    var responseError = new Error('NotificationMailGateway Resend response unreadable: ' + String(eResponse && eResponse.message ? eResponse.message : eResponse));
+    responseError.deliveryUnconfirmed = true;
+    throw responseError;
+  }
   var parsed = null;
   try { parsed = body ? JSON.parse(body) : null; } catch (eParse) { parsed = null; }
 
   if (code < 200 || code >= 300) {
-    throw new Error('NotificationMailGateway Resend send failed HTTP ' + code + ': ' + body.slice(0, 1000));
+    var providerError = new Error('NotificationMailGateway Resend send failed HTTP ' + code + ': ' + body.slice(0, 1000));
+    providerError.deliveryUnconfirmed = code === 408 || code < 400 || code >= 500;
+    providerError.deliveryRejected = !providerError.deliveryUnconfirmed;
+    throw providerError;
+  }
+  if (!parsed || typeof parsed.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(parsed.id)) {
+    var receiptError = new Error('NotificationMailGateway Resend acceptance ID missing or invalid after HTTP ' + code);
+    receiptError.deliveryUnconfirmed = true;
+    throw receiptError;
   }
 
   return {

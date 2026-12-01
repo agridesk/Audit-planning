@@ -91,12 +91,16 @@ function NotificationSender_RunDigest() {
     var sendRes = ns_sendDueReserved_(nq, values) || {};
 
     return {
-      success: true,
+      success: !(sendRes.failedGroups || sendRes.unconfirmedGroups || sendRes.receiptRepairGroups),
       reserved: reservedCount || 0,
       sentGroups: sendRes.sentGroups || 0,
       failedGroups: sendRes.failedGroups || 0,
       sentRows: sendRes.sentRows || 0,
       failedRows: sendRes.failedRows || 0,
+      unconfirmedGroups: sendRes.unconfirmedGroups || 0,
+      unconfirmedRows: sendRes.unconfirmedRows || 0,
+      receiptRepairGroups: sendRes.receiptRepairGroups || 0,
+      receiptRepairRows: sendRes.receiptRepairRows || 0,
       suppressed: suppressedCount || 0,
       reset: resetCount || 0,
       processedGroups: sendRes.processedGroups || 0
@@ -870,6 +874,10 @@ function ns_sendDueReserved_(nqSheet, values) {
   var failedGroups = 0;
   var sentRows = 0;
   var failedRows = 0;
+  var unconfirmedGroups = 0;
+  var unconfirmedRows = 0;
+  var receiptRepairGroups = 0;
+  var receiptRepairRows = 0;
 
   for (var k = 0; k < keys.length; k++) {
     var group = allGroups[keys[k]];
@@ -893,6 +901,13 @@ function ns_sendDueReserved_(nqSheet, values) {
     var mail = null;
     var fromName = NS_DEFAULT_FROM_NAME;
     var delivery = null;
+    var providerAttempted = false;
+    var providerAccepted = false;
+    var completedRows = {};
+    var attemptsByRow = {};
+    group.rows.forEach(function(rowNumber) {
+      attemptsByRow[rowNumber] = Number(values[rowNumber - 1][8] || 0);
+    });
 
     try {
       var isCbExtension=group.items.some(function(it){return /^CB_EXTENSION_(APPLIED|UNDONE)$/.test(String(it.eventCode||''))});
@@ -947,7 +962,15 @@ function ns_sendDueReserved_(nqSheet, values) {
           deliveryNote = 'DEV TEST_TO_SELF: redirected to ' + delivery.recipient + '; original=' + delivery.originalRecipients.join(', ');
         }
 
+        // Persist a non-retryable hold before the irreversible provider call.
+        // A crash or lost response must not be recovered as a stale RESERVED row.
+        for (var hold = 0; hold < group.rows.length; hold++) {
+          nqSheet.getRange(group.rows[hold], 2).setValue('DELIVERY_UNCONFIRMED');
+        }
+        SpreadsheetApp.flush();
+        providerAttempted = true;
         providerResponse = NS_sendEmailWithConfiguredIdentity_(delivery.recipient, finalSubject, finalBody, opt, { source: 'NotificationSender_RunDigest', deliveryMode: delivery.mode });
+        providerAccepted = true;
         if(finalStatus==='SENT' && String(PropertiesService.getScriptProperties().getProperty('AMS_ENV')||'').toUpperCase()==='DEV' &&
            group.items.some(function(it){return String(it.eventCode||it.eventType||'').indexOf('ECAS_')===0;})){
           if(providerResponse && providerResponse.provider==='RESEND' && /^[a-f0-9-]{36}$/i.test(String(providerResponse.id||''))){
@@ -968,9 +991,7 @@ function ns_sendDueReserved_(nqSheet, values) {
 
       for (var i = 0; i < group.rows.length; i++) {
         var rr = group.rows[i];
-        var attempts = Number(nqSheet.getRange(rr, 9).getValue() || 0);
-        nqSheet.getRange(rr, 9).setValue(attempts + 1);
-        nqSheet.getRange(rr, 2).setValue(finalStatus);
+        nqSheet.getRange(rr, 9).setValue(attemptsByRow[rr] + 1);
         nqSheet.getRange(rr, 12).setValue(sentStamp);
         nqSheet.getRange(rr, 10).setValue(deliveryNote);
         // Keep the immutable source snapshot for genuinely delivered ECAS audit
@@ -982,11 +1003,15 @@ function ns_sendDueReserved_(nqSheet, values) {
           var provenanceJson=JSON.stringify({payload:deliveredItem.payload||{}});
           if(provenanceJson.length<=49000)nqSheet.getRange(rr,13).setValue(provenanceJson);
           else{
-            nqSheet.getRange(rr,13).setValue('');
             Logger.log('ECAS20_PROVENANCE_TOO_LARGE '+String(deliveredItem.auditId||''));
           }
-        }else nqSheet.getRange(rr,13).setValue('');
+        }
+        nqSheet.getRange(rr, 2).setValue(finalStatus);
+        completedRows[rr] = true;
         sentRows++;
+        if (!(finalStatus === 'SENT' && /^ECAS_AUDIT_(APPROVAL|CHANGED)_DIGEST$/.test(String(deliveredItem.eventCode || '')))) {
+          nqSheet.getRange(rr, 13).setValue('');
+        }
       }
       // Receipt failures must not undo a successful provider delivery or
       // trigger an accidental duplicate on a subsequent digest run.
@@ -1006,16 +1031,27 @@ function ns_sendDueReserved_(nqSheet, values) {
       sentGroups++;
     } catch (e) {
       var err = String(e && e.message ? e.message : e);
+      var failureStatus = providerAccepted ? 'RECEIPT_REPAIR_REQUIRED' :
+        providerAttempted && e.deliveryRejected !== true ? 'DELIVERY_UNCONFIRMED' : 'FAILED';
+      if (providerAccepted) {
+        err = 'PROVIDER_ACCEPTED_RECEIPT_REPAIR_REQUIRED id=' + String(providerResponse && providerResponse.id || '') + '; ' + err;
+        Logger.log(err);
+      }
+      else if (failureStatus === 'DELIVERY_UNCONFIRMED') err = 'DELIVERY_UNCONFIRMED; ' + err;
       for (var j = 0; j < group.rows.length; j++) {
         var rrr = group.rows[j];
-        var attemptsFail = Number(nqSheet.getRange(rrr, 9).getValue() || 0);
-        nqSheet.getRange(rrr, 9).setValue(attemptsFail + 1);
+        if (completedRows[rrr]) continue;
+        nqSheet.getRange(rrr, 2).setValue(failureStatus);
         nqSheet.getRange(rrr, 10).setValue(err);
-        nqSheet.getRange(rrr, 2).setValue('FAILED');
-        nqSheet.getRange(rrr, 13).setValue('');
-        failedRows++;
+        nqSheet.getRange(rrr, 9).setValue(attemptsByRow[rrr] + 1);
+        if (failureStatus === 'FAILED') {
+          failedRows++;
+        } else if (failureStatus === 'RECEIPT_REPAIR_REQUIRED') receiptRepairRows++;
+        else unconfirmedRows++;
       }
-      failedGroups++;
+      if (failureStatus === 'FAILED') failedGroups++;
+      else if (failureStatus === 'RECEIPT_REPAIR_REQUIRED') receiptRepairGroups++;
+      else unconfirmedGroups++;
     }
   }
 
@@ -1024,7 +1060,11 @@ function ns_sendDueReserved_(nqSheet, values) {
     sentGroups: sentGroups,
     failedGroups: failedGroups,
     sentRows: sentRows,
-    failedRows: failedRows
+    failedRows: failedRows,
+    unconfirmedGroups: unconfirmedGroups,
+    unconfirmedRows: unconfirmedRows,
+    receiptRepairGroups: receiptRepairGroups,
+    receiptRepairRows: receiptRepairRows
   };
 }
 
@@ -1364,7 +1404,9 @@ function NS_sendEmailWithConfiguredIdentity_(to, subject, body, options, context
   context = context || {};
 
   if (typeof NotificationMailGateway_SendEmail !== 'function') {
-    throw new Error('NotificationMailGateway_SendEmail is missing. Add NotificationMailGateway.gs before sending notifications.');
+    var error = new Error('NotificationMailGateway_SendEmail is missing. Add NotificationMailGateway.gs before sending notifications.');
+    error.deliveryRejected = true;
+    throw error;
   }
 
   return NotificationMailGateway_SendEmail(to, subject, body, options, context);
@@ -1772,6 +1814,8 @@ function RUN_NOTIFICATIONSENDER_QUEUE_ROBUSTNESS_SMOKE() {
       reserved: 0,
       dueReserved: 0,
       failed: 0,
+      unconfirmed: 0,
+      receiptRepair: 0,
       sent: 0,
       sentDevRedirect: 0,
       sentSimulated: 0,
@@ -1837,6 +1881,8 @@ function RUN_NOTIFICATIONSENDER_QUEUE_ROBUSTNESS_SMOKE() {
         lastError: String(values[r][9] || '').trim()
       });
     }
+    else if (status === 'DELIVERY_UNCONFIRMED') out.counts.unconfirmed++;
+    else if (status === 'RECEIPT_REPAIR_REQUIRED') out.counts.receiptRepair++;
     else if (status === 'SENT') out.counts.sent++;
     else if (status === 'SENT_DEV_REDIRECT') out.counts.sentDevRedirect++;
     else if (status === 'SENT_SIMULATED') out.counts.sentSimulated++;
@@ -1853,6 +1899,10 @@ function RUN_NOTIFICATIONSENDER_QUEUE_ROBUSTNESS_SMOKE() {
   if (out.counts.failed > 0) {
     out.ok = false;
     out.warnings.push('FAILED rows exist. Review failedRows[].');
+  }
+  if (out.counts.unconfirmed || out.counts.receiptRepair) {
+    out.ok = false;
+    out.warnings.push('Unconfirmed delivery or provider acceptance requires receipt review; do not reset or resend.');
   }
 
   Logger.log(JSON.stringify(out, null, 2));

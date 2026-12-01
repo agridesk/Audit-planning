@@ -105,6 +105,12 @@ function CB_Extension_Outbox_ReconcileLocked_(){
   if(!byOb[ob])byOb[ob]=[];
   byOb[ob].push(item);
  }
+ var heldEvents={};
+ for(var qh=1;qh<ctx.queue.values.length;qh++){
+  var heldRow=ctx.queue.values[qh],heldStatus=ctx.queue.get(heldRow,'Status');
+  if(heldStatus==='DELIVERY_UNCONFIRMED'||heldStatus==='RECEIPT_REPAIR_REQUIRED')
+   heldEvents[CBN20_eventIdFromQueue_(heldRow)]=true;
+ }
  var result={ok:true,buffered:0,queued:0,suppressed:0,blocked:0,skipped:0};
  for(var oid in byOb)if(Object.prototype.hasOwnProperty.call(byOb,oid)){
   var events=byOb[oid].sort(function(a,b){
@@ -116,6 +122,8 @@ function CB_Extension_Outbox_ReconcileLocked_(){
   var activeEvents=events.filter(function(e){return ['BUFFERED','BLOCKED','FAILED','QUEUED'].indexOf(ctx.outbox.get(e.row,'Status'))>=0;});
   if(!activeEvents.length)continue;
   try{
+   if(events.some(function(e){return heldEvents[ctx.outbox.get(e.row,'Event_ID')]===true;}))
+    throw Error('CB_NOTIFICATION_DELIVERY_REQUIRES_REVIEW');
    var validated=CBN20_validateRecipient_(ctx,latest,false);
    var state=validated.state;
    if(state===delivered){
@@ -175,7 +183,9 @@ function CB_Extension_Outbox_ReconcileLocked_(){
    // ECAS_AUDIT_APPROVAL_DIGEST HTML family, never through a separate CB template.
    // Other CBs retain their language-neutral configurable template.
    var isEcas=latest.Certification_Body_ID==='ECAS';
-   if(isEcas&&typeof StatusNotificationBridge_LoadMpsNumberFromCompaniesByUid_==='function'){
+   if(isEcas){
+    if(typeof StatusNotificationBridge_LoadMpsNumberFromCompaniesByUid_!=='function')
+     throw Error('CB_NOTIFICATION_MPS_LOOKUP_MISSING');
     // Canonical Companies.Number lookup; do not use recipient-address inference.
     templateFields.MPS_NUMBER=CBN20_text_(StatusNotificationBridge_LoadMpsNumberFromCompaniesByUid_(ss,latest.Company_UID));
    }
@@ -190,6 +200,12 @@ function CB_Extension_Outbox_ReconcileLocked_(){
     certificationBodyId:latest.Certification_Body_ID,stateAfter:state,
     config:{active:true,sendEmail:true,logOnly:false,consolidate:false,bufferMinutes:0,
      templateFamily:isEcas?'EXTERNAL_OPERATIONAL':'CB_EXTENSION_TEMPLATE',digestGroup:'CB_EXTENSION'}};
+   if(isEcas){
+    // The durable CB outbox retains failures; do not append an unrenderable send intent.
+    if(typeof NB_requireEcasExtensionDetails_!=='function')
+     throw Error('CB_NOTIFICATION_ECAS_VALIDATOR_MISSING');
+    NB_requireEcasExtensionDetails_({eventCode:eventKey,payload:payload});
+   }
    var hash=Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,latest.Event_ID+'|'+validated.email)
     .map(function(x){var z=(x+256)%256;return ('0'+z.toString(16)).slice(-2)}).join('');
    // The queue is append-only. Sender performs a second latest-state and

@@ -95,6 +95,25 @@ G. Remove a sheet only after independent backup, reference inventory, sign-off a
 8. SAFE RELEASE PRACTICE
 GitHub dev is source control; local clasp push/deploy is a separate step. Cloud Run deployment only if its runtime changed.
 GAS DEV deployment ID: AKfycbxB6Vs7dTbriWYToqSr6kovvkkkYIs4zj2m69UPevINSDfmu0DO4qUKpjoKpAlvMbqI4g
+2026-12-01: this deployment was updated from version 431 to 432 after exact DEV
+script/container verification and source backup. Seven notification files now
+include delivery uncertainty/receipt holds, hold-aware dedupe and shared ECAS
+extension field validation before queue admission. All other source files and
+the manifest were preserved; only the two dedupe conditions were patched into
+the live NotificationBuilder, preserving its difference from the repository's
+separate issue111 queue-lock change. HEAD and version 432 were read back and
+verified against the release hash. Historical FAILED rows were not reset or
+resent. Source deployment is not live delivery proof or a Firestore cutover.
+2026-12-01 follow-up: version 433 preserves Reserved source snapshots on FAILED
+as well as on delivery holds. This prevents a rendering/rejection failure from
+erasing the event binding used by reconciliation. Only NotificationSender
+changed from 432; HEAD, the active version and all other deployments were
+verified. This does not reconstruct the 4,062 historical missing snapshots.
+Read-only recovery run 46632711574 links the 4,057-row CB candidate group to one
+immutable event, but its Company_UID is absent from the Firestore Companies
+reference. Extension documents exist but differ from the event state and have
+no writer-fence marker; they are not current-authority proof. No retry or
+master-data fabrication is justified by these observations.
 Cloud Run DEV: ams-transport-proof; project audit-management-system-dev; region europe-west1.
 DEV spreadsheet ID: 1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs
 PROD spreadsheet ID: 1J4ykUsgDQc1gNeZJjyOJmQ-rsYnf8ujdwg9uTACmCNw

@@ -491,7 +491,8 @@ function NB_recentQueueDuplicate_(sh, hash, eventCode, recipientEmail, auditId) 
       for (var mi = candidateRows.length - 1; mi >= 0; mi--) {
         var rowNoFast = candidateRows[mi];
         var statusFast = NB_clean_(statusValues[rowNoFast - firstCandidate][0]).toUpperCase();
-        if (statusFast === 'PENDING' || statusFast === 'RESERVED' || statusFast === 'SENT' || statusFast === 'SENT_DEV_REDIRECT') {
+        if (statusFast === 'PENDING' || statusFast === 'RESERVED' || statusFast === 'SENT' || statusFast === 'SENT_DEV_REDIRECT' ||
+            statusFast === 'DELIVERY_UNCONFIRMED' || statusFast === 'RECEIPT_REPAIR_REQUIRED') {
           return { found:true, row:rowNoFast, status:statusFast, match:'HASH' };
         }
       }
@@ -515,7 +516,8 @@ function NB_recentQueueDuplicate_(sh, hash, eventCode, recipientEmail, auditId) 
       var row = values[i] || [];
       var rowNo = firstRow + i;
       var status = NB_clean_(row[1]).toUpperCase();
-      if (status !== 'PENDING' && status !== 'RESERVED' && status !== 'SENT' && status !== 'SENT_DEV_REDIRECT') continue;
+      if (status !== 'PENDING' && status !== 'RESERVED' && status !== 'SENT' && status !== 'SENT_DEV_REDIRECT' &&
+          status !== 'DELIVERY_UNCONFIRMED' && status !== 'RECEIPT_REPAIR_REQUIRED') continue;
       var rowHash = NB_clean_(row[10]);
       if (rowHash && rowHash === hash) {
         out.found = true;

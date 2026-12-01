@@ -165,11 +165,11 @@ const conceptReservationBridge=createConceptReservationBridge20({
   return{auditorUid,role,active};
  }
 });
-function sheetsBatchGet(ranges,serialDates=false){
+function sheetsBatchGet(ranges,serialDates=false,notificationAuditIds){
   return (async()=>{
     let last;
     for(let attempt=0;attempt<3;attempt++){
-      try{return await sheetsBatchGetOnce(ranges,serialDates)}
+      try{return await sheetsBatchGetOnce(ranges,serialDates,notificationAuditIds)}
       catch(error){
         last=error;
         if(!/^SHEETS_API_(429|500|502|503|504)\b/.test(String(error?.message||''))||attempt===2)throw error;
@@ -179,7 +179,7 @@ function sheetsBatchGet(ranges,serialDates=false){
     throw last;
   })();
 }
-async function sheetsBatchGetOnce(ranges,serialDates=false){
+async function sheetsBatchGetOnce(ranges,serialDates=false,notificationAuditIds){
   const values=await readNotificationCanonicalRanges20(ranges,async selected=>{
    const token=await accessToken(),u=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values:batchGet');
    for(const range of selected)u.searchParams.append('ranges',range);
@@ -187,7 +187,7 @@ async function sheetsBatchGetOnce(ranges,serialDates=false){
    const r=await fetch(u,{headers:{authorization:'Bearer '+token}}),body=await r.json();
    if(!r.ok)throw new Error('SHEETS_API_'+r.status+': '+JSON.stringify(body));
    return body.valueRanges||[];
-  }),preview=lifecyclePreviewContext20.getStore();
+  },process.env,{auditIds:notificationAuditIds}),preview=lifecyclePreviewContext20.getStore();
   const planningIndex=ranges.indexOf('Audit planning!A1:BW2000');
   if(preview&&planningIndex>=0&&!serialDates&&Array.isArray(values[planningIndex]?.values))
    preview.planningRows=structuredClone(values[planningIndex].values);
@@ -2082,7 +2082,7 @@ async function directManagerCancel(identity,body,auditorMode=false){
   if(!auditId)throw new Error('AUDIT_ID_REQUIRED');
   if(!reason)throw new Error('ACTION_REASON_REQUIRED');
   return withDirectManagerActionLock(auditId,async()=>{
-    const readStarted=Date.now(),vr=await sheetsBatchGet(['Audit planning!A1:BW2000','Auditor Availability!A:P','Auditors!A1:Z256','Notification Queue!A1:M5000','Notification_Config!A1:AF200']),readMs=Date.now()-readStarted;
+    const readStarted=Date.now(),vr=await sheetsBatchGet(['Audit planning!A1:BW2000','Auditor Availability!A:P','Auditors!A1:Z256','Notification Queue!A1:M5000','Notification_Config!A1:AF200'],false,[auditId]),readMs=Date.now()-readStarted;
     const ap=vr[0]?.values||[];if(!ap.length||ap.length>=2000)throw Error('CANONICAL_PLANNING_INCOMPLETE');const found=findAudit(ap,auditId);if(!found)throw new Error('AUDIT_NOT_FOUND');
     const h=found.h,row=found.row.slice(),statusCol=col(h,['Status']),beforeStatus=statusCol>=0?clean(row[statusCol]):'',beforeKey=directStatusKey(beforeStatus);
     if(beforeKey==='PENDING_PLANNING'){
@@ -2179,7 +2179,7 @@ async function directManagerReject(identity,body){
       'Audit_Visit_Obligations!A1:H2000',
       'Notification Queue!A1:M5000',
       'Notification_Config!A1:AF200'
-    ]);
+    ],false,[auditId]);
     const readMs=Date.now()-readStarted,ap=vr[0]?.values||[];if(!ap.length||ap.length>=2000)throw Error('CANONICAL_PLANNING_INCOMPLETE');const found=findAudit(ap,auditId);
     const rejected=vr[3]?.values||[],rh=rejected[0]||[],rAuditId=col(rh,['Audit ID']);
     if(!found){

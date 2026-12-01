@@ -6,7 +6,9 @@ assert.deepEqual(freeze('POST','/api/v1/manager/realized-hours-direct'),{allow:f
 assert.deepEqual(freeze('POST','/api/v1/manager/realized-hours-direct',{atomicPlanningEnabled:true}),{allow:true,atomicOwned:true});
 for(const path of ['/api/v1/manager/scopes/policy','/api/v1/manager/approve-direct','/api/v1/manager/company-management/save',
  '/api/v1/manager/extension-obligation-command','/api/v1/auditor/action','/api/v1/planning/commit-handoff',
- '/api/v1/manager/swap20/propose','/api/v1/manager/scopes/create','/api/v1/planning/atomic-backfill']){
+ '/api/v1/manager/swap20/propose','/api/v1/manager/scopes/create','/api/v1/planning/atomic-backfill',
+ '/api/v1/notifications-manager-20/overview','/api/v1/notifications-manager-20/rules',
+ '/api/v1/notifications-manager-20/dev-mode']){
  for(const method of ['POST','PUT','PATCH','DELETE']){
   assert.deepEqual(freeze(method,path),{allow:false,status:423,error:'DEV_CUTOVER_WRITES_FROZEN'});
  }

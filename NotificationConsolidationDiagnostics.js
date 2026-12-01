@@ -122,6 +122,76 @@ function RUN_NOTIFICATION_TRIGGER_INVENTORY() {
 }
 
 /**
+ * Read-only DEV notification cutover freeze precheck.
+ * It never changes properties, triggers, protections or notification state.
+ * Missing owner, script, trigger or direct-editor evidence leaves the freeze open.
+ */
+function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK() {
+  var env=typeof SYS_getEnv_==='function'?String(SYS_getEnv_()||'').toUpperCase():'UNKNOWN';
+  var props=PropertiesService.getScriptProperties();
+  var owner=props.getProperty('AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20');
+  var runtimeEnv=String(props.getProperty('AUDIT_RUNTIME_ENV')||'').trim().toUpperCase();
+  var scriptId=ScriptApp.getScriptId();
+  var expectedScriptId='1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_au-WFzN3fh4M0L8ezHnfH93xb';
+  var ss=SpreadsheetApp.getActiveSpreadsheet();
+  var workbookVerified=!!ss&&ss.getId()==='1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs';
+  var notificationTriggers=new Set([
+    'NotificationSender_RunDigest10M','NotificationSenderV5_RunDigest10M',
+    'runManagerWeeklyAlert','runAuditorWeeklyAlert','runAuditorWeeklyAlertSwap20',
+    'AcceptedNotificationReliability_Trigger1M','AcceptedNotificationReconciler_Trigger1M',
+    'AcceptedNotificationReconciler_Trigger10M','NotificationQueue20_ProcessDevNow'
+  ]);
+  var visibleTriggers=ScriptApp.getProjectTriggers();
+  var notificationTriggerHandlers=[],otherTriggerCount=0;
+  for(var i=0;i<visibleTriggers.length;i++){
+    var handler=String(visibleTriggers[i].getHandlerFunction()||'').trim();
+    if(notificationTriggers.has(handler))notificationTriggerHandlers.push(handler);
+    else otherTriggerCount++;
+  }
+  var mutatingSheets=['Notification Queue','Notification_Config','Notification_Rules','Notification_Templates','Notification_Change_Log'];
+  var protectedSheets=[],unprotectedSheets=[];
+  for(var j=0;j<mutatingSheets.length;j++){
+    var sheet=ss&&typeof ss.getSheetByName==='function'?ss.getSheetByName(mutatingSheets[j]):null;
+    if(!sheet){unprotectedSheets.push(mutatingSheets[j]);continue;}
+    var protectedRanges=typeof sheet.getProtections==='function'?
+      sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).concat(
+        sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE)):[];
+    if(protectedRanges.length)protectedSheets.push(mutatingSheets[j]);
+    else unprotectedSheets.push(mutatingSheets[j]);
+  }
+  var ownerVerified=owner==='FIRESTORE';
+  var identityVerified=scriptId===expectedScriptId&&runtimeEnv==='DEV'&&env==='DEV';
+  var triggerFreezeVerified=notificationTriggerHandlers.length===0;
+  var directSheetFreezeVerified=unprotectedSheets.length===0;
+  var out={
+    ok:true,readOnly:true,freezeReady:false,
+    environment:env,workbookVerified:workbookVerified,
+    ownerVerified:ownerVerified,
+    scriptIdentityVerified:scriptId===expectedScriptId,
+    runtimeEnvVerified:runtimeEnv==='DEV',
+    visibleNotificationTriggers:notificationTriggerHandlers,
+    visibleOtherTriggerCount:otherTriggerCount,
+    triggerVisibility:'CURRENT_EXECUTING_ACCOUNT_ONLY',
+    triggerFreezeVerified:triggerFreezeVerified,
+    protectedMutatingSheets:protectedSheets,
+    unprotectedMutatingSheets:unprotectedSheets,
+    directSheetFreezeVerified:directSheetFreezeVerified,
+    directEditorIdentityEnumeration:false,
+    directEditorEvidence:'Sheets editor principals are not enumerable with this read-only GAS boundary.',
+    lastRunVerified:false,deliveryVerified:false,resendOrHistoricalRetryAuthorized:false,
+    missing:[]
+  };
+  if(!workbookVerified)out.missing.push('DEV_WORKBOOK_ID');
+  if(!ownerVerified)out.missing.push('NOTIFICATION_OWNER_FIRESTORE');
+  if(!identityVerified)out.missing.push('DEV_SCRIPT_IDENTITY');
+  if(!triggerFreezeVerified)out.missing.push('VISIBLE_LEGACY_NOTIFICATION_TRIGGERS');
+  if(!directSheetFreezeVerified)out.missing.push('DIRECT_MUTATING_SHEET_PROTECTION');
+  out.freezeReady=out.missing.length===0;
+  if(!out.freezeReady)out.ok=false;
+  Logger.log(JSON.stringify(out));return out;
+}
+
+/**
  * Comprehensive read-only DEV notification operations report.
  * One invocation combines configuration migration, scheduler inventory,
  * queue/log statistics and renderer ownership. No mail or mutation.

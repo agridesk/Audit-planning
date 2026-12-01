@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
+import vm from 'node:vm';
 const root=new URL('../../',import.meta.url);
 const read=name=>readFileSync(new URL(name,root),'utf8');
 const writer=read('NotificationManagement20.js');
@@ -75,6 +76,12 @@ const notificationConfig=read('NotificationConfig.js');
 assert.ok(notificationConfig.includes('if (devSettings) return defaultValue;'), 'DEV must not fall back to Notification_Settings for missing keys');
 assert.ok(notificationConfig.includes('nc_clone_(devSettings || nc_loadSettingsMap_())'), 'DEV settings listing must use System_Config');
 const consolidationAudit=read('NotificationConsolidationDiagnostics.js');
+assert.match(consolidationAudit,/function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK\(\)/);
+assert.match(consolidationAudit,/AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20/);
+assert.match(consolidationAudit,/CURRENT_EXECUTING_ACCOUNT_ONLY/);
+assert.match(consolidationAudit,/directEditorIdentityEnumeration:false/);
+assert.match(consolidationAudit,/out\.freezeReady=out\.missing\.length===0/);
+assert.ok(!/ScriptApp\.deleteTrigger\(|ScriptApp\.newTrigger\(|\.setValue\(|\.setValues\(|MailApp\.|GmailApp\.|UrlFetchApp\.fetch\(/.test(consolidationAudit.slice(consolidationAudit.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK()'),consolidationAudit.indexOf('/**',consolidationAudit.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK()'))||consolidationAudit.length)),'Freeze precheck must be read-only');
 for (const key of ['DEFAULT_FROM_EMAIL','DEFAULT_FROM_NAME','DEFAULT_REPLY_TO','DEFAULT_BUFFER_MINUTES','RUNNER_ENABLED','RUNNER_FREQUENCY_MINUTES','QUEUE_RETENTION_DAYS','MAIL_PROVIDER','TEST_MODE','TEST_RECIPIENT']) assert.ok(consolidationAudit.includes("'"+key+"'"), 'Canonical migration diagnostic missing '+key);
 
 const rulesBackend=read('NotificationManagement20.js');
@@ -341,4 +348,33 @@ assert.doesNotMatch(auditorBackend,/action === "deny" \|\| action === "cancel"/)
 assert.equal(nextStatus('APPROVED','CANCEL','AUDITOR'),'','Auditor must not cancel approved');
 assert.equal(nextStatus('ACCEPTED','CANCEL','AUDITOR'),'','Auditor must not cancel accepted');
 assert.equal(nextStatus('PENDING_APPROVAL','CANCEL','AUDITOR'),'PENDING_PLANNING');
+
+const freezeDiagnostics=read('NotificationConsolidationDiagnostics.js');
+const freezeBegin=freezeDiagnostics.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK()');
+const freezeEnd=freezeDiagnostics.indexOf('/**',freezeBegin+1);
+assert.ok(freezeBegin>=0&&freezeEnd>freezeBegin);
+const freezeSource=freezeDiagnostics.slice(freezeBegin,freezeEnd);
+function freezeVm({owner='FIRESTORE',scriptId='1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_au-WFzN3fh4M0L8ezHnfH93xb',triggers=[],sheetProtected=true}={}){
+ const names=['Notification Queue','Notification_Config','Notification_Rules','Notification_Templates','Notification_Change_Log'];
+ const sheets=new Map(names.map(name=>[name,{
+  getProtections:()=>sheetProtected?[{}]:[]
+ }]));
+ const ss={getId:()=> '1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs',getSheetByName:name=>sheets.get(name)||null};
+ const props={getProperty:key=>key==='AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20'?owner:key==='AUDIT_RUNTIME_ENV'?'DEV':null};
+ const ctx=vm.createContext({
+  SYS_getEnv_:()=> 'DEV',
+  PropertiesService:{getScriptProperties:()=>props},
+  ScriptApp:{getScriptId:()=>scriptId,getProjectTriggers:()=>triggers.map(handler=>({getHandlerFunction:()=>handler})) ,ProtectionType:{SHEET:'SHEET',RANGE:'RANGE'}},
+  SpreadsheetApp:{getActiveSpreadsheet:()=>ss,ProtectionType:{SHEET:'SHEET',RANGE:'RANGE'}},
+  Logger:{log:()=>{}}
+ });
+ vm.runInContext(freezeSource,ctx);
+ return ctx.RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK();
+}
+assert.equal(freezeVm().freezeReady,true,'Protected source-only freeze should be ready');
+assert.equal(freezeVm({owner:'SHEETS'}).freezeReady,false,'SHEETS owner must leave cutover freeze open');
+assert.equal(freezeVm({scriptId:'wrong-script'}).freezeReady,false,'Wrong GAS script identity must leave freeze open');
+assert.equal(freezeVm({triggers:['NotificationSender_RunDigest10M']}).freezeReady,false,'Visible legacy digest trigger must leave freeze open');
+assert.equal(freezeVm({sheetProtected:false}).freezeReady,false,'Unprotected direct Sheets mutation surface must leave freeze open');
+
 console.log('notifications-gas-contract-20: PASS');

@@ -126,7 +126,8 @@ function RUN_NOTIFICATION_TRIGGER_INVENTORY() {
  * It never changes properties, triggers, protections or notification state.
  * Missing owner, script, trigger or direct-editor evidence leaves the freeze open.
  */
-function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK() {
+function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK(evidence) {
+  evidence=evidence&&typeof evidence==='object'?evidence:{};
   var env=typeof SYS_getEnv_==='function'?String(SYS_getEnv_()||'').toUpperCase():'UNKNOWN';
   var props=PropertiesService.getScriptProperties();
   var owner=props.getProperty('AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20');
@@ -161,8 +162,11 @@ function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK() {
   }
   var ownerVerified=owner==='FIRESTORE';
   var identityVerified=scriptId===expectedScriptId&&runtimeEnv==='DEV'&&env==='DEV';
-  var triggerFreezeVerified=notificationTriggerHandlers.length===0;
-  var directSheetFreezeVerified=unprotectedSheets.length===0;
+  var visibleNotificationTriggersAbsent=notificationTriggerHandlers.length===0;
+  var allListedMutatingSheetsObservedProtected=unprotectedSheets.length===0;
+  var hiddenTriggerVisibilityVerified=evidence.hiddenTriggerVisibilityVerified===true;
+  var directEditorIdentityEnumeration=evidence.directEditorIdentityEnumeration===true;
+  var fullMutatingSheetProtectionVerified=evidence.fullMutatingSheetProtectionVerified===true;
   var out={
     ok:true,readOnly:true,freezeReady:false,
     environment:env,workbookVerified:workbookVerified,
@@ -172,20 +176,25 @@ function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK() {
     visibleNotificationTriggers:notificationTriggerHandlers,
     visibleOtherTriggerCount:otherTriggerCount,
     triggerVisibility:'CURRENT_EXECUTING_ACCOUNT_ONLY',
-    triggerFreezeVerified:triggerFreezeVerified,
+    visibleNotificationTriggersAbsent:visibleNotificationTriggersAbsent,
     protectedMutatingSheets:protectedSheets,
     unprotectedMutatingSheets:unprotectedSheets,
-    directSheetFreezeVerified:directSheetFreezeVerified,
-    directEditorIdentityEnumeration:false,
-    directEditorEvidence:'Sheets editor principals are not enumerable with this read-only GAS boundary.',
+    allListedMutatingSheetsObservedProtected:allListedMutatingSheetsObservedProtected,
+    hiddenTriggerVisibilityVerified:hiddenTriggerVisibilityVerified,
+    directEditorIdentityEnumeration:directEditorIdentityEnumeration,
+    fullMutatingSheetProtectionVerified:fullMutatingSheetProtectionVerified,
+    directEditorEvidence:'Explicit editor-principal evidence is required; this read-only GAS boundary cannot prove it alone.',
     lastRunVerified:false,deliveryVerified:false,resendOrHistoricalRetryAuthorized:false,
     missing:[]
   };
   if(!workbookVerified)out.missing.push('DEV_WORKBOOK_ID');
   if(!ownerVerified)out.missing.push('NOTIFICATION_OWNER_FIRESTORE');
   if(!identityVerified)out.missing.push('DEV_SCRIPT_IDENTITY');
-  if(!triggerFreezeVerified)out.missing.push('VISIBLE_LEGACY_NOTIFICATION_TRIGGERS');
-  if(!directSheetFreezeVerified)out.missing.push('DIRECT_MUTATING_SHEET_PROTECTION');
+  if(!visibleNotificationTriggersAbsent)out.missing.push('VISIBLE_LEGACY_NOTIFICATION_TRIGGERS');
+  if(!allListedMutatingSheetsObservedProtected)out.missing.push('LISTED_MUTATING_SHEET_PROTECTION_OBSERVED');
+  if(!hiddenTriggerVisibilityVerified)out.missing.push('HIDDEN_TRIGGER_VISIBILITY_UNVERIFIED');
+  if(!directEditorIdentityEnumeration)out.missing.push('DIRECT_EDITOR_PRINCIPALS_UNVERIFIED');
+  if(!fullMutatingSheetProtectionVerified)out.missing.push('FULL_MUTATING_SHEET_PROTECTION_UNVERIFIED');
   out.freezeReady=out.missing.length===0;
   if(!out.freezeReady)out.ok=false;
   Logger.log(JSON.stringify(out));return out;

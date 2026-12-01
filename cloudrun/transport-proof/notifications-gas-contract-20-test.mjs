@@ -76,12 +76,14 @@ const notificationConfig=read('NotificationConfig.js');
 assert.ok(notificationConfig.includes('if (devSettings) return defaultValue;'), 'DEV must not fall back to Notification_Settings for missing keys');
 assert.ok(notificationConfig.includes('nc_clone_(devSettings || nc_loadSettingsMap_())'), 'DEV settings listing must use System_Config');
 const consolidationAudit=read('NotificationConsolidationDiagnostics.js');
-assert.match(consolidationAudit,/function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK\(\)/);
+assert.match(consolidationAudit,/function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK\(evidence\)/);
 assert.match(consolidationAudit,/AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20/);
 assert.match(consolidationAudit,/CURRENT_EXECUTING_ACCOUNT_ONLY/);
-assert.match(consolidationAudit,/directEditorIdentityEnumeration:false/);
+assert.match(consolidationAudit,/directEditorIdentityEnumeration=evidence\.directEditorIdentityEnumeration===true/);
+assert.match(consolidationAudit,/hiddenTriggerVisibilityVerified=evidence\.hiddenTriggerVisibilityVerified===true/);
+assert.match(consolidationAudit,/fullMutatingSheetProtectionVerified=evidence\.fullMutatingSheetProtectionVerified===true/);
 assert.match(consolidationAudit,/out\.freezeReady=out\.missing\.length===0/);
-assert.ok(!/ScriptApp\.deleteTrigger\(|ScriptApp\.newTrigger\(|\.setValue\(|\.setValues\(|MailApp\.|GmailApp\.|UrlFetchApp\.fetch\(/.test(consolidationAudit.slice(consolidationAudit.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK()'),consolidationAudit.indexOf('/**',consolidationAudit.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK()'))||consolidationAudit.length)),'Freeze precheck must be read-only');
+assert.ok(!/ScriptApp\.deleteTrigger\(|ScriptApp\.newTrigger\(|\.setValue\(|\.setValues\(|MailApp\.|GmailApp\.|UrlFetchApp\.fetch\(/.test(consolidationAudit.slice(consolidationAudit.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK(evidence)'),consolidationAudit.indexOf('/**',consolidationAudit.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK(evidence)'))||consolidationAudit.length)),'Freeze precheck must be read-only');
 for (const key of ['DEFAULT_FROM_EMAIL','DEFAULT_FROM_NAME','DEFAULT_REPLY_TO','DEFAULT_BUFFER_MINUTES','RUNNER_ENABLED','RUNNER_FREQUENCY_MINUTES','QUEUE_RETENTION_DAYS','MAIL_PROVIDER','TEST_MODE','TEST_RECIPIENT']) assert.ok(consolidationAudit.includes("'"+key+"'"), 'Canonical migration diagnostic missing '+key);
 
 const rulesBackend=read('NotificationManagement20.js');
@@ -350,11 +352,11 @@ assert.equal(nextStatus('ACCEPTED','CANCEL','AUDITOR'),'','Auditor must not canc
 assert.equal(nextStatus('PENDING_APPROVAL','CANCEL','AUDITOR'),'PENDING_PLANNING');
 
 const freezeDiagnostics=read('NotificationConsolidationDiagnostics.js');
-const freezeBegin=freezeDiagnostics.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK()');
+const freezeBegin=freezeDiagnostics.indexOf('function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK(evidence)');
 const freezeEnd=freezeDiagnostics.indexOf('/**',freezeBegin+1);
 assert.ok(freezeBegin>=0&&freezeEnd>freezeBegin);
 const freezeSource=freezeDiagnostics.slice(freezeBegin,freezeEnd);
-function freezeVm({owner='FIRESTORE',scriptId='1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_au-WFzN3fh4M0L8ezHnfH93xb',triggers=[],sheetProtected=true}={}){
+function freezeVm({owner='FIRESTORE',scriptId='1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_au-WFzN3fh4M0L8ezHnfH93xb',triggers=[],sheetProtected=true,evidence={}}={}){
  const names=['Notification Queue','Notification_Config','Notification_Rules','Notification_Templates','Notification_Change_Log'];
  const sheets=new Map(names.map(name=>[name,{
   getProtections:()=>sheetProtected?[{}]:[]
@@ -369,9 +371,13 @@ function freezeVm({owner='FIRESTORE',scriptId='1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_a
   Logger:{log:()=>{}}
  });
  vm.runInContext(freezeSource,ctx);
- return ctx.RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK();
+ return ctx.RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK(evidence);
 }
-assert.equal(freezeVm().freezeReady,true,'Protected source-only freeze should be ready');
+const completeEvidence={hiddenTriggerVisibilityVerified:true,directEditorIdentityEnumeration:true,fullMutatingSheetProtectionVerified:true};
+assert.equal(freezeVm({evidence:completeEvidence}).freezeReady,true,'All explicit freeze evidence should permit ready');
+assert.equal(freezeVm().freezeReady,false,'Missing hidden-trigger and direct-editor evidence must fail closed');
+assert.equal(freezeVm({evidence:{hiddenTriggerVisibilityVerified:true,directEditorIdentityEnumeration:false,fullMutatingSheetProtectionVerified:true}}).freezeReady,false,'Missing direct-editor evidence must fail closed');
+assert.equal(freezeVm({evidence:{hiddenTriggerVisibilityVerified:false,directEditorIdentityEnumeration:true,fullMutatingSheetProtectionVerified:true}}).freezeReady,false,'Missing hidden-trigger evidence must fail closed');
 assert.equal(freezeVm({owner:'SHEETS'}).freezeReady,false,'SHEETS owner must leave cutover freeze open');
 assert.equal(freezeVm({scriptId:'wrong-script'}).freezeReady,false,'Wrong GAS script identity must leave freeze open');
 assert.equal(freezeVm({triggers:['NotificationSender_RunDigest10M']}).freezeReady,false,'Visible legacy digest trigger must leave freeze open');

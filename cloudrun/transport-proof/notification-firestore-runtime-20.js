@@ -1,9 +1,13 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {buildEcasLifecycleOutbox20} from './ecas-lifecycle-outbox-20.mjs';
 
 const ordered=value=>Array.isArray(value)?value.map(ordered):value&&typeof value==='object'
  ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,ordered(value[key])])):value;
-const hash=value=>createHash('sha256').update(JSON.stringify(ordered(value))).digest('hex');
+const hash=value=>createHash('sha256').update(JSON.stringify(ordered(value))??'undefined').digest('hex');
 const email=value=>typeof value==='string'&&/^[^@\s,;<>\r\n]+@[^@\s,;<>\r\n]+\.[^@\s,;<>\r\n]+$/.test(value);
+const confirmedReceipt=receipt=>receipt?.provider==='RESEND'&&Number.isInteger(receipt.statusCode)&&
+ receipt.statusCode>=200&&receipt.statusCode<300&&
+ /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(receipt.id||'');
 export const NOTIFICATION_CONTRACT_20='FIRESTORE_NOTIFICATION_V1';
 export function notificationOwnerEnabled20(env,{isDev,atomicEnabled,projectId}){
  const owner=env.AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20;
@@ -21,7 +25,8 @@ export function validateNotificationPolicy20(policy){
     !email(policy.testRecipient)||!email(policy.fromEmail)||!email(policy.replyTo)||
     typeof policy.fromName!=='string'||!policy.fromName.trim()||/[\r\n<>"]/.test(policy.fromName)||
     !policy.rendererRules||typeof policy.rendererRules!=='object'||Array.isArray(policy.rendererRules)||
-    !policy.scopeColors||typeof policy.scopeColors!=='object'||Array.isArray(policy.scopeColors))
+    !policy.scopeColors||typeof policy.scopeColors!=='object'||Array.isArray(policy.scopeColors)||
+    !policy.eventConfigs||typeof policy.eventConfigs!=='object'||Array.isArray(policy.eventConfigs))
   throw Error('NOTIFICATION_FIRESTORE_POLICY_REQUIRED');
  return policy;
 }
@@ -42,20 +47,91 @@ const queueRows=intents=>{
 export const notificationRowId20=row=>hash([NOTIFICATION_CONTRACT_20,row]);
 export const notificationPayloadDigest20=entry=>hash(Object.fromEntries(
  ['id','contract','operationId','auditId','auditorUid','sourceRevision','index','event','row',
-  'payload','envelope','policyVersion','originalRecipient'].map(key=>[key,entry[key]])));
+  'payload','envelope','policyVersion','originalRecipient','kind','deliveryId','deliveryMode',
+  'members','groupKey','createdAt','dueAt'].map(key=>[key,entry[key]])));
+const envelopeFor=(mail,recipient,policy)=>{
+ if(!mail?.subject||!mail.body||!mail.htmlBody)throw Error('NOTIFICATION_RENDER_INCOMPLETE');
+ return {from:`${policy.fromName} <${policy.fromEmail}>`,to:[policy.testRecipient],
+  reply_to:policy.replyTo,subject:'[DEV TEST] '+mail.subject,
+  text:'DEV TEST_TO_SELF redirect\nOriginal recipient(s): '+recipient+'\n\n'+mail.body,
+  html:'<div><b>DEV TEST_TO_SELF redirect</b></div>'+mail.htmlBody};
+};
+const supportedEvents={
+ APPROVE:new Set(['AUDIT_APPROVED','ECAS_AUDIT_APPROVAL_DIGEST']),
+ ACCEPT:new Set(['AUDIT_ACCEPTED','ECAS_AUDIT_APPROVAL_DIGEST']),
+ CANCEL:new Set(['AUDIT_CANCELLED_BY_AUDITOR','AUDIT_CANCELLED_BY_MANAGER','ECAS_AUDIT_CANCELLED_DIGEST']),
+ REJECT:new Set(['AUDIT_REJECTED_BY_MANAGER','ECAS_AUDIT_REJECTED_DIGEST']),
+ COMPLETE:new Set()
+};
+function snapshotFields(snapshot){
+ const result={};
+ for(const [index,name] of (snapshot?.headers||[]).entries())
+  result[String(name).toLowerCase().replace(/[^a-z0-9]/g,'')]=snapshot.row?.[index];
+ return result;
+}
+async function enrollDigest(tx,entry,policy,render,groups,heads,entries){
+ if(!policy.timeZone)throw Error('NOTIFICATION_DIGEST_TIMEZONE_REQUIRED');
+ const cfg=entry.payload.config,minutes=cfg.bufferMinutes,clock=entry.createdAt;
+ if(!Number.isSafeInteger(minutes)||minutes<1||minutes>1440||!cfg.digestGroup||!Number.isFinite(clock))
+  throw Error('NOTIFICATION_DIGEST_WINDOW_INVALID');
+ const identity=entry.payload.recipientRole==='AUDITOR'?'AUDITOR:'+entry.auditorUid:
+  /^ECAS_/.test(entry.event)?'CERTIFICATION_BODY:ECAS':'MANAGER:'+policy.managerUid;
+ if(identity==='MANAGER:undefined'||identity==='MANAGER:')throw Error('NOTIFICATION_MANAGER_UID_REQUIRED');
+ const groupKey=hash([identity,cfg.digestGroup,entry.originalRecipient,policy.version]);
+ let head=heads.get(groupKey);
+ if(!head){head=(await tx.get('notificationDigestHead',groupKey))?.value||{sequence:0};heads.set(groupKey,head);}
+ let group=head.id?(groups.get(head.id)||(await tx.get('notification',head.id))?.value):null;
+ if(group&&(group.contract!==NOTIFICATION_CONTRACT_20||group.kind!=='DIGEST'||
+    group.groupKey!==groupKey||notificationPayloadDigest20(group)!==group.payloadDigest))
+  throw Error('NOTIFICATION_DIGEST_CORRUPT');
+ if(!group||group.state!=='QUEUED'||clock>=group.dueAt){
+  const sequence=head.sequence+1,id='digest-'+hash([groupKey,sequence,entry.operationId]);
+  if(await tx.get('notification',id))throw Error('NOTIFICATION_DIGEST_ID_COLLISION');
+  const rolling=/ECAS|CUSTOMER|CLIENT/.test(cfg.digestGroup)||
+   ['AUDITOR_OPERATIONAL','MANAGER_APPROVAL','RICH_OPERATIONAL','MANAGER_APPROVAL_OPERATIONAL'].includes(cfg.digestGroup);
+  const dueAt=rolling?clock+minutes*60000:(Math.floor(clock/(minutes*60000))+1)*minutes*60000;
+  group={id,contract:NOTIFICATION_CONTRACT_20,kind:'DIGEST',groupKey,policyVersion:policy.version,
+   originalRecipient:entry.originalRecipient,createdAt:entry.createdAt,dueAt,members:[],
+   deliveryMode:policy.mode,state:'QUEUED'};
+  head={id,sequence};heads.set(groupKey,head);
+ }
+ if(group.members.length>=100)throw Error('NOTIFICATION_DIGEST_MEMBER_LIMIT');
+ entry.state='BUFFERED';entry.deliveryId=group.id;
+ entry.payloadDigest=notificationPayloadDigest20(entry);
+ const items=[];
+ for(const member of group.members){
+  const previous=entries.find(item=>item.id===member.id)||(await tx.get('notification',member.id))?.value;
+  if(!previous||notificationPayloadDigest20(previous)!==member.payloadDigest)
+   throw Error('NOTIFICATION_DIGEST_MEMBER_CORRUPT');
+  items.push(previous.payload);
+ }
+ items.push(entry.payload);
+ group={...group,members:[...group.members,{id:entry.id,operationId:entry.operationId,payloadDigest:entry.payloadDigest}],
+  envelope:envelopeFor(render({items,policy,createdAt:group.createdAt}),entry.originalRecipient,policy)};
+ group.payloadDigest=notificationPayloadDigest20(group);
+ groups.set(group.id,group);
+}
 export function createNotificationCommitWriter20({render}){
  if(typeof render!=='function')throw Error('NOTIFICATION_RENDERER_REQUIRED');
- return async function prepare(tx,{operationId,auditId,action,auditorId,snapshot}){
+ return async function prepare(tx,{operationId,auditId,action,auditorId,snapshot,previousAudit,createdAt=new Date().toISOString()}){
   const rows=queueRows(snapshot.appendIntents||[]);
-  if(!rows.length)return null;
-  if(!['PLAN','ACCEPT'].includes(action)||!auditorId||!snapshot.sourceRevision||
+  if(!rows.length){
+   if(['PLAN','APPROVE','ACCEPT','CANCEL','REJECT'].includes(action))throw Error('NOTIFICATION_OPERATION_INTAKE_REQUIRED');
+   return null;
+  }
+  createdAt=typeof createdAt==='number'?createdAt:Date.parse(createdAt);
+  if(!Number.isSafeInteger(createdAt)||createdAt<=0)throw Error('NOTIFICATION_COMMIT_TIME_REQUIRED');
+  auditorId=auditorId||previousAudit?.auditorId;
+  if(!['PLAN','APPROVE','ACCEPT','CANCEL','REJECT','COMPLETE'].includes(action)||!auditorId||
+     !/^[a-f0-9]{24}$/.test(snapshot.sourceRevision||'')||
      snapshot.auditId!==auditId||!Array.isArray(snapshot.headers)||!Array.isArray(snapshot.row))
    throw Error('NOTIFICATION_COMMITTED_PROVENANCE_REQUIRED');
-  const uidColumns=snapshot.headers.flatMap((name,i)=>String(name).replace(/[\s_]/g,'').toLowerCase()==='auditoruid'?[i]:[]);
-  if(uidColumns.length!==1||snapshot.row[uidColumns[0]]!==auditorId)
+  const identitySnapshot=['CANCEL','REJECT','COMPLETE'].includes(action)?previousAudit?.snapshot:snapshot;
+  const uidColumns=(identitySnapshot?.headers||[]).flatMap((name,i)=>String(name).replace(/[\s_]/g,'').toLowerCase()==='auditoruid'?[i]:[]);
+  if(uidColumns.length!==1||identitySnapshot.row[uidColumns[0]]!==auditorId)
    throw Error('NOTIFICATION_AUDITOR_UID_REQUIRED');
   const policy=validateNotificationPolicy20((await tx.get('notificationPolicy','active'))?.value);
-  const entries=[];
+  const entries=[],groups=new Map(),heads=new Map(),priorFields=snapshotFields(previousAudit?.snapshot);
   for(const [index,row] of rows.entries()){
    if(!Array.isArray(row)||row.length!==13||!row[10]||row[4]!==auditId||
       !['PENDING','AUDIT_TRAIL'].includes(row[1])||![0,'0'].includes(row[8])||row[9]||row[11])
@@ -69,12 +145,23 @@ export function createNotificationCommitWriter20({render}){
    const trail=row[1]==='AUDIT_TRAIL';
    if(trail&&(row[2]!=='LIFECYCLE_STATUS_CHANGED'||row[3]||payload.type!==row[2]||payload.action!==action))
     throw Error('NOTIFICATION_TRAIL_CONTRACT_UNSUPPORTED');
-   let envelope=null;
+   let envelope=null,recipient=row[3],buffered=false,suppressed=false;
    if(!trail){
-    const cfg=payload.config;
-    if(action!=='PLAN'||!['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR'].includes(row[2])||
+    if((action==='PLAN'?!['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR'].includes(row[2]):
+        !supportedEvents[action]?.has(row[2]))||payload.eventType!==row[2]||!email(row[3]))
+     throw Error('NOTIFICATION_EVENT_OR_DIGEST_UNSUPPORTED');
+    const canonical=policy.eventConfigs[row[2]];
+    if(!canonical||typeof canonical.active!=='boolean'||typeof canonical.sendEmail!=='boolean'||
+       typeof canonical.logOnly!=='boolean')
+     throw Error('NOTIFICATION_CANONICAL_EVENT_POLICY_REQUIRED');
+    payload.config=structuredClone(canonical);
+    suppressed=!canonical.active||!canonical.sendEmail||canonical.logOnly;
+    if(!suppressed){
+    if(action==='PLAN'){
+     const cfg=payload.config;
+     if(!['AUDIT_PLANNED_BY_MANAGER','AUDIT_PLANNED_BY_AUDITOR'].includes(row[2])||
        payload.eventType!==row[2]||!email(row[3])||cfg?.active!==true||cfg.sendEmail!==true||
-       cfg.logOnly!==false||cfg.consolidate!==false||cfg.bufferMinutes!==0||
+       cfg.logOnly!==false||typeof cfg.consolidate!=='boolean'||!Number.isSafeInteger(cfg.bufferMinutes)||cfg.bufferMinutes<0||
        !Array.isArray(payload.blocks)||!payload.blocks.length||!Array.isArray(payload.scopes))
      throw Error('NOTIFICATION_EVENT_OR_DIGEST_UNSUPPORTED');
     const expectedRole=row[2]==='AUDIT_PLANNED_BY_MANAGER'?'AUDITOR':'MANAGER';
@@ -85,25 +172,101 @@ export function createNotificationCommitWriter20({render}){
        (cfg.replyTo&&cfg.replyTo!==policy.replyTo)||
        (expectedRole==='AUDITOR'&&row[3]!==payload.auditorEmail))
      throw Error('NOTIFICATION_RECIPIENT_OR_TEMPLATE_CONFLICT');
-    const frozen={...structuredClone(payload),auditorUid:auditorId};
-    const mail=render({event:row[2],payload:frozen,policy});
-    if(!mail?.subject||!mail.body||!mail.htmlBody)throw Error('NOTIFICATION_RENDER_INCOMPLETE');
-    envelope={from:`${policy.fromName} <${policy.fromEmail}>`,to:[policy.testRecipient],
-     reply_to:policy.replyTo,subject:'[DEV TEST] '+mail.subject,
-     text:'DEV TEST_TO_SELF redirect\nOriginal recipient(s): '+row[3]+'\n\n'+mail.body,
-     html:'<div><b>DEV TEST_TO_SELF redirect</b></div>'+mail.htmlBody};
+    buffered=cfg.consolidate===true&&cfg.bufferMinutes>0;
+    }else{
+     if(!supportedEvents[action]?.has(row[2])||payload.eventType!==row[2]||!email(row[3]))
+      throw Error('NOTIFICATION_EVENT_OR_DIGEST_UNSUPPORTED');
+     const cfg=policy.eventConfigs?.[row[2]];
+     if(!cfg||cfg.active!==true||cfg.sendEmail!==true||cfg.logOnly!==false||
+        cfg.templateKeyDefault!==row[2]||
+        !['COMPACT_LIFECYCLE','EXTERNAL_OPERATIONAL','RICH_OPERATIONAL'].includes(cfg.templateFamily)||
+        cfg.fromEmail!==policy.fromEmail||cfg.fromName!==policy.fromName)
+      throw Error('NOTIFICATION_CANONICAL_EVENT_POLICY_REQUIRED');
+     payload.config=structuredClone(cfg);
+     let planning;
+     try{planning=JSON.parse(priorFields.planningjson||'{}');}catch{throw Error('NOTIFICATION_FROZEN_PLANNING_INVALID');}
+     payload.blocks=payload.blocks||previousAudit?.blocks||planning.blocks||[];
+     payload.scopes=payload.scopes||[];
+     payload.companyUid=payload.companyUid||priorFields.companyuid||'';
+     payload.mpsNumber=payload.mpsNumber||priorFields.mpsnumber||'';
+     payload.auditorName=payload.auditorName||priorFields.auditorname||'';
+     payload.auditorEmail=payload.auditorEmail||previousAudit?.snapshot?.assignedTo||'';
+     payload.recipientEmail=recipient;
+     buffered=cfg.consolidate===true&&cfg.bufferMinutes>0;
+     if(/^ECAS_/.test(row[2])){
+      if(cfg.recipientMode!=='EMAIL'||!email(cfg.recipientTarget)||!buffered)
+       throw Error('NOTIFICATION_ECAS_RECIPIENT_POLICY_REQUIRED');
+      recipient=cfg.recipientTarget;payload.recipientEmail=recipient;
+      if(/CANCELLED|REJECTED/.test(row[2])){
+       const prior=(await tx.get('notificationCommunication',auditId))?.value;
+       const delivered=prior&&(await tx.get('notification',prior.notificationId))?.value;
+       const delivery=delivered?.deliveryId&&(await tx.get('notification',delivered.deliveryId))?.value;
+       const source=delivered&&(await tx.get('outbox',delivered.operationId))?.value;
+       if(prior?.deliveryMode!=='DIRECT'||prior.state!=='SENT'||prior.auditId!==auditId||!delivered||
+          delivered.state!=='SENT'||delivered.deliveryMode!=='DIRECT'||
+          !confirmedReceipt(prior.receipt)||hash(delivered.receipt)!==hash(prior.receipt)||
+          delivered.auditId!==auditId||delivered.auditorUid!==auditorId||
+          notificationPayloadDigest20(delivered)!==delivered.payloadDigest||
+          prior.payloadDigest!==delivered.payloadDigest||hash(prior.payload)!==hash(delivered.payload)||
+          source?.state!=='PROJECTED'||source.notificationContract?.contract!==NOTIFICATION_CONTRACT_20||
+          !source.notificationContract.entries.some(item=>item.id===delivered.id&&item.payloadDigest===delivered.payloadDigest)||
+          delivery?.state!=='SENT'||delivery.deliveryMode!=='DIRECT'||
+          hash(delivery.receipt)!==hash(prior.receipt)||notificationPayloadDigest20(delivery)!==delivery.payloadDigest||
+          delivery.finishedAt!==delivered.finishedAt||
+          delivery.envelope?.to?.length!==1||delivery.envelope.to[0]!==recipient||
+          !delivery.members?.some(item=>item.id===delivered.id&&item.payloadDigest===delivered.payloadDigest)||
+          prior.recipientEmail!==recipient||prior.auditorUid!==auditorId||
+          payload.priorDeliveryReceipt!==prior.notificationId)
+        throw Error('NOTIFICATION_ECAS_GENUINE_PRIOR_RECEIPT_REQUIRED');
+       const frozen=prior.payload,reason=entries.find(entry=>entry.state==='RECORDED')?.payload?.reason;
+       const expected=buildEcasLifecycleOutbox20({auditId,action,reason,
+        transitionId:payload.transitionId,committedTransition:{committed:true,auditId,action},
+        previousCommunication:{verified:true,receipt:prior.notificationId,recipientEmail:recipient,
+         schedule:{auditId,date:frozen.blocks?.[0]?.date,auditorUid:frozen.auditorUid,
+          auditorName:frozen.auditorName,auditorEmail:frozen.auditorEmail,company:frozen.company,
+          mpsNumber:frozen.mpsNumber,scopes:frozen.scopes,blocks:frozen.blocks,hours:frozen.plannedHours}}});
+       const wanted=expected.queueWrites?.[0]?.payload;
+       const keys=['idempotencyKey','priorSchedule','priorDeliveryReceipt','originalEcasCommunicationId',
+        'company','mpsNumber','auditorUid','auditorName','auditorEmail','blocks','scopes','plannedHours','ecasComment'];
+       if(!wanted||keys.some(key=>hash(payload[key])!==hash(wanted[key]))||row[10]!==wanted.idempotencyKey)
+        throw Error('NOTIFICATION_ECAS_FROZEN_SCHEDULE_MISMATCH');
+      }
+     }
+     if(cfg.requireReason===true&&!String(payload.ecasComment||payload.reason||payload.comment||'').trim())
+      throw Error('NOTIFICATION_REASON_REQUIRED');
+    }
+    if(!buffered)envelope=envelopeFor(render({event:row[2],payload,policy,createdAt}),recipient,policy);
+    }
    }
    const id=notificationRowId20(row);
    if(entries.some(entry=>entry.id===id))throw Error('NOTIFICATION_DUPLICATE_INTENT');
-   entries.push({id,contract:NOTIFICATION_CONTRACT_20,operationId,auditId,auditorUid:auditorId,
+   entries.push({id,contract:NOTIFICATION_CONTRACT_20,kind:'EVENT',operationId,auditId,auditorUid:auditorId,
     sourceRevision:snapshot.sourceRevision,index,event:row[2],row:structuredClone(row),
-    payload:structuredClone(payload),envelope,policyVersion:policy.version,originalRecipient:row[3],
-    state:trail?'RECORDED':'QUEUED'});
+    payload:structuredClone(payload),envelope,policyVersion:policy.version,originalRecipient:recipient,
+    deliveryMode:policy.mode,createdAt,state:trail?'RECORDED':suppressed?'SUPPRESSED':'QUEUED',
+    ...(suppressed?{reason:'EVENT_POLICY_SUPPRESSED'}:{})});
+   if(buffered)await enrollDigest(tx,entries.at(-1),policy,render,groups,heads,entries);
   }
-  if(action==='PLAN'&&(entries.length!==2||entries.filter(entry=>entry.state==='QUEUED').length!==1||
+  if(action==='PLAN'&&(entries.length!==2||entries.filter(entry=>['QUEUED','BUFFERED','SUPPRESSED'].includes(entry.state)).length!==1||
      entries.filter(entry=>entry.state==='RECORDED').length!==1)||
-     action==='ACCEPT'&&(entries.length!==1||entries[0].state!=='RECORDED'))
+     entries.filter(entry=>entry.state==='RECORDED').length!==1||
+     action==='APPROVE'&&(!entries.some(entry=>entry.event==='AUDIT_APPROVED')||
+      !entries.some(entry=>entry.event==='ECAS_AUDIT_APPROVAL_DIGEST')||entries.length!==3)||
+     action==='ACCEPT'&&entries.length!==1&&
+      !(entries.length===3&&entries.some(entry=>entry.event==='AUDIT_ACCEPTED')&&
+       entries.some(entry=>entry.event==='ECAS_AUDIT_APPROVAL_DIGEST'))||
+     action==='CANCEL'&&entries.filter(entry=>/^AUDIT_CANCELLED_BY_(AUDITOR|MANAGER)$/.test(entry.event)).length!==1||
+     action==='REJECT'&&entries.filter(entry=>entry.event==='AUDIT_REJECTED_BY_MANAGER').length!==1)
    throw Error('NOTIFICATION_OPERATION_SHAPE_UNSUPPORTED');
+  if(['CANCEL','REJECT'].includes(action)){
+   const prior=(await tx.get('notificationCommunication',auditId))?.value;
+   if(prior?.deliveryMode==='DIRECT'&&prior.state==='SENT'){
+    const event=action==='CANCEL'?'ECAS_AUDIT_CANCELLED_DIGEST':'ECAS_AUDIT_REJECTED_DIGEST',cfg=policy.eventConfigs[event];
+    if(!cfg)throw Error('NOTIFICATION_CANONICAL_EVENT_POLICY_REQUIRED');
+    if(cfg.active===true&&cfg.sendEmail===true&&cfg.logOnly===false&&!entries.some(entry=>entry.event===event))
+     throw Error('NOTIFICATION_ECAS_FOLLOWUP_INTENT_REQUIRED');
+   }
+  }
   for(const entry of entries){
    entry.payloadDigest=notificationPayloadDigest20(entry);
    const previous=await tx.get('notification',entry.id);
@@ -115,6 +278,8 @@ export function createNotificationCommitWriter20({render}){
    }
   }
   for(const entry of entries)tx.set('notification',entry.id,entry);
+  for(const [id,group] of groups)tx.set('notification',id,group);
+  for(const [key,head] of heads)tx.set('notificationDigestHead',key,head);
   return {contract:NOTIFICATION_CONTRACT_20,operationId,
    entries:entries.map(({id,payloadDigest})=>({id,payloadDigest}))};
  };
@@ -159,7 +324,7 @@ export function createResendNotificationTransport20({apiKey,fetchImpl=fetch}){
   let data;
   try{data=await response.json();}catch{data=null;}
   if(!response.ok){
-   const definite=response.status>=400&&response.status<500&&response.status!==408;
+   const definite=response.status>=400&&response.status<500&&![408,409].includes(response.status);
    throw Object.assign(Error('NOTIFICATION_PROVIDER_HTTP_'+response.status),
     {deliveryRejected:definite,deliveryUnconfirmed:!definite});
   }
@@ -175,12 +340,22 @@ export function createNotificationWorker20({store,send,now=Date.now,token=random
  async function run(id){
   let record=await store.readNotification(id);
   if(!record||record.contract!==NOTIFICATION_CONTRACT_20)throw Error('NOTIFICATION_INTAKE_UNSUPPORTED');
-  const source=await store.readOutbox(record.operationId);
-  if(source?.notificationContract?.contract!==NOTIFICATION_CONTRACT_20||
-     notificationPayloadDigest20(record)!==record.payloadDigest||
-     !source.notificationContract.entries.some(item=>item.id===id&&item.payloadDigest===record.payloadDigest))
-   throw Error('NOTIFICATION_COMMIT_PROOF_REQUIRED');
-  if(source.state!=='PROJECTED')return {state:'WAITING_FOR_PLANNING_PROJECTION'};
+  if(notificationPayloadDigest20(record)!==record.payloadDigest)throw Error('NOTIFICATION_COMMIT_PROOF_REQUIRED');
+  const members=record.kind==='DIGEST'?record.members:[{id,operationId:record.operationId,payloadDigest:record.payloadDigest}];
+  if(!Array.isArray(members)||!members.length||members.length>100)throw Error('NOTIFICATION_DIGEST_MEMBERS_REQUIRED');
+  for(const member of members){
+   const source=await store.readOutbox(member.operationId);
+   if(source?.notificationContract?.contract!==NOTIFICATION_CONTRACT_20||
+      !source.notificationContract.entries.some(item=>item.id===member.id&&item.payloadDigest===member.payloadDigest))
+    throw Error('NOTIFICATION_COMMIT_PROOF_REQUIRED');
+   if(record.kind==='DIGEST'){
+    const original=await store.readNotification(member.id);
+    if(!original||notificationPayloadDigest20(original)!==member.payloadDigest||original.deliveryId!==id)
+     throw Error('NOTIFICATION_DIGEST_MEMBER_CORRUPT');
+   }
+   if(source.state!=='PROJECTED')return {state:'WAITING_FOR_PLANNING_PROJECTION'};
+  }
+  if(record.dueAt>now())return {state:'BUFFERED'};
   if(record.state==='DISPATCHING'){
    if(record.leaseUntil<=now()){
     const expired=await store.changeNotification(id,current=>current.state==='DISPATCHING'&&current.leaseUntil<=now()
@@ -195,8 +370,9 @@ export function createNotificationWorker20({store,send,now=Date.now,token=random
   if(policy.version!==record.policyVersion||record.envelope?.to?.length!==1||
      record.envelope.to[0]!==policy.testRecipient)throw Error('NOTIFICATION_POLICY_CHANGED');
   const owner=token();
+  const expectedDigest=record.payloadDigest;
   record=await store.changeNotification(id,current=>
-   current.state==='QUEUED'||current.state==='CLAIMED'&&current.leaseUntil<=now()
+   current.payloadDigest===expectedDigest&&(current.state==='QUEUED'||current.state==='CLAIMED'&&current.leaseUntil<=now())
     ?{...current,state:'CLAIMED',leaseToken:owner,leaseUntil:now()+leaseMs}:null);
   if(!record)return {state:'BUSY'};
   record=await store.changeNotification(id,current=>
@@ -206,8 +382,7 @@ export function createNotificationWorker20({store,send,now=Date.now,token=random
   let receipt,state,reason;
   try{
    receipt=await send(structuredClone(record.envelope),id);
-   if(receipt?.provider!=='RESEND'||!Number.isInteger(receipt.statusCode)||receipt.statusCode<200||receipt.statusCode>=300||
-      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(receipt.id||''))
+   if(!confirmedReceipt(receipt))
     throw Error('NOTIFICATION_PROVIDER_RECEIPT_INVALID');
    state='SENT';
   }catch(error){
@@ -217,14 +392,15 @@ export function createNotificationWorker20({store,send,now=Date.now,token=random
   }
   const result=await store.changeNotification(id,current=>
    ['DISPATCHING','UNCERTAIN'].includes(current.state)&&current.leaseToken===owner
-    ?{...current,state,...(receipt?{receipt}:{}),...(reason?{reason}:{}),finishedAt:now()}:null);
+    ?{...current,state,...(receipt?{receipt,reason:null}:{}),...(reason?{reason}:{}),finishedAt:now()}:null);
   if(!result)throw Error('NOTIFICATION_RECEIPT_PERSISTENCE_UNCONFIRMED');
   return {state:result.state,...(receipt?{receipt}:{})};
  }
  async function scan({pageToken='',limit=50}={}){
   const page=await store.listNotifications({pageSize:limit,pageToken});
   const results=[];
-  for(const entry of page.entries)results.push({id:entry.id,...await run(entry.id)});
+  for(const entry of page.entries)results.push({id:entry.id,...(
+   ['QUEUED','CLAIMED','DISPATCHING'].includes(entry.state)?await run(entry.id):{state:entry.state,replayed:true})});
   return {results,nextPageToken:page.nextPageToken};
  }
  return Object.freeze({run,scan});
@@ -238,8 +414,13 @@ export function withNotificationPostCommitDispatch20(command,{store,worker,onErr
   try{
    const source=await store.readOutbox(result.operationId);
    if(!source?.notificationContract)return {...result,notificationDispatchState:'NOT_ENROLLED'};
-   const states=[];
-   for(const entry of source.notificationContract.entries)states.push((await worker.run(entry.id)).state);
+   const states=[],dispatched=new Set();
+   for(const entry of source.notificationContract.entries){
+    const notification=await store.readNotification(entry.id),id=notification?.deliveryId||entry.id;
+    if(dispatched.has(id))continue;
+    dispatched.add(id);
+    states.push((await worker.run(id)).state);
+   }
    return {...result,notificationDispatchStates:states};
   }catch{
    onError('NOTIFICATION_POST_COMMIT_RECONCILIATION_REQUIRED');

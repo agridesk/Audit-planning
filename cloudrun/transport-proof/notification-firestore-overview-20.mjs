@@ -78,7 +78,8 @@ export function createNotificationFirestoreOverview20({projectId,getToken,fetchI
   const rows=await request(':batchGet',{documents:[name],readTime,
    mask:{fieldPaths:['payload.contract','payload.version','payload.environment','payload.mode',
     'payload.sendNotifications','payload.testRecipient','payload.fromEmail','payload.replyTo',
-    'payload.fromName','payload.rendererRules','payload.scopeColors']}});
+    'payload.fromName','payload.rendererRules','payload.scopeColors','payload.eventConfigs',
+    'payload.timeZone','payload.managerUid']}});
   if(!Array.isArray(rows)||rows.length!==1||rows[0]?.found?.name!==name||rows[0].readTime!==readTime)return invalid();
   const value=decode(rows[0].found.fields?.payload);
   validateNotificationPolicy20(value);

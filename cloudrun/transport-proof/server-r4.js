@@ -1,4 +1,5 @@
 import {requiredTogetherScopePairs20} from './scope-dependency-policy-20.mjs';
+import {readNotificationCanonicalRanges20} from './notification-canonical-read-20.js';
 import {firestoreGridAuditSource20,firestoreGridReferenceSource20,setManagerGridBuilder20} from './planning-grid-source-registry-20.js';
 import {buildPlanningValuesFromAudits20} from './planning-firestore-grid-projection-20.js';
 import http from 'node:http';
@@ -179,12 +180,14 @@ function sheetsBatchGet(ranges,serialDates=false){
   })();
 }
 async function sheetsBatchGetOnce(ranges,serialDates=false){
-  const token=await accessToken(),u=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values:batchGet');
-  for(const range of ranges)u.searchParams.append('ranges',range);
-  u.searchParams.set('valueRenderOption','UNFORMATTED_VALUE');u.searchParams.set('dateTimeRenderOption',serialDates?'SERIAL_NUMBER':'FORMATTED_STRING');
-  const r=await fetch(u,{headers:{authorization:'Bearer '+token}}),body=await r.json();
-  if(!r.ok)throw new Error('SHEETS_API_'+r.status+': '+JSON.stringify(body));
-  const values=body.valueRanges||[],preview=lifecyclePreviewContext20.getStore();
+  const values=await readNotificationCanonicalRanges20(ranges,async selected=>{
+   const token=await accessToken(),u=new URL('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values:batchGet');
+   for(const range of selected)u.searchParams.append('ranges',range);
+   u.searchParams.set('valueRenderOption','UNFORMATTED_VALUE');u.searchParams.set('dateTimeRenderOption',serialDates?'SERIAL_NUMBER':'FORMATTED_STRING');
+   const r=await fetch(u,{headers:{authorization:'Bearer '+token}}),body=await r.json();
+   if(!r.ok)throw new Error('SHEETS_API_'+r.status+': '+JSON.stringify(body));
+   return body.valueRanges||[];
+  }),preview=lifecyclePreviewContext20.getStore();
   const planningIndex=ranges.indexOf('Audit planning!A1:BW2000');
   if(preview&&planningIndex>=0&&!serialDates&&Array.isArray(values[planningIndex]?.values))
    preview.planningRows=structuredClone(values[planningIndex].values);
@@ -202,6 +205,8 @@ async function sheetsValuesAppend(range,values){
   assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:[{range,values}],operation:'append'});
   const preview=lifecyclePreviewContext20.getStore();
   if(preview){preview.appends.push({range,values:structuredClone(values)});return {updates:{updatedRows:values.length},authorityPreflight:true};}
+  if(process.env.AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20==='FIRESTORE'&&/^'?Notification Queue'?(!|$)/i.test(range))
+   throw Error('NOTIFICATION_SHEETS_CANONICAL_APPEND_FORBIDDEN');
   const token=await accessToken(),u='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values/'+encodeURIComponent(range)+':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS';
   const r=await fetch(u,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({values})}),body=await r.json();
   if(!r.ok)throw new Error('SHEETS_APPEND_'+r.status+': '+JSON.stringify(body));return body;

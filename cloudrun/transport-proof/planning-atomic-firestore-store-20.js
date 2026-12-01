@@ -101,7 +101,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  const base='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
  if(notificationWriter!==undefined&&typeof notificationWriter!=='function')throw Error('PLANNING_NOTIFICATION_WRITER_INVALID');
  const coll={audit:prefix+'_audits',claim:prefix+'_claims',outbox:prefix+'_outbox',rotation:'ams_rotation_realized_audit_events_20_dev',
-  notification:prefix+'_notifications',notificationPolicy:prefix+'_notification_policy'};
+  notification:prefix+'_notifications',notificationPolicy:prefix+'_notification_policy',
+  notificationDigestHead:prefix+'_notification_digest_heads',notificationCommunication:prefix+'_notification_communications'};
  const doc=(type,id)=>{if(!coll[type]||!validId(id))throw Error('PLANNING_FIRESTORE_ID_INVALID');return base+'/'+coll[type]+'/'+encodeURIComponent(id)};
  // Firestore Write.update.name / Write.delete require a resource name, not an HTTP URL.
  const writeName=(type,id)=>{
@@ -306,7 +307,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    const nextRevision=expectedRevision+1,now=new Date().toISOString();
    const canonical={auditId,revision:nextRevision,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),claimIds:newIds,pendingOperationId:operationId,updatedAt:now,lastOperationId:operationId};
    const outbox={auditId,operationId,actorId,action,revision:nextRevision,requestDigest,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),state:'PENDING',createdAt:now};
-   if(notificationWriter)outbox.notificationContract=await notificationWriter(tx,{operationId,auditId,action,auditorId,snapshot:nextSnapshot});
+   if(notificationWriter)outbox.notificationContract=await notificationWriter(tx,{operationId,auditId,action,auditorId,
+    snapshot:nextSnapshot,previousAudit:old.value,createdAt:now});
    tx.set('audit',auditId,canonical);
    for(const id of oldIds.filter(id=>!newIds.includes(id)))tx.remove('claim',id);
    for(const c of nextClaims)tx.set('claim',c.claimId,{...c,auditId,revision:nextRevision,operationId});
@@ -398,7 +400,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    // The public operation identity is the initiating audit, not the lexically
    // first sorted audit. Sorting is only a deadlock-prevention detail.
    const notificationContract=notificationWriter?await notificationWriter(tx,{operationId,auditId:entities[0].auditId,action,
-    auditorId:entities[0].auditorId,snapshot:projectionPlan}):undefined;
+    auditorId:entities[0].auditorId,snapshot:projectionPlan,
+    previousAudit:existing.get(entities[0].auditId)?.value,createdAt:now}):undefined;
    tx.set('outbox',operationId,{operationId,auditId:entities[0].auditId,auditIds,entities:receipts,actorId,action,requestDigest:digest,snapshot:clone(projectionPlan),state:'PENDING',createdAt:now,multi:true,
     ...(notificationWriter?{notificationContract}:{})});
    return {operationId,replayed:false,state:'PENDING',entities:receipts};
@@ -423,7 +426,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     throw Error('STALE_REALIZED_HOURS');
    const revision=(expectedRevision??-1)+1,now=new Date().toISOString();
    const archived=current??{auditId,removed:true,auditorId:null,blocks:[],claimIds:[],snapshot:{auditId,status:'Completed'}};
-   if(notificationWriter)await notificationWriter(tx,{operationId,auditId,action,auditorId:current?.auditorId,snapshot:projectionPlan});
+   if(notificationWriter)await notificationWriter(tx,{operationId,auditId,action,auditorId:current?.auditorId,
+    snapshot:projectionPlan,previousAudit:current,createdAt:now});
    tx.set('audit',auditId,{...archived,revision,snapshot:{...archived.snapshot,hoursDedicated:newHours},pendingOperationId:operationId,lastOperationId:operationId,updatedAt:now});
    tx.set('outbox',operationId,{auditId,operationId,actorId,action,revision,requestDigest,snapshot:clone(projectionPlan),state:'PENDING',createdAt:now});
    return {operationId,replayed:false,state:'PENDING',revision};
@@ -521,6 +525,29 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    if(next.id!==id||next.payloadDigest!==previous.value.payloadDigest||
       notificationPayloadDigest20(next)!==next.payloadDigest)
     throw Error('NOTIFICATION_MUTATION_IDENTITY_CONFLICT');
+   if(next.kind==='DIGEST'&&['SENT','FAILED','UNCERTAIN'].includes(next.state)){
+    const members=[];
+    for(const member of next.members){
+     const value=(await tx.get('notification',member.id))?.value;
+     if(!value||notificationPayloadDigest20(value)!==member.payloadDigest||
+        value.deliveryId!==id||!['BUFFERED','UNCERTAIN'].includes(value.state))
+      throw Error('NOTIFICATION_DIGEST_MEMBER_STATE_CONFLICT');
+     members.push(value);
+    }
+    const communications=new Map();
+    for(const member of members)if(next.state==='SENT'&&/^ECAS_AUDIT_(APPROVAL|CHANGED)_DIGEST$/.test(member.event)){
+     await tx.get('notificationCommunication',member.auditId);
+     communications.set(member.auditId,{notificationId:member.id,auditId:member.auditId,auditorUid:member.auditorUid,
+      payloadDigest:member.payloadDigest,operationId:member.operationId,deliveryId:id,
+      recipientEmail:member.originalRecipient,deliveryMode:member.deliveryMode,
+      state:member.deliveryMode==='TEST_TO_SELF'?'REDIRECTED':'SENT',receipt:next.receipt,
+      sentAt:new Date(next.finishedAt).toISOString(),payload:member.payload});
+    }
+    for(const member of members)tx.set('notification',member.id,{...member,state:next.state,
+     ...(next.receipt?{receipt:next.receipt}:{}),reason:next.reason??null,
+     finishedAt:next.finishedAt??Date.now()});
+    for(const [auditId,communication] of communications)tx.set('notificationCommunication',auditId,communication);
+   }
    tx.set('notification',id,next);
    return {record:next};
   }).catch(error=>{
@@ -543,6 +570,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   });
   return {entries,nextPageToken:data.nextPageToken||null};
  }
+ async function readNotificationCommunication(auditId){return clone((await get('notificationCommunication',auditId))?.value??null);}
  return Object.freeze({readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain,
-  readNotification,readNotificationPolicy,changeNotification,listNotifications});
+  readNotification,readNotificationPolicy,changeNotification,listNotifications,readNotificationCommunication});
 }

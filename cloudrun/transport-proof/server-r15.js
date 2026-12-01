@@ -13,6 +13,7 @@ import {notificationOwnerEnabled20,validateNotificationPolicy20,createNotificati
  createNotificationAppendRouter20,createNotificationWorker20,createResendNotificationTransport20,
  withNotificationPostCommitDispatch20} from './notification-firestore-runtime-20.js';
 import {renderFrozenPlanningNotification20} from './notification-frozen-renderer-20.js';
+import {setNotificationCanonicalSource20,createNotificationCanonicalReadSource20} from './notification-canonical-read-20.js';
 import {buildCbNotificationOverview20} from './certification-body-notification-overview-20.mjs';
 import {buildRotationManager20} from './rotation-manager-20.mjs';
 import {createRotationRealizedAuditFirestoreStore20,prepareRotationRealizedAuditMigration20,rotationRealizedAuditRows20} from './rotation-realized-audit-firestore-20.mjs';
@@ -217,6 +218,7 @@ validatePlanningAtomicRuntime20({enabled:planningAtomicEnabled,legacyWriterRetir
 const planningAtomicStore=(planningAtomicEnabled||planningAtomicPrepEnabled)?createPlanningAtomicFirestoreStore({projectId:project,getToken,
  ...(notificationFirestoreEnabled?{notificationWriter:createNotificationCommitWriter20({render:renderFrozenPlanningNotification20})}:{})}):null;
 if(notificationFirestoreEnabled)validateNotificationPolicy20(await planningAtomicStore.readNotificationPolicy());
+if(notificationFirestoreEnabled)setNotificationCanonicalSource20(createNotificationCanonicalReadSource20(planningAtomicStore));
 const notificationWorker=notificationFirestoreEnabled?createNotificationWorker20({store:planningAtomicStore,
  send:createResendNotificationTransport20({apiKey:process.env.RESEND_API_KEY})}):null;
 function createAtomicAppendProjector20(options){
@@ -660,12 +662,11 @@ async function auditorLifecyclePreflight({cookie,body,action}){
   request.end(payload);
  });
 }
-const planningAtomicLifecycle=planningAtomicEnabled?createPlanningLifecycleAtomicService({
+const planningAtomicLifecycleService=planningAtomicEnabled?createPlanningLifecycleAtomicService({
  atomicStore:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,roster:notificationFirestoreEnabled?getPlanningRoster:getRoster,
  requireAuditorUid:notificationFirestoreEnabled,
  preflight:async({actor,body,action})=>{
-  if(notificationFirestoreEnabled&&action!=='ACCEPT')throw Error('NOTIFICATION_LIFECYCLE_DIGEST_NOT_MIGRATED');
   const route=Object.keys(atomicLifecyclePaths).find(k=>atomicLifecyclePaths[k]===action);
   if(!route)throw Error('LIFECYCLE_ATOMIC_ROUTE_UNSUPPORTED');
   const r=actor.role==='auditor'?await auditorLifecyclePreflight({cookie:actor.cookie,body,action}):
@@ -676,11 +677,13 @@ const planningAtomicLifecycle=planningAtomicEnabled?createPlanningLifecycleAtomi
   return data;
  }
 }):null;
-const planningMultiLifecycle=planningAtomicEnabled?createPlanningMultiLifecycleService({
+const planningAtomicLifecycle=planningAtomicEnabled?(notificationFirestoreEnabled
+ ?withNotificationPostCommitDispatch20(planningAtomicLifecycleService,{store:planningAtomicStore,worker:notificationWorker})
+ :planningAtomicLifecycleService):null;
+const planningMultiLifecycleService=planningAtomicEnabled?createPlanningMultiLifecycleService({
  atomicStore:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,
  preflight:async({actor,body,action})=>{
-  if(notificationFirestoreEnabled)throw Error('NOTIFICATION_LIFECYCLE_DIGEST_NOT_MIGRATED');
   const path=action==='REJECT'?'/api/v1/manager/reject-direct':'/api/v1/manager/complete-direct';
   const r=actor.role==='auditor'?await auditorLifecyclePreflight({cookie:actor.cookie,body,action}):
    await fetch('http://127.0.0.1:'+innerPort+path,{method:'POST',redirect:'manual',
@@ -690,11 +693,13 @@ const planningMultiLifecycle=planningAtomicEnabled?createPlanningMultiLifecycleS
   return data;
  }
 }):null;
-const planningAtomicInternalComplete=planningAtomicEnabled?createPlanningMultiLifecycleService({
+const planningMultiLifecycle=planningAtomicEnabled?(notificationFirestoreEnabled
+ ?withNotificationPostCommitDispatch20(planningMultiLifecycleService,{store:planningAtomicStore,worker:notificationWorker})
+ :planningMultiLifecycleService):null;
+const planningAtomicInternalCompleteService=planningAtomicEnabled?createPlanningMultiLifecycleService({
  atomicStore:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,
  preflight:async({body})=>{
-  if(notificationFirestoreEnabled)throw Error('NOTIFICATION_LIFECYCLE_DIGEST_NOT_MIGRATED');
   const key=String(process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY||'');
   if(!key)throw Error('AUDITOR_COMPLETE_ATOMIC_BRIDGE_UNCONFIGURED');
   const r=await fetch('http://127.0.0.1:'+(port+9)+'/api/v1/internal/auditor/complete-direct',{
@@ -708,6 +713,9 @@ const planningAtomicInternalComplete=planningAtomicEnabled?createPlanningMultiLi
   return data;
  }
 }):null;
+const planningAtomicInternalComplete=planningAtomicEnabled?(notificationFirestoreEnabled
+ ?withNotificationPostCommitDispatch20(planningAtomicInternalCompleteService,{store:planningAtomicStore,worker:notificationWorker})
+ :planningAtomicInternalCompleteService):null;
 const planningAtomicRealizedHours=runtime.isDev&&planningAtomicEnabled?createRealizedHoursAtomicService20({
  store:planningAtomicStore,gate:planningGlobalGate,
  prepareProjection:createRealizedHoursBatchProjector20({

@@ -10,7 +10,11 @@ const resource='projects/'+project+'/databases/(default)/documents';
 const collection=resource+'/ams_planning_20_dev_notifications/';
 const policy={contract:NOTIFICATION_CONTRACT_20,version:1,environment:'DEV',mode:'TEST_TO_SELF',
  sendNotifications:true,testRecipient:'hidden-test@example.test',fromEmail:'hidden-from@example.test',
- replyTo:'hidden-reply@example.test',fromName:'Hidden Sender',rendererRules:{},scopeColors:{}};
+ replyTo:'hidden-reply@example.test',fromName:'Hidden Sender',rendererRules:{},scopeColors:{},
+ timeZone:'Europe/Amsterdam',managerUid:'hidden-manager-uid',eventConfigs:{
+  AUDIT_PLANNED_BY_MANAGER:{active:true,sendEmail:true,logOnly:false,consolidate:false,bufferMinutes:0,
+   fromEmail:'hidden-from@example.test',fromName:'Hidden Sender',replyTo:'hidden-reply@example.test',
+   templateFamily:'RICH_OPERATIONAL',templateKeyDefault:'AUDIT_PLANNED_BY_MANAGER'}}};
 const receipt={provider:'RESEND',id:'11111111-2222-4333-8444-555555555555',statusCode:202};
 function encode(value){
  if(typeof value==='string')return {stringValue:value};
@@ -22,6 +26,17 @@ const make=(i,state='QUEUED',extra={})=>({id:(extra.kind==='DIGEST'?'digest-':''
  kind:'EVENT',...(extra.kind==='DIGEST'?{dueAt:1796130060000+i}:{event:'AUDIT_PLANNED_BY_MANAGER'}),state,policyVersion:1,deliveryMode:'TEST_TO_SELF',createdAt:1796130000000+i,
  ...(state==='SENT'?{receipt,finishedAt:1796130100000+i,deliveryMode:'TEST_TO_SELF'}:{}),...extra});
 const at=(object,path)=>path.split('.').reduce((value,key)=>value?.[key],object);
+function masked(object,paths){
+ const result={};
+ for(const path of paths){
+  const keys=path.split('.'),value=at(object,path);
+  if(value===undefined)continue;
+  let node=result;
+  for(const key of keys.slice(0,-1))node=node[key]??={};
+  node[keys.at(-1)]=value;
+ }
+ return result;
+}
 function matches(record,where){
  if(!where)return true;
  if(where.compositeFilter)return where.compositeFilter.filters.every(f=>matches(record,f));
@@ -47,7 +62,9 @@ function fixture(records=[],override=()=>undefined){
   assert.equal(body.readTime,readTime,'every projection/policy read shares the aggregate snapshot');
   if(suffix===':batchGet'){
    assert.deepEqual(body.documents,[resource+'/ams_planning_20_dev_notification_policy/active']);
-   return response([{readTime,found:{name:body.documents[0],fields:{payload:encode(policy)}}}]);
+   assert.ok(Array.isArray(body.mask?.fieldPaths),'policy reads require an explicit fieldmask');
+   const selected=masked({payload:policy},body.mask.fieldPaths);
+   return response([{readTime,found:{name:body.documents[0],fields:{payload:encode(selected.payload)}}}]);
   }
   assert.equal(suffix,':runQuery');
   const q=body.structuredQuery;
@@ -95,7 +112,7 @@ const records=[make(1,'RECORDED'),make(2,'SENT'),make(3,'FAILED'),make(4,'UNCERT
  while(token){const next=await f.read({limit:3,pageToken:token});seen.push(...next.queue.recentEntries);token=next.queue.nextPageToken}
  assert.equal(new Set(seen.map(e=>e.id)).size,records.length);
  const text=JSON.stringify(first);
- for(const secret of ['hidden-test','hidden-from','hidden-reply','Hidden Sender',receipt.id,'html','envelope','originalRecipient'])
+ for(const secret of ['hidden-test','hidden-from','hidden-reply','Hidden Sender','hidden-manager-uid','eventConfigs',receipt.id,'html','envelope','originalRecipient'])
   assert.equal(text.includes(secret),false,'no contact/body/provider ID leakage: '+secret);
  assert.ok(f.calls.every(c=>c.suffix===':runAggregationQuery'||c.body.readTime===readTime));
  const partial=fixture(records,({suffix})=>suffix===':runQuery'?{ok:true,json:async()=>[{readTime}]}:undefined);
@@ -140,7 +157,7 @@ for(const bad of [
 ]){
  await assert.rejects(()=>fixture([bad]).read(),/INCOMPLETE/);
 }
-for(const failure of ['aggregate-missing','aggregate-bad-count','aggregate-time','policy-missing','policy-malformed','projection-empty','projection-missing','projection-over-limit','projection-error','http']){
+for(const failure of ['aggregate-missing','aggregate-bad-count','aggregate-time','policy-missing','policy-malformed','policy-event-configs-missing','projection-empty','projection-missing','projection-over-limit','projection-error','http']){
  const f=fixture(records,({suffix,body})=>{
   const ok=data=>({ok:true,json:async()=>data});
   if(failure==='http')return {ok:false,status:403,json:async()=>({private:'hidden'})};
@@ -151,7 +168,12 @@ for(const failure of ['aggregate-missing','aggregate-bad-count','aggregate-time'
   }
   if(suffix===':batchGet'){
    if(failure==='policy-missing')return ok([{readTime,missing:body.documents[0]}]);
-   if(failure==='policy-malformed')return ok([{readTime,found:{name:body.documents[0],fields:{payload:encode({...policy,version:0})}}}]);
+   if(failure==='policy-malformed'||failure==='policy-event-configs-missing'){
+    const invalid={...policy,...(failure==='policy-malformed'?{version:0}:{})};
+    if(failure==='policy-event-configs-missing')delete invalid.eventConfigs;
+    const selected=masked({payload:invalid},body.mask.fieldPaths);
+    return ok([{readTime,found:{name:body.documents[0],fields:{payload:encode(selected.payload)}}}]);
+   }
   }
   if(suffix===':runQuery'){
    if(failure==='projection-empty')return ok([]);

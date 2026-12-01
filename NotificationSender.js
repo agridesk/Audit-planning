@@ -47,9 +47,13 @@ function NotificationSender_RunDigest() {
 
     // Certification Body extension events are reconciled under this existing
     // periodic sender lock. No direct EXT/Undo email is allowed.
+    var cbResult=null;
     if(typeof CB_Extension_Outbox_ReconcileLocked_==='function'){
-      try{var cbResult=CB_Extension_Outbox_ReconcileLocked_();if(cbResult&&cbResult.ok!==true)Logger.log('CB_EXTENSION_RECONCILE: '+JSON.stringify(cbResult))}
-      catch(cbError){Logger.log('CB_EXTENSION_RECONCILE_FAILED: '+String(cbError))}
+      try{cbResult=CB_Extension_Outbox_ReconcileLocked_();if(cbResult&&cbResult.ok!==true)Logger.log('CB_EXTENSION_RECONCILE: '+JSON.stringify(cbResult))}
+      catch(cbError){
+        cbResult={ok:false,error:'CB_NOTIFICATION_RECONCILE_FAILED'};
+        Logger.log('CB_EXTENSION_RECONCILE_FAILED: '+String(cbError));
+      }
     }
     if(typeof Swap20_reconcileEcasIntentsLocked_==='function'){
       try{
@@ -68,7 +72,8 @@ function NotificationSender_RunDigest() {
     var values = nq.getDataRange().getValues();
     if (!values || values.length < 2) {
       return {
-        success:true,
+        success:!cbResult||cbResult.ok===true,
+        cbReconciliation:cbResult,
         reserved:0,
         sentGroups:0,
         failedGroups:0,
@@ -91,7 +96,8 @@ function NotificationSender_RunDigest() {
     var sendRes = ns_sendDueReserved_(nq, values) || {};
 
     return {
-      success: !(sendRes.failedGroups || sendRes.unconfirmedGroups || sendRes.receiptRepairGroups),
+      success: !(sendRes.failedGroups || sendRes.unconfirmedGroups || sendRes.receiptRepairGroups || cbResult&&cbResult.ok!==true),
+      cbReconciliation:cbResult,
       reserved: reservedCount || 0,
       sentGroups: sendRes.sentGroups || 0,
       failedGroups: sendRes.failedGroups || 0,

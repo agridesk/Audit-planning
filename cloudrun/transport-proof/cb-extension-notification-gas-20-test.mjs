@@ -6,8 +6,11 @@ const sender=readFileSync(new URL('../../NotificationSender.js',import.meta.url)
 const renderer=readFileSync(new URL('../../NotificationRenderer_PlanningToClientDigest.js',import.meta.url),'utf8');
 const createSheet=rows=>({
  rows:rows.map(x=>x.slice()),
+ getLastRow(){return this.rows.length},
  getDataRange(){return{getValues:()=>this.rows.map(x=>x.slice())}},
- getRange(row,col){return{setValue:value=>{while(this.rows.length<row)this.rows.push([]);this.rows[row-1][col-1]=value}}},
+ getRange(row,col,count=1,width=1){return{
+  getValues:()=>this.rows.slice(row-1,row-1+count).map(values=>values.slice(col-1,col-1+width)),
+  setValue:value=>{while(this.rows.length<row)this.rows.push([]);this.rows[row-1][col-1]=value}}},
  appendRow(row){this.rows.push(row.slice())}
 });
 const header=['Event_ID','Operation_ID','Audit_ID','Obligation_ID','Company_UID','ScopeCode','Certification_Body_ID','Action','State_After','Created_At','Not_Before','Status','Notification_Recipient','Delivered_At','Last_Error','Details_JSON'];
@@ -128,6 +131,38 @@ for(const failure of ['missing-number','missing-lookup','missing-expiry','missin
 }
 
 assert(sender.includes('CB_Extension_Outbox_ReconcileLocked_'),'GAS sender must invoke the reconciler');
+{
+ const x=setup([apply],true,true),queue=x.sheets['Notification Queue'];
+ for(let i=0;i<5005;i++)queue.rows.push(['','AUDIT_TRAIL','AUDIT_ACCEPTED']);
+ assert.equal(x.CB_Extension_Outbox_ReconcileLocked_().queued,1,'Unrelated history must not consume the CB intent budget');
+ const physicalRow=queue.rows.length-1,original=queue.rows[1].slice();
+ assert.equal(queue.rows[physicalRow][1],'PENDING');
+ x.sheets.Audit_Obligations.rows[1][4]='';
+ const result=x.CB_Extension_Outbox_ReconcileLocked_();
+ assert.equal(result.suppressed,1);
+ assert.equal(queue.rows[physicalRow][1],'SENT_SUPPRESSED','Filtered rows must retain their physical sheet coordinates');
+ assert.deepEqual(queue.rows[1],original,'Unrelated history must not be modified');
+}
+{
+ const x=setup([apply],true,true),queue=x.sheets['Notification Queue'];
+ for(let i=0;i<5000;i++)queue.rows.push(['','FAILED','CB_EXTENSION_APPLIED']);
+ assert.throws(()=>x.CB_Extension_Outbox_ReconcileLocked_(),/CB_NOTIFICATION_SOURCE_LIMIT/,'The original CB-row limit must remain enforced');
+ queue.getLastRow=()=>50001;
+ assert.throws(()=>x.CB_Extension_Outbox_ReconcileLocked_(),/CB_NOTIFICATION_QUEUE_HISTORY_LIMIT/,'Physical history scans must also be bounded');
+}
+{
+ const x=setup([apply],true,true);
+ x.CB_Extension_Outbox_ReconcileLocked_();
+ const row=x.sheets['Notification Queue'].rows[1],snapshot=row[12];
+ row[1]='FAILED';
+ const result=x.CB_Extension_Outbox_ReconcileLocked_();
+ assert.equal(result.ok,false);
+ assert.equal(result.queued,0);
+ assert.equal(x.sheets['Notification Queue'].rows.length,2,'A failed intent remains bound and is not appended again');
+ assert.equal(row[12],snapshot);
+ assert.equal(x.sheets.CB_Extension_Outbox.rows[1][11],'QUEUED');
+ assert.match(x.sheets.CB_Extension_Outbox.rows[1][14],/CB_NOTIFICATION_QUEUE_FAILED/,'A queued outbox must expose the failed queue receipt');
+}
 for(const status of ['DELIVERY_UNCONFIRMED','RECEIPT_REPAIR_REQUIRED']){
  const x=setup([apply],true,true);
  assert.equal(x.CB_Extension_Outbox_ReconcileLocked_().queued,1);

@@ -12,11 +12,31 @@ function CBN20_text_(x){return String(x==null?'':x).trim();}
 function CBN20_yes_(x){return /^(yes|true|1)$/i.test(CBN20_text_(x));}
 function CBN20_table_(sh,required){
  if(!sh)throw Error('CB_NOTIFICATION_TABLE_MISSING');
- var v=sh.getDataRange().getValues(),h=(v[0]||[]).map(CBN20_text_);
+ return CBN20_values_(sh,sh.getDataRange().getValues(),required);
+}
+function CBN20_values_(sh,v,required,rowNumbers){
+ var h=(v[0]||[]).map(CBN20_text_);
  for(var i=0;i<required.length;i++)if(h.indexOf(required[i])<0)throw Error('CB_NOTIFICATION_SCHEMA_'+required[i]);
  if(v.length>5000)throw Error('CB_NOTIFICATION_SOURCE_LIMIT');
  return{sheet:sh,values:v,head:h,col:function(name){return h.indexOf(name);},
+  number:function(index){return rowNumbers?rowNumbers[index]:index+1;},
   get:function(row,name){var i=h.indexOf(name);return i<0?'':CBN20_text_(row[i]);}};
+}
+function CBN20_queue_(sh){
+ if(!sh)throw Error('CB_NOTIFICATION_TABLE_MISSING');
+ var last=sh.getLastRow();
+ if(last>50000)throw Error('CB_NOTIFICATION_QUEUE_HISTORY_LIMIT');
+ var selected=[sh.getRange(1,1,1,13).getValues()[0]||[]],numbers=[1];
+ // The 5,000-row CB budget excludes unrelated notification history.
+ for(var first=2;first<=last;first+=1000){
+  var rows=sh.getRange(first,1,Math.min(1000,last-first+1),13).getValues();
+  for(var index=0;index<rows.length;index++){
+   if(CBN20_EVENT_KEYS_.indexOf(CBN20_text_(rows[index][2]))<0)continue;
+   selected.push(rows[index]);numbers.push(first+index);
+   if(selected.length>5000)throw Error('CB_NOTIFICATION_SOURCE_LIMIT');
+  }
+ }
+ return CBN20_values_(sh,selected,['Status','Type','Recipient','Audit ID','PayloadHash','Reserved'],numbers);
 }
 function CBN20_row_(table,name,value){
  var matches=[];
@@ -49,7 +69,7 @@ function CBN20_context_(ss){
  var bodies=CBN20_table_(ss.getSheetByName('Certification_Bodies'),['Certification_Body_ID','Display_Name','Active','Notification_Email','Email_Verified','Notification_Enabled']);
  var config=CBN20_table_(ss.getSheetByName('Notification_Config'),['EVENT_KEY','ACTIVE','SEND_EMAIL','LOG_ONLY','BUFFER_MINUTES']);
  var templates=CBN20_table_(ss.getSheetByName('Notification_Templates'),['TEMPLATE_KEY','ACTIVE','SUBJECT_TEMPLATE','TEXT_BODY']);
- var queue=CBN20_table_(ss.getSheetByName('Notification Queue'),['Status','Type','Recipient','PayloadHash','Reserved']);
+ var queue=CBN20_queue_(ss.getSheetByName('Notification Queue'));
  return{outbox:outbox,obligations:obligations,scopes:scopes,bodies:bodies,config:config,templates:templates,queue:queue};
 }
 function CBN20_validateRecipient_(context,event,requireDelivery){
@@ -77,8 +97,8 @@ function CBN20_suppressQueue_(ctx,eventId,reason){
  for(var i=1;i<ctx.queue.values.length;i++){
   var row=ctx.queue.values[i],id=CBN20_eventIdFromQueue_(row),st=ctx.queue.get(row,'Status');
   if(id===eventId&&(st==='PENDING'||st==='RESERVED')){
-   CBN20_set_(ctx.queue,i+1,'Status','SENT_SUPPRESSED');
-   ctx.queue.sheet.getRange(i+1,10).setValue(reason);
+   CBN20_set_(ctx.queue,ctx.queue.number(i),'Status','SENT_SUPPRESSED');
+   ctx.queue.sheet.getRange(ctx.queue.number(i),10).setValue(reason);
   }
  }
 }
@@ -155,7 +175,7 @@ function CB_Extension_Outbox_ReconcileLocked_(){
    if(!CBN20_yes_(ctx.config.get(cfg,'ACTIVE'))||!CBN20_yes_(ctx.config.get(cfg,'SEND_EMAIL'))||CBN20_yes_(ctx.config.get(cfg,'LOG_ONLY')))
     throw Error('CB_NOTIFICATION_EVENT_CONFIG_DISABLED');
    var found=[];
-   for(var qr=1;qr<ctx.queue.values.length;qr++)if(CBN20_eventIdFromQueue_(ctx.queue.values[qr])===latest.Event_ID)found.push({row:qr+1,values:ctx.queue.values[qr]});
+   for(var qr=1;qr<ctx.queue.values.length;qr++)if(CBN20_eventIdFromQueue_(ctx.queue.values[qr])===latest.Event_ID)found.push({row:ctx.queue.number(qr),values:ctx.queue.values[qr]});
    if(found.length>1)throw Error('CB_NOTIFICATION_DUPLICATE_QUEUE_INTENT');
    if(found.length===1){
     var st=ctx.queue.get(found[0].values,'Status');
@@ -219,11 +239,12 @@ function CB_Extension_Outbox_ReconcileLocked_(){
    var reason=String(err&&err.message||err).slice(0,240);
    if(ctx.outbox.get(last.row,'Status')!=='QUEUED'){
     CBN20_set_(ctx.outbox,last.rowNumber,'Status','BLOCKED');
-    CBN20_set_(ctx.outbox,last.rowNumber,'Last_Error',reason);
    }
+   CBN20_set_(ctx.outbox,last.rowNumber,'Last_Error',reason);
    result.blocked++;
   }
  }
+ result.ok=result.blocked===0;
  return result;
 }
 function CB_Extension_Outbox_PreflightSend_(items,recipient){

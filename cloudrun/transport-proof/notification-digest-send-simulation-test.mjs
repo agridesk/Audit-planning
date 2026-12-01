@@ -231,7 +231,11 @@ assert.throws(()=>gatewayRuntime.NotificationMailGateway_SendEmail('test@example
 const runnerStart=source.indexOf('function NotificationSender_RunDigest()');
 const runnerEnd=source.indexOf('\nfunction ',runnerStart+10);
 assert.ok(runnerStart>=0&&runnerEnd>runnerStart);
-for(const stats of [{},{failedGroups:1},{unconfirmedGroups:1},{receiptRepairGroups:1}]){
+for(const scenario of [
+ ...[{},{failedGroups:1},{unconfirmedGroups:1},{receiptRepairGroups:1}].map(stats=>({stats,success:Object.keys(stats).length===0})),
+ {stats:{},reconcile:()=>({ok:false,blocked:1}),success:false},
+ {stats:{},reconcile:()=>{throw Error('CB_NOTIFICATION_SOURCE_LIMIT');},success:false}
+]){
  const queue={getDataRange:()=>({getValues:()=>[['header'],['data']]})};
  const runtime={
   LockService:{getScriptLock:()=>({waitLock:()=>{},releaseLock:()=>{}})},
@@ -240,9 +244,10 @@ for(const stats of [{},{failedGroups:1},{unconfirmedGroups:1},{receiptRepairGrou
   ns_getQueueSheetName_:()=> 'Notification Queue',
   ns_currentEmailPermissions_:()=>({}),
   ns_suppressDisabledQueueRows_:()=>0,ns_resetStaleReserved_:()=>0,ns_reservePending_:()=>0,
-  ns_sendDueReserved_:()=>stats
+  ns_sendDueReserved_:()=>scenario.stats,
+  CB_Extension_Outbox_ReconcileLocked_:scenario.reconcile
  };
  vm.runInNewContext(source.slice(runnerStart,runnerEnd),runtime);
- assert.equal(runtime.NotificationSender_RunDigest().success,Object.keys(stats).length===0,'Failed or ambiguous sends must not produce a success-shaped runner result');
+ assert.equal(runtime.NotificationSender_RunDigest().success,scenario.success,'Send or reconciliation failures must not produce a success-shaped runner result');
 }
 console.log('notification-digest-send-simulation: PASS');

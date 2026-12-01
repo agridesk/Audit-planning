@@ -109,6 +109,18 @@ as well as on delivery holds. This prevents a rendering/rejection failure from
 erasing the event binding used by reconciliation. Only NotificationSender
 changed from 432; HEAD, the active version and all other deployments were
 verified. This does not reconstruct the 4,062 historical missing snapshots.
+2026-12-01 follow-up: version 434 scans Notification Queue history in bounded
+1,000-row pages (50,000 physical rows maximum), applying the existing 5,000-row
+source budget only to CB notification rows. Filtered rows retain their physical
+sheet coordinates. Blocked CB reconciliation now returns ok=false, records
+Last_Error even for QUEUED outbox events, and prevents a success-shaped sender
+result. Only CB_Extension_Notifications_20 and NotificationSender changed from
+433; HEAD, the active version and all 16 other deployments were verified.
+No historical queue status, attempt count or missing snapshot was repaired.
+Authenticated editor execution is available: the read-only consolidation and
+sender environment probes completed successfully. Delivery resolves to
+TEST_TO_SELF with recipient override; neither probe sends mail. Scripts.run
+API access remains a separate 403 limitation, not an expired publisher login.
 Read-only recovery run 46632711574 links the 4,057-row CB candidate group to one
 immutable event, but its Company_UID is absent from the Firestore Companies
 reference. Extension documents exist but differ from the event state and have

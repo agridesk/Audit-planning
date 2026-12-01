@@ -21,6 +21,7 @@ import {findVerifiedEcasReceipt20} from './ecas-delivery-receipt-20.mjs';
 import {buildEcasLifecycleOutbox20} from './ecas-lifecycle-outbox-20.mjs';
 import {managerApprovalBlocks20,resolveManagerApprovalRecipient20} from './manager-approve-recipient-20.mjs';
 import {createNotificationFirestoreOverview20} from './notification-firestore-overview-20.mjs';
+import {createRealizedHoursAtomicService20,createRealizedHoursBatchProjector20} from './realized-hours-atomic-service-20.js';
 
 const clone=structuredClone;
 const encode=value=>value===null?{nullValue:null}:typeof value==='string'?{stringValue:value}:
@@ -439,8 +440,8 @@ async function actualApproveRows(current){
   {auditId:'audit-1',options:{reason:'Changed plan'}});
  return captured;
 }
-async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omitExternal=false}={}){
- const current=await f.store.readAudit('audit-1'),terminal=['CANCEL','REJECT'].includes(action);
+async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omitExternal=false,realizedUid='uid-1'}={}){
+ const current=await f.store.readAudit('audit-1'),terminal=['CANCEL','REJECT','COMPLETE'].includes(action);
  let externalEvidence;
  const preflight=async()=>{
   setNotificationCanonicalSource20(createNotificationCanonicalReadSource20(f.store));
@@ -448,7 +449,7 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
    async()=>assert.fail('Canonical notification preflight must not call Sheets'),
    {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',AMS_RUNTIME_ENV:'DEV'},{auditIds:['audit-1']});
   externalEvidence=findVerifiedEcasReceipt20({auditId:'audit-1',queueRows:queue.values,expectedRecipient:'ecas@example.test'});
-  const afterStatus=action==='CANCEL'?'Pending Planning':action==='REJECT'?'Rejected':'Accepted';
+  const afterStatus=action==='CANCEL'?'Pending Planning':action==='REJECT'?'Rejected':action==='COMPLETE'?'Completed':'Accepted';
   const row=clone(current.snapshot.row);row[2]=afterStatus;
   if(terminal){row[1]='';row[3]='';}
   const next={...current.snapshot,row,status:afterStatus,
@@ -463,7 +464,7 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
    ecasEvidenceStatus:externalEvidence.verified?'VERIFIED':externalEvidence.reason},'',true)];
   const events=action==='APPROVE'?['AUDIT_APPROVED','ECAS_AUDIT_APPROVAL_DIGEST']:
    action==='ACCEPT'?(managerAccept?['AUDIT_ACCEPTED','ECAS_AUDIT_APPROVAL_DIGEST']:[]):
-   [action==='CANCEL'?'AUDIT_CANCELLED_BY_MANAGER':'AUDIT_REJECTED_BY_MANAGER'];
+   action==='COMPLETE'?[]:[action==='CANCEL'?'AUDIT_CANCELLED_BY_MANAGER':'AUDIT_REJECTED_BY_MANAGER'];
   for(const event of events){
    const external=event.startsWith('ECAS_');
    rows.push(make(event,{eventType:event,company:'Example',companyUid:'company-1',
@@ -476,7 +477,7 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
    },external?'ecas@example.test':event==='AUDIT_ACCEPTED'?'manager@example.test':'auditor@example.test'));
   }
   if(action==='APPROVE')rows=await actualApproveRows(current);
-  if(terminal&&externalEvidence.verified&&!omitExternal){
+  if(['CANCEL','REJECT'].includes(action)&&externalEvidence.verified&&!omitExternal){
    const external=buildEcasLifecycleOutbox20({auditId:'audit-1',action,reason:'Changed plan',transitionId:'transition-'+action,
     committedTransition:{committed:true,auditId:'audit-1',action},previousCommunication:{
      verified:true,receipt:externalEvidence.receipt,recipientEmail:externalEvidence.recipientEmail,
@@ -490,16 +491,20 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
    canonicalSnapshot:next,projectionWrites:[{range:'Audit planning!A2:H2',values:[row]}],
    projectionPreconditions:[{range:'Audit planning!A2:H2',before:clone(current.snapshot.row)}],
    appendIntents:[{range:'Notification Queue!A:M',values:rows}],
-   removedSourceRows:[{sourceRow:2}],successorSnapshots:[]};
+   removedSourceRows:[{sourceRow:2}],successorSnapshots:[],
+   ...(action==='COMPLETE'?{realizedAudit:{auditId:'audit-1',auditorUid:realizedUid,company:'Example',
+    companyUid:'company-1',status:'Completed',completedAt:new Date().toISOString().slice(0,10),
+    year:new Date().getUTCFullYear(),scopeSlots:['SCOPE_01']}}:{})};
  };
  const common={atomicStore:f.store,gate:{acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:async()=>{}},
   projector:{apply:async()=>{},inspect:async()=>({state:'MATCH',detail:[]})},
   appendProjector:f.appendProjector,preflight,requireAuditorUid:true,
   roster:async()=>[{role:'auditor',auditorId:'uid-1',email:'auditor@example.test'}]};
- const service=action==='REJECT'?createPlanningMultiLifecycleService(common):createPlanningLifecycleAtomicService(common);
- const result=await service.commit({actor:{role:'manager',auditorId:'manager-1'},action,
-  body:{auditId:'audit-1',options:{expectedRevision:current.snapshot.sourceRevision,reason:'Changed plan'}}});
- return {result,externalEvidence};
+ const service=['REJECT','COMPLETE'].includes(action)?createPlanningMultiLifecycleService(common):createPlanningLifecycleAtomicService(common);
+ const request={actor:{role:'manager',auditorId:'manager-1'},action,
+  body:{auditId:'audit-1',options:{expectedRevision:current.snapshot.sourceRevision,reason:'Changed plan'}}};
+ const result=await service.commit(request);
+ return {result,externalEvidence,service,request};
 }
 for(const [approval,nextAction] of [['APPROVE','CANCEL'],['APPROVE','REJECT'],['ACCEPT','CANCEL']]){
  const f=await fixture({rows:planRows(approval==='APPROVE'?'AUDIT_PLANNED_BY_AUDITOR':'AUDIT_PLANNED_BY_MANAGER')});
@@ -537,6 +542,55 @@ for(const [approval,nextAction] of [['APPROVE','CANCEL'],['APPROVE','REJECT'],['
  const f=await fixture();f.db.put('ams_planning_20_dev_notification_policy/active',lifecyclePolicy);
  await f.command.commit(f.request);
  assert.equal((await lifecycleCommand(f,'ACCEPT')).result.success,true,'Auditor-ACCEPT trail remains a real supported workflow');
+}
+{
+ const f=await fixture();f.db.put('ams_planning_20_dev_notification_policy/active',lifecyclePolicy);
+ await f.command.commit(f.request);await lifecycleCommand(f,'ACCEPT');
+ const completed=await lifecycleCommand(f,'COMPLETE'),audit=await f.store.readAudit('audit-1');
+ assert.equal(audit.removed,true);assert.equal(audit.auditorId,null);assert.equal(audit.snapshot.row[1],'');
+ const source=await f.store.readOutbox(completed.result.operationId);
+ assert.equal(source.notificationContract.entries.length,1);
+ const trail=await f.store.readNotification(source.notificationContract.entries[0].id);
+ assert.equal(trail.state,'RECORDED');assert.equal(trail.auditorUid,'uid-1');
+ assert.equal(trail.payload.auditorUid,audit.snapshot.realizedAudit.auditorUid);
+ assert.equal((await completed.service.commit(completed.request)).replayed,true);
+ assert.equal(f.sheetCalls(),0,'Completion must not append its trail to the legacy queue');
+ const count=(await f.store.listNotifications({pageSize:100})).entries.length;
+ let written=false;
+ const archive=[['Audit ID','Status','Hours dedicated'],['audit-1','Completed',1]];
+ const correction=createRealizedHoursAtomicService20({
+  store:f.store,notificationFree:true,signingKey:'fake-test-key',
+  gate:{acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:()=>assert.fail('Unexpected uncertainty')},
+  readLog:async()=>clone(archive),roster:async()=>[{role:'manager',active:true,email:'manager@example.test'}],
+  prepareProjection:createRealizedHoursBatchProjector20({
+   notificationFree:true,readArchive:async()=>({state:written?'MATCH':'READY',detail:[]}),
+   readTrail:()=>assert.fail('Administrative correction must not read the canonical or legacy notification queue'),
+   readTabs:async()=>[{properties:{title:'Log realized audits',sheetId:10}}],
+   verifyFence:async()=>{},writeBatch:async requests=>{
+    assert.equal(requests.length,1);assert.equal(requests[0].appendCells,undefined);
+    assert.equal(requests[0].updateCells.start.sheetId,10);written=true;archive[1][2]=1.25;
+   }
+  })
+ });
+ const request={actor:{role:'manager',auditorId:'manager-1',email:'manager@example.test'},
+  body:{auditId:'audit-1',expectedHoursDedicated:1,hoursDedicated:1.25,
+   requestId:'ad74b1de-173b-4dc7-ab85-4a322d4e0afd'}};
+ const corrected=await correction.commit(request),journal=await f.store.readOutbox(corrected.operationId);
+ assert.equal(corrected.projection,'PROJECTED');assert.deepEqual(journal.snapshot.appendIntents,[]);
+ assert.equal(journal.snapshot.administrativeTrail.actorUid,'manager-1');
+ assert.equal(journal.snapshot.administrativeTrail.trail[2],'COMPLETED_HOURS_OVERRIDE');
+ assert.equal((await f.store.readAudit('audit-1')).snapshot.hoursDedicated,1.25);
+ assert.equal((await f.store.listNotifications({pageSize:100})).entries.length,count);
+ assert.equal((await correction.commit(request)).replayed,true);
+ assert.equal(f.sheetCalls(),0);
+}
+{
+ const f=await fixture();f.db.put('ams_planning_20_dev_notification_policy/active',lifecyclePolicy);
+ await f.command.commit(f.request);await lifecycleCommand(f,'ACCEPT');
+ const prior=await f.store.readAudit('audit-1');
+ await assert.rejects(()=>lifecycleCommand(f,'COMPLETE',{realizedUid:'different-uid'}),
+  /PLANNING_MULTI_REALIZED_AUDIT_OWNER_MISMATCH/);
+ assert.deepEqual(await f.store.readAudit('audit-1'),prior,'Mismatched completion provenance cannot commit');
 }
 async function digestFixture(){
  const f=await fixture({rows:planRows('AUDIT_PLANNED_BY_AUDITOR')});
@@ -762,4 +816,4 @@ for(const alteration of ['wrong-uid','wrong-schedule','missing-followup','missin
   {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'SHEETS'});
  assert.equal(legacyReads,1);
 }
-console.log('Firestore notification runtime: PLAN/APPROVE/ACCEPT/CANCEL/REJECT, canonical policy/receipt reads, digest aggregation/CAS/crash recovery, Resend 409 uncertainty, replay, UID/provenance, unmodified writer/worker -> overview paging, legacy-off and zero notification Sheets I/O passed');
+console.log('Firestore notification runtime: PLAN/APPROVE/ACCEPT/CANCEL/REJECT/COMPLETE, notification-free realized-hours journal, canonical policy/receipt reads, digest aggregation/CAS/crash recovery, Resend 409 uncertainty, replay, UID/provenance, unmodified writer/worker -> overview paging, legacy-off and zero notification Sheets I/O passed');

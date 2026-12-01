@@ -717,8 +717,9 @@ const planningAtomicInternalComplete=planningAtomicEnabled?(notificationFirestor
  ?withNotificationPostCommitDispatch20(planningAtomicInternalCompleteService,{store:planningAtomicStore,worker:notificationWorker})
  :planningAtomicInternalCompleteService):null;
 const planningAtomicRealizedHours=runtime.isDev&&planningAtomicEnabled?createRealizedHoursAtomicService20({
- store:planningAtomicStore,gate:planningGlobalGate,
+ store:planningAtomicStore,gate:planningGlobalGate,notificationFree:notificationFirestoreEnabled,
  prepareProjection:createRealizedHoursBatchProjector20({
+  notificationFree:notificationFirestoreEnabled,
   readArchive:planningAtomicProjector.inspect,readTrail:planningAtomicAppendProjector.inspect,
   verifyFence:async({operationId,gateToken})=>{
    const {holder}=await planningGlobalGate.read();

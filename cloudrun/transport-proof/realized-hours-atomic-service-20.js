@@ -8,7 +8,7 @@ function column(index){
  return label;
 }
 
-export function createRealizedHoursAtomicService20({store,gate,prepareProjection,readLog,roster,signingKey}){
+export function createRealizedHoursAtomicService20({store,gate,prepareProjection,readLog,roster,signingKey,notificationFree=false}){
  async function commit({actor,body,onCommitted}){
   const auditId=text(body?.auditId),actorId=text(actor?.auditorId),requestId=text(body?.requestId);
   const oldHours=body?.expectedHoursDedicated,newHours=body?.hoursDedicated;
@@ -30,8 +30,8 @@ export function createRealizedHoursAtomicService20({store,gate,prepareProjection
    const payload={type,auditId,auditNumber:'',company:'',actorEmail:actor.email,actorRole:'MANAGER',beforeStatus:'Completed',afterStatus:'Completed',reason:'Manager realized-hours correction',hours:newHours,oldHoursDedicated:oldHours,newHoursDedicated:newHours,timestamp,source:'CloudRun.RealizedHoursAtomic',action:''};
    const signature=createHmac('sha256',signingKey).update(type+'|'+auditId+'|'+timestamp+'|').digest('base64url');
    const trail=[timestamp.slice(0,16).replace('T',' '),'AUDIT_TRAIL',type,'',auditId,'','[TRAIL] '+type+' :: '+auditId,JSON.stringify(payload),0,'',signature,'',JSON.stringify({payload})];
-   const appendIntents=[{range:'Notification Queue!A:M',values:[trail]}];
-   // Queue and tab reads are independent of the archived row lookup.
+   const appendIntents=notificationFree?[]:[{range:'Notification Queue!A:M',values:[trail]}];
+   // Projection inputs are independent of the archived row lookup.
    const inputs=oldHours===newHours?null:prepareProjection.readInputs(appendIntents);
    const [audit,rows,actors]=await Promise.all([store.readAudit(auditId),readLog(),roster()]);
    if(!actors.some(record=>record.role==='manager'&&record.active&&record.email===text(actor.email).toLowerCase()))
@@ -50,7 +50,8 @@ export function createRealizedHoursAtomicService20({store,gate,prepareProjection
    // Fence on the full archived row so a shifted row cannot receive the correction.
    const range='Log realized audits!A'+(index+1)+':'+column(headers.length-1)+(index+1);
    const next=row.slice();next[hours]=newHours;
-   const plan={auditId,realizedHoursCorrection:true,projectionWrites:[{range,values:[next]}],projectionPreconditions:[{range,before:row}],appendIntents};
+   const plan={auditId,realizedHoursCorrection:true,projectionWrites:[{range,values:[next]}],projectionPreconditions:[{range,before:row}],appendIntents,
+    ...(notificationFree?{administrativeTrail:{contract:'REALIZED_HOURS_ADMIN_V1',actorUid:actorId,trail}}:{})};
    attempted=true;
    // Preparation only reads Sheets. Keep its failure separate from the commit outcome.
    const prepared=prepareProjection({operationId,gateToken:lock.token,plan,inputs}).then(apply=>({apply}),error=>({error}));
@@ -83,14 +84,16 @@ export function createRealizedHoursAtomicService20({store,gate,prepareProjection
  return {commit};
 }
 
-export function createRealizedHoursBatchProjector20({readArchive,readTrail,readTabs,writeBatch,verifyFence}){
+export function createRealizedHoursBatchProjector20({readArchive,readTrail,readTabs,writeBatch,verifyFence,notificationFree=false}){
  async function prepareProjection({operationId,gateToken,plan,inputs}){
   const [write]=plan.projectionWrites,[precondition]=plan.projectionPreconditions,[intent]=plan.appendIntents;
   const row=/^Log realized audits!A([2-9]\d*|1\d+):[A-Z]+\1$/.exec(write.range);
   const before=precondition.before,after=write.values[0];
   const changed=after.map((value,index)=>value!==before[index]?index:-1).filter(index=>index>=0);
   if(!row||write.range!==precondition.range||before.length!==after.length||changed.length!==1||
-     !Number.isFinite(after[changed[0]])||intent.range!=='Notification Queue!A:M'||intent.values.length!==1)
+     !Number.isFinite(after[changed[0]])||
+     (notificationFree?(plan.appendIntents.length!==0||plan.administrativeTrail?.contract!=='REALIZED_HOURS_ADMIN_V1'||
+      !plan.administrativeTrail.actorUid):(intent?.range!=='Notification Queue!A:M'||intent.values.length!==1)))
    throw Error('REALIZED_HOURS_BATCH_PLAN_INVALID');
   const fence={operationId,gateToken},started=Date.now();
   await verifyFence(fence);
@@ -120,12 +123,13 @@ export function createRealizedHoursBatchProjector20({readArchive,readTrail,readT
     await writeBatch(requests);
    }
    const verifyStarted=Date.now();
-   const verified=await Promise.all([readArchive(plan),readTrail(plan.appendIntents)]);
+   const verified=await Promise.all([readArchive(plan),notificationFree?{state:'MATCH',count:0}:readTrail(plan.appendIntents)]);
    await verifyFence(fence);
    console.info('[AMS_REALIZED_HOURS_BATCH_TIMING]',JSON.stringify({operationId,readyMs,writeMs:verifyStarted-writeStarted,verifyMs:Date.now()-verifyStarted}));
    return verified;
   };
  }
- return Object.assign(prepareProjection,{readInputs:appendIntents=>Promise.all([readTrail(appendIntents),readTabs()])
+ return Object.assign(prepareProjection,{readInputs:appendIntents=>Promise.all([
+  notificationFree?{state:'MATCH',count:0}:readTrail(appendIntents),readTabs()])
   .then(([trail,tabs])=>({trail,tabs}),error=>({error}))});
 }

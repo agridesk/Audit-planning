@@ -29,7 +29,7 @@ Runtime
 - Rollback preparation: preserve the previous DEV revision and traffic mapping. Do not route traffic or switch readers back to Sheets unless the operator has authorized that change and verified that the Sheets projection is complete and current; disabling a Firestore flag alone does not establish parity or safely undo migrated data.
 - Cloud Run service identity has DEV spreadsheet Editor access for controlled server-side writes.
 - PROD is not configured and must not be touched.
-- Notifications overview source reads a bounded 50,000-row queue summary and redacts failure details to categories; it fails closed at the limit. The regular live DEV page retains its deployed behavior until a revision containing this change is promoted. The dedicated notification-overview-20261201 tag is fenced to the overview, health reads and DEV login; candidate deployment and verification are separate operations.
+- Notifications overview reads a bounded 50,000-row queue summary and redacts failure details to categories; it fails closed at the limit. On 2026-12-01, no-traffic candidate ams-fase12-dev-00447-rem, tagged notification-overview-20261201, was verified with browser DEV manager login and a successful overview of 5,005 queue rows. Regular traffic remains 100% on 00439-kal, whose overview still returns 503; promotion requires explicit authorization. Candidate evidence and limitations are recorded in docs/AMS_NOTIFICATIONS_2_0_README_2026-10-18.txt.
 
 Required environment
 DEV_SSOT_SPREADSHEET_ID = DEV Audit Management spreadsheet ID

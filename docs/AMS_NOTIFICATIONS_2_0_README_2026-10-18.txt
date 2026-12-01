@@ -66,7 +66,7 @@ cloudrun/transport-proof/server-r15.js
   Manager portal API; DEV overview now reads System_Config instead of Notification_Settings, including sender identity and overlap diagnostics. Notification_Settings is not fetched by the overview. Verify other consumers separately.
 cloudrun/transport-proof/notification-overview-20.mjs
   Read-only overview aggregation; setting counts are inventory, not authoritative configuration.
-  The source change reads up to 49,999 queue rows using summary columns and only the latest 20 FAILED error cells, returning categories rather than raw errors. At 50,000 rows it fails closed. This does not repair queue entries or eliminate GAS writes. The regular live DEV page retains its deployed behavior until promotion; candidate deployment and verification are separate.
+  The source change reads up to 49,999 queue rows using summary columns and only the latest 20 FAILED error cells, returning categories rather than raw errors. At 50,000 rows it fails closed. This does not repair queue entries or eliminate GAS writes.
 cloudrun/transport-proof/notifications-gas-contract-20-test.mjs
   Regression/contract checks.
 
@@ -95,6 +95,31 @@ G. Remove a sheet only after independent backup, reference inventory, sign-off a
 
 8. SAFE RELEASE PRACTICE
 GitHub dev is source control; local clasp push/deploy is a separate step. Cloud Run deployment only if its runtime changed.
+2026-12-01 Notifications overview candidate: the exact immutable 00439 source
+archive plus overview patch 516cf912 was deployed without traffic as
+ams-fase12-dev-00447-rem, tag notification-overview-20261201. Source comparison
+confirmed 695 original files unchanged, seven modified and one new reader test.
+The live/template environment and non-image service specification matched;
+startup recovery was disabled. The later codec source commit d99a5121 was not
+deployed and is not in 00447. An independent automatic no-traffic build
+46641973083 passed; it is not the source of this candidate.
+Existing Google/IAP browser access and normal DEV Login as Manager worked on the
+tag, which is fenced to overview and health reads and DEV login. The browser
+overview displayed 5,005 queue rows, 4,062 FAILED, 23
+configured and 20 enabled notifications. The overview API returned HTTP 200,
+success=true and readOnly=true: 560 SENT_DEV_REDIRECT, 379 AUDIT_TRAIL, 2 SENT,
+2 SENT_SIMULATED and 4,062 FAILED. Its 20 recent failures exposed errorCategory
+only, not raw errors. Runtime readiness returned 200, confirmed 00447 and
+byte-identical R4 and portal hashes; atomic write health returned 200 with DEV,
+readOnly=true, safeToPlan=true and locked=false.
+GET /api/v1/manager/open, GET /api/v1/notifications-manager-20/send-test and
+POST /_readonly-candidate-probe returned 421. The POST probe is a nonexistent
+route: no actual business write or send retry was tested or performed. All
+516 DEV CI checks passed except existing non-deploying PROD readiness blockers
+in unchanged R12/R4/R6; candidate source produced the same three codes.
+Regular DEV remains 100% on 00439-kal and its overview still returns 503 until
+explicitly authorized traffic promotion. No historical queue repair or
+Firestore notification cutover is implied.
 GAS DEV deployment ID: AKfycbxB6Vs7dTbriWYToqSr6kovvkkkYIs4zj2m69UPevINSDfmu0DO4qUKpjoKpAlvMbqI4g
 2026-12-01: this deployment was updated from version 431 to 432 after exact DEV
 script/container verification and source backup. Seven notification files now

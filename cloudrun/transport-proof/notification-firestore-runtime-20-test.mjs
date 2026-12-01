@@ -446,7 +446,7 @@ async function lifecycleCommand(f,action,{managerAccept=false,tamperExternal,omi
   setNotificationCanonicalSource20(createNotificationCanonicalReadSource20(f.store));
   const [queue]=await readNotificationCanonicalRanges20(['Notification Queue!A1:M5000','Notification_Config!A1:Z200'],
    async()=>assert.fail('Canonical notification preflight must not call Sheets'),
-   {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',AMS_RUNTIME_ENV:'DEV'});
+   {AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',AMS_RUNTIME_ENV:'DEV'},{auditIds:['audit-1']});
   externalEvidence=findVerifiedEcasReceipt20({auditId:'audit-1',queueRows:queue.values,expectedRecipient:'ecas@example.test'});
   const afterStatus=action==='CANCEL'?'Pending Planning':action==='REJECT'?'Rejected':'Accepted';
   const row=clone(current.snapshot.row);row[2]=afterStatus;
@@ -662,6 +662,24 @@ async function genuineReceiptFixture(){
  assert.equal(external.state,'BUFFERED');
  assert.equal(external.payload.priorDeliveryReceipt,f.event.id);
  assert.equal(external.payload.auditorUid,'uid-1');
+ const communication=await f.store.readNotificationCommunication('audit-1');
+ assert.equal(communication.followups.ECAS_AUDIT_CANCELLED_DIGEST.id,external.id,
+  'Followup proof is indexed atomically with the fresh committed intent');
+ const current=await f.store.readAudit('audit-1'),rows=planRows();
+ for(const row of rows)row[10]+='-fresh-replan';
+ const row=clone(current.snapshot.row);row[1]='uid-1';row[2]='Approved';row[3]=JSON.stringify({blocks});
+ const snapshot={...current.snapshot,row,status:'Approved',assignedTo:'auditor@example.test',
+  sourceRevision:'8'.repeat(24),appendIntents:[{range:'Notification Queue!A:M',values:rows}]};
+ await f.store.commit({operationId:'fresh-replan',auditId:'audit-1',actorId:'manager-1',action:'PLAN',
+  auditorId:'uid-1',expectedRevision:current.revision,nextSnapshot:snapshot,blocks});
+ await f.store.markProjected({auditId:'audit-1',operationId:'fresh-replan',
+  proof:{verified:true,auditId:'audit-1',rowHash:'9'.repeat(64)}});
+ const projected=await createNotificationCanonicalReadSource20(f.store).rows('Notification Queue',{auditIds:['audit-1']});
+ assert.equal(projected.length,3,'Scoped projection retains prior receipt and committed followup dedup evidence');
+ assert.equal((await lifecycleCommand(f,'CANCEL',{omitExternal:true})).result.success,true,
+  'An already enrolled external followup must not prevent a later legitimate internal lifecycle action');
+ assert.equal((await f.store.listNotifications({pageSize:100})).entries
+  .filter(entry=>entry.event==='ECAS_AUDIT_CANCELLED_DIGEST').length,1);
 }
 for(const alteration of ['wrong-uid','wrong-schedule','missing-followup','missing-proof','wrong-receipt']){
  const f=await genuineReceiptFixture();
@@ -682,6 +700,61 @@ for(const alteration of ['wrong-uid','wrong-schedule','missing-followup','missin
   ...(alteration==='wrong-schedule'?{tamperExternal:payload=>{payload.blocks[0].start='11:00';}}:{})
  }),/NOTIFICATION_/);
  assert.equal((await f.store.readAudit('audit-1')).snapshot.status,'Accepted');
+}
+{
+ const f=await genuineReceiptFixture(),trail=await f.store.readNotification(notificationRowId20(f.rows[0]));
+ for(let index=0;index<5001;index++){
+  const auditId='unrelated-'+index,operationId='unrelated-op-'+index,entry=clone(trail);
+  Object.assign(entry,{id:createHash('sha256').update(auditId).digest('hex'),auditId,operationId});
+  Object.assign(entry.payload,{auditId,action:'ACCEPT'});entry.row[4]=auditId;entry.row[12]=JSON.stringify({payload:entry.payload});
+  entry.payloadDigest=notificationPayloadDigest20(entry);
+  f.db.put('ams_planning_20_dev_notifications/'+entry.id,entry);
+  f.db.put('ams_planning_20_dev_outbox/'+operationId,{auditId,operationId,action:'ACCEPT',state:'PROJECTED',
+   notificationContract:{contract:NOTIFICATION_CONTRACT_20,operationId,entries:[{id:entry.id,payloadDigest:entry.payloadDigest}]}});
+ }
+ const source=createNotificationCanonicalReadSource20({...f.store,listNotifications:()=>assert.fail('No history scan is allowed')});
+ setNotificationCanonicalSource20(source);
+ const env={AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20:'FIRESTORE',AMS_RUNTIME_ENV:'DEV'};
+ const r4=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
+ const once=r4.slice(r4.indexOf('async function sheetsBatchGetOnce('),r4.indexOf('async function sheetsValuesBatchUpdate('));
+ const read=runInNewContext('('+once.trim()+')',{process:{env},readNotificationCanonicalRanges20,
+  lifecyclePreviewContext20:{getStore:()=>null},accessToken:()=>assert.fail('No notification Sheets token/read'),
+  URL,fetch:()=>assert.fail('No notification Sheets request')});
+ const before=f.db.calls.length;
+ const [queue]=await read(['Notification Queue!A1:M5000','Notification_Config!A1:AF200'],false,['audit-1']);
+ const calls=f.db.calls.slice(before);
+ assert.equal(calls.length,6,'One audit receipt, audit UID, event, source, digest and policy: constant six gets');
+ assert.ok(calls.every(call=>call.method==='GET'));
+ assert.equal(queue.values.length,2);
+ assert.equal(findVerifiedEcasReceipt20({auditId:'audit-1',queueRows:queue.values,expectedRecipient:'ecas@example.test'}).verified,true);
+ const missingBefore=f.db.calls.length;
+ const missing=await source.rows('Notification Queue',{auditIds:['missing-prior']});
+ assert.equal(f.db.calls.length-missingBefore,1,'Missing prior needs only one index get');
+ assert.equal(findVerifiedEcasReceipt20({auditId:'missing-prior',queueRows:missing,expectedRecipient:'ecas@example.test'}).verified,false);
+ for(const auditIds of [undefined,[],Array.from({length:16},(_,index)=>'audit-'+index),['audit-1','audit-1']])
+  await assert.rejects(source.rows('Notification Queue',{auditIds}),/AUDIT_SCOPE_REQUIRED/);
+ const current=await f.store.readAudit('audit-1');
+ f.db.put('ams_planning_20_dev_audits/audit-1',{...current,auditorId:'wrong-owner-uid'});
+ await assert.rejects(source.rows('Notification Queue',{auditIds:['audit-1']}),/COMMUNICATION_UID_MISMATCH/);
+ f.db.put('ams_planning_20_dev_audits/audit-1',current);
+ const communication=await f.store.readNotificationCommunication('audit-1');
+ communication.payload.blocks[0].start='11:00';
+ f.db.put('ams_planning_20_dev_notification_communications/audit-1',communication);
+ await assert.rejects(source.rows('Notification Queue',{auditIds:['audit-1']}),/COMMUNICATION_RECEIPT_INVALID/);
+}
+{
+ const source=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
+ for(const [name,end] of [['directManagerCancel','async function directManagerReject('],
+  ['directManagerReject','const DIRECT_PLAN_LOCKS']]){
+  const start=source.indexOf('async function '+name+'('),fragment=source.slice(start,source.indexOf(end,start));
+  let scoped;
+  const handler=runInNewContext('('+fragment.trim()+')',{process:{env:{AMS_RUNTIME_ENV:'DEV'}},
+   clean:value=>String(value??'').trim(),withDirectManagerActionLock:async(_id,fn)=>fn(),
+   sheetsBatchGet:async(_ranges,_serial,auditIds)=>{scoped=Array.from(auditIds);throw Error('CAPTURED_SCOPED_READ');}});
+  await assert.rejects(handler({email:'manager@example.test'},{auditId:'audit-1',options:{reason:'Changed plan'}}),
+   /CAPTURED_SCOPED_READ/);
+  assert.deepEqual(scoped,['audit-1'],'The actual R4 action explicitly threads its validated audit scope');
+ }
 }
 {
  let legacyReads=0;

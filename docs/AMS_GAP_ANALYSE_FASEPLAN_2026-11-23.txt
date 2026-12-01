@@ -27,10 +27,17 @@ Nieuwe leden veranderen een reeds geclaimde digest niet; CAS voorkomt verzending
 van achterhaalde membership. Maximaal 100 leden per digest, geen stille truncatie.
 Alle notification-appendprojectoren, ook recovery, controleren committed bewijs
 zonder Notification Queue als canonical bron te lezen of te schrijven.
-De R4 CANCEL/REJECT-preflight leest Notification Queue/Notification_Config in
-deze modus uit Firestore; overige bestaande projectie-/referentiereads blijven
-buiten deze notificatie-unit. Deze begrensde compatibility-read faalt gesloten
-vanaf 5.000 rijen, niet terug naar Sheets of een onvolledige historie.
+De R4 CANCEL/REJECT-preflight geeft zijn gevalideerde audit-ID expliciet door.
+De communication-index levert uitsluitend de relevante frozen receipt, huidige
+canonical Auditor_UID, bronoutbox en deliverygroup; geen listNotifications of
+all-historyscan, ook niet bij meer dan 5.000 irrelevante canonical events.
+Een gewone positieve proof plus eventpolicy kost zes gerichte documentgets.
+Ontbrekende index geeft geen externe priorproof en geen historische fallback.
+Followup-markers worden atomair met hun planning/intents in dezelfde index
+bewaard en tegen entry/group/sourceproof gecontroleerd: deduplicatie vereist
+geen historiescan. Maximaal vijftien expliciete audit-ID's per bronread.
+Notification_Config komt eveneens uit FS; overige bestaande projectie-/
+referentiereads blijven buiten deze notificatie-unit.
 Worker: CAS CLAIMED -> DISPATCHING -> SENT met Resendreceipt; definite failure
 wordt FAILED, onzekere uitkomst UNCERTAIN. Geen automatische retry van beide.
 Resend HTTP 409, ook concurrent_idempotent_requests/invalid_idempotent_request,
@@ -463,6 +470,10 @@ P3: Backfill na preview/pariteit (vereist toestemming voor schrijven).
   paginering, QUEUED/BUFFERED/SENT/FAILED/UNCERTAIN en persisted TEST_TO_SELF-receipts.
   De policyfake respecteert daadwerkelijk de fieldmask; ontbrekende eventConfigs blijft
   een expliciete validatiefout. Geen achteraf aangevulde kind-/tijdstempelvelden.
+- Runtimevervolg f030498 is eveneens lokaal geintegreerd: expliciete CANCEL/REJECT-auditscope,
+  communication-indexproof en atomaire followup-markers vervangen de notification-allscan.
+  De regressie met 5.001 irrelevante events/outboxes gebruikt exact zes gerichte GETs inclusief
+  policy; ontbrekende scope en ongeldige UID/schedule/source/receipt blijven fail-closed.
 - Dit bewijst uitsluitend lokale bronintegratie. Geen livecalls, deploy, flag-/IAM-wijziging,
-  historische herstelwrites of DEV-E2E. De schaalbaarheidsfix voor de canonical readbridge,
-  oude GAS-runtimefences, geautoriseerde cutover en historisch herstel blijven aparte gates.
+  historische herstelwrites of DEV-E2E. Oude GAS-runtimefences, geautoriseerde cutover en
+  historisch herstel blijven aparte gates.

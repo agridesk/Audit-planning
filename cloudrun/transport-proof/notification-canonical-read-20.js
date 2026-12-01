@@ -1,11 +1,11 @@
-import {NOTIFICATION_CONTRACT_20,notificationPayloadDigest20,validateNotificationPolicy20} from './notification-firestore-runtime-20.js';
+import {readNotificationCommunicationProof20,validateNotificationPolicy20} from './notification-firestore-runtime-20.js';
 
 let canonicalSource;
 export function setNotificationCanonicalSource20(source){
  if(typeof source?.rows!=='function')throw Error('NOTIFICATION_CANONICAL_READ_SOURCE_REQUIRED');
  canonicalSource=source;
 }
-export async function readNotificationCanonicalRanges20(ranges,readLegacy,env=process.env){
+export async function readNotificationCanonicalRanges20(ranges,readLegacy,env=process.env,{auditIds}={}){
  const owner=env.AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20;
  if(owner===undefined||owner===''||owner==='SHEETS')return readLegacy(ranges);
  if(owner!=='FIRESTORE'||env.AMS_RUNTIME_ENV!=='DEV'||!canonicalSource)
@@ -23,7 +23,7 @@ export async function readNotificationCanonicalRanges20(ranges,readLegacy,env=pr
  const cache=new Map(),result=[];
  for(const [offset,item] of selected.entries()){
   if(!item){result.push(legacy[index++]);continue;}
-  if(!cache.has(item.tab))cache.set(item.tab,await canonicalSource.rows(item.tab));
+  if(!cache.has(item.tab))cache.set(item.tab,await canonicalSource.rows(item.tab,{auditIds}));
   const rows=cache.get(item.tab);
   if(!Array.isArray(rows)||rows.length>=item.limit)throw Error('NOTIFICATION_CANONICAL_SOURCE_TRUNCATED');
   result.push({range:ranges[offset],values:structuredClone(rows)});
@@ -31,7 +31,7 @@ export async function readNotificationCanonicalRanges20(ranges,readLegacy,env=pr
  return result;
 }
 export function createNotificationCanonicalReadSource20(store){
- return Object.freeze({async rows(tab){
+ return Object.freeze({async rows(tab,{auditIds}={}){
   if(tab==='Notification_Config'){
    const policy=validateNotificationPolicy20(await store.readNotificationPolicy());
    if(!policy.eventConfigs||typeof policy.eventConfigs!=='object')throw Error('NOTIFICATION_EVENT_CONFIG_REQUIRED');
@@ -44,19 +44,16 @@ export function createNotificationCanonicalReadSource20(store){
     key==='EVENT_KEY'?event:config[fields[key]]??''))];
   }
   if(tab!=='Notification Queue')throw Error('NOTIFICATION_CANONICAL_TAB_UNSUPPORTED');
+  if(!Array.isArray(auditIds)||!auditIds.length||auditIds.length>15||
+     new Set(auditIds).size!==auditIds.length||
+     auditIds.some(id=>typeof id!=='string'||!id.trim()||id!==id.trim()))
+   throw Error('NOTIFICATION_CANONICAL_AUDIT_SCOPE_REQUIRED');
   const rows=[['TimestampCreated','Status','Type','Recipient','Audit ID','Company','Subject',
    'Body','Attempts','LastError','PayloadHash','TimestampSent','Reserved']];
-  let pageToken='';
-  do{
-   const page=await store.listNotifications({pageSize:100,pageToken});
-   for(const entry of page.entries){
-    if(entry.kind==='DIGEST')continue;
-    if(entry.contract!==NOTIFICATION_CONTRACT_20||notificationPayloadDigest20(entry)!==entry.payloadDigest)
-     throw Error('NOTIFICATION_CANONICAL_RECORD_CORRUPT');
-    const source=await store.readOutbox(entry.operationId);
-    if(source?.notificationContract?.contract!==NOTIFICATION_CONTRACT_20||
-       !source.notificationContract.entries.some(item=>item.id===entry.id&&item.payloadDigest===entry.payloadDigest))
-     throw Error('NOTIFICATION_CANONICAL_PROVENANCE_MISSING');
+  for(const auditId of auditIds){
+   const proof=await readNotificationCommunicationProof20(store,{auditId});
+   if(!proof)continue;
+   for(const entry of [proof.entry,...proof.followups]){
     const row=structuredClone(entry.row);
     row[1]=entry.state==='SENT'&&entry.deliveryMode==='TEST_TO_SELF'?'SENT_DEV_REDIRECT':entry.state;
     row[3]=entry.originalRecipient;
@@ -64,10 +61,8 @@ export function createNotificationCanonicalReadSource20(store){
     row[11]=entry.finishedAt?new Date(entry.finishedAt).toISOString():'';
     row[12]=JSON.stringify({payload:entry.payload});
     rows.push(row);
-    if(rows.length>=5000)throw Error('NOTIFICATION_CANONICAL_SOURCE_TRUNCATED');
    }
-   pageToken=page.nextPageToken||'';
-  }while(pageToken);
+  }
   return rows;
  }});
 }

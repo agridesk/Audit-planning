@@ -213,7 +213,7 @@ function canonicalReadonlyFetch20(fetchImpl){
 
 async function inspectApprovalIntents20(inventory,cell,token,fetchImpl){
  const eventType='ECAS_AUDIT_APPROVAL_DIGEST';
- const groups=inventory.groups.filter(group=>cell('C',group.firstSheetRow-2)===eventType);
+ const groups=inventory.groups.filter(group=>cell('C',group.firstSheetRow-2).toUpperCase()===eventType);
  if(groups.length>20)throw Error('NOTIFICATION_AUDIT_APPROVAL_GROUP_LIMIT');
  const root='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents/';
  const readonlyFetch=canonicalReadonlyFetch20(fetchImpl),cache=new Map();
@@ -295,13 +295,13 @@ async function inspectApprovalIntents20(inventory,cell,token,fetchImpl){
   return{proof,rows};
  };
  for(const group of groups){
-  const index=group.firstSheetRow-2,auditId=cell('E',index),hash=cell('K',index);
+  const index=group.firstSheetRow-2,auditId=cell('E',index),hash=cell('K',index).toLowerCase();
   if(!referenceKeyValid20(auditId)||!/^[a-f0-9]{32}$/i.test(hash))
    throw Error('NOTIFICATION_AUDIT_APPROVAL_ID_INVALID');
   if(!cache.has(auditId))cache.set(auditId,await readSource(auditId));
   const {proof,rows}=cache.get(auditId);
-  const matches=rows.filter(row=>row[2].stringValue===eventType&&row[4].stringValue===auditId&&
-   row[10].stringValue===hash);
+  const matches=rows.filter(row=>(row[2].stringValue||'').trim().toUpperCase()===eventType&&row[4].stringValue===auditId&&
+   (row[10].stringValue||'').trim().toLowerCase()===hash);
   const result={...proof,exactQueueRowMatchCount:matches.length};
   if(!proof.reason){
    result.reason=matches.length===0?'NO_EXACT_QUEUE_ROW_MATCH':matches.length>1?'MULTIPLE_EXACT_QUEUE_ROWS':'EXACT_QUEUE_ROW_MATCH';

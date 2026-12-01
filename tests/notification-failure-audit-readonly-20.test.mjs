@@ -315,24 +315,29 @@ async function approvalFixture({missingAudit=false,missingOperation=false,missin
  wrongAudit=false,wrongOperation=false,wrongHash=false,changedAudit=false,changedOutbox=false,
  corruptPayload=false,unsupportedCodec='',multi=false,invalidSchema=false,invalidOperation=false,
  wrongCanonicalAudit=false,wrongRowAudit=false,wrongRowType=false,wrappedRow=false,
- groupCount=2,canonicalInventory=true}={}){
+ groupCount=2,canonicalInventory=true,mixedCase=false}={}){
  const type='ECAS_AUDIT_APPROVAL_DIGEST',auditId='private-approval-audit',operationId='private-approval-operation';
  const hashes=['c'.repeat(32),'d'.repeat(32)];
  const queue=fixture({rows:[
-  ...Array.from({length:groupCount},(_,index)=>recoveryRow('FAILED',hashes[index]||index.toString(16).padStart(32,'0'),
-   auditId,'',type)),
+  ...Array.from({length:groupCount},(_,index)=>recoveryRow('FAILED',
+   mixedCase&&index===0?hashes[index].toUpperCase():hashes[index]||index.toString(16).padStart(32,'0'),
+   auditId,'',mixedCase&&index===0?type.toLowerCase():type)),
   recoveryRow('FAILED','f'.repeat(32),'private-other-audit','','ECAS_AUDIT_CHANGED_DIGEST')
  ]});
  const intentRows=hashes.map((hash,index)=>{
   const row=Array(13).fill('');
-  row[2]=wrongRowType?'ECAS_AUDIT_CHANGED_DIGEST':type;
+  row[2]=wrongRowType?'ECAS_AUDIT_CHANGED_DIGEST':mixedCase?type.toLowerCase():type;
   row[3]='private-approval-recipient@example.test';row[4]=wrongRowAudit?'private-other-audit':auditId;
   row[5]='private-company-name';row[6]='private-subject';row[7]='private-rendered-message';
-  row[10]=wrongHash?'e'.repeat(32):hash;
+  row[10]=wrongHash?'e'.repeat(32):mixedCase&&index===1?hash.toUpperCase():hash;
   row[12]=corruptPayload==='array'?'{"payload":[]}':corruptPayload?'private-corrupt-json':JSON.stringify({payload:{auditId,
    ...(index===0?{mpsNumber:'private-mps-number'}:{}),recipientEmail:'private-approval-recipient@example.test'}});
   return row;
  });
+ if(mixedCase){
+  const differentAuditCase=intentRows[0].slice();differentAuditCase[4]=auditId.toUpperCase();
+  intentRows.push(differentAuditCase);
+ }
  const calls=[],counts={audits:0,outbox:0};
  const fetchImpl=async(url,options)=>{
   const parsed=new URL(url);
@@ -382,6 +387,9 @@ for(const proof of approval.proofs){
 }
 assert.equal(approval.proofs[0].mpsNumberFieldPresent,true);
 assert.equal(approval.proofs[1].mpsNumberFieldPresent,false);
+const normalizedApproval=await approvalFixture({mixedCase:true});
+assert.deepEqual(normalizedApproval.proofs,approval.proofs,
+ 'Type and MD5 lettercase follow existing group normalization, but Audit ID remains case-sensitive');
 for(const [options,reason] of [
  [{missingAudit:true},'AUDIT_NOT_FOUND'],[{missingOperation:true},'CURRENT_OPERATION_MISSING'],
  [{missingOutbox:true},'OUTBOX_NOT_FOUND'],[{wrongHash:true},'NO_EXACT_QUEUE_ROW_MATCH'],

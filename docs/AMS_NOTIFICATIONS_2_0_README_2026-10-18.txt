@@ -117,9 +117,23 @@ POST /_readonly-candidate-probe returned 421. The POST probe is a nonexistent
 route: no actual business write or send retry was tested or performed. All
 516 DEV CI checks passed except existing non-deploying PROD readiness blockers
 in unchanged R12/R4/R6; candidate source produced the same three codes.
-Regular DEV remains 100% on 00439-kal and its overview still returns 503 until
-explicitly authorized traffic promotion. No historical queue repair or
-Firestore notification cutover is implied.
+At candidate verification, regular DEV remained 100% on 00439-kal, whose
+overview returned 503. Following a separate promotion decision, gcloud moved
+regular DEV traffic from 00439-kal to 00447-rem at 100%. The old 00439 and
+candidate 00447 runtime, data and mail specifications matched, with startup
+recovery disabled; promotion changed only traffic, not those settings.
+The canonical https://ams-fase12-dev-zwtcar7xpa-ew.a.run.app/notifications-manager-20
+worked in a real browser. Its API returned 200, success=true, readOnly=true,
+5,005 rows and the same counts: 4,062 FAILED, 560 SENT_DEV_REDIRECT, 379
+AUDIT_TRAIL, 2 SENT and 2 SENT_SIMULATED. deliveryMode=TEST_TO_SELF and
+configurationVerified=true; no raw error field was returned.
+Canonical runtime readiness returned 200, identified 00447 and confirmed the
+old baseline R4 and portal hashes. Atomic write health returned 200 with DEV,
+readonly=true, safeToPlan=true and locked=false; normal GET
+/api/v1/manager/open returned 200, success=true and 95 rows.
+Codec commit d99a5121 remains neither deployed nor activated. No historical
+queue repair, resend, Firestore notification cutover or further authorization
+is implied by this evidence.
 GAS DEV deployment ID: AKfycbxB6Vs7dTbriWYToqSr6kovvkkkYIs4zj2m69UPevINSDfmu0DO4qUKpjoKpAlvMbqI4g
 2026-12-01: this deployment was updated from version 431 to 432 after exact DEV
 script/container verification and source backup. Seven notification files now

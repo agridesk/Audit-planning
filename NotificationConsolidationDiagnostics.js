@@ -188,6 +188,47 @@ function RUN_NOTIFICATION_CUTOVER_FREEZE_PRECHECK() {
   out.missing.push('HIDDEN_TRIGGER_VISIBILITY_UNVERIFIED');
   out.missing.push('DIRECT_EDITOR_PRINCIPALS_UNVERIFIED');
   out.missing.push('FULL_MUTATING_SHEET_PROTECTION_UNVERIFIED');
+  out.coverage={
+    sourceWriterInventoryVerified:true,
+    liveGasDeploymentVerified:false,
+    liveTriggerOwnerCoverageVerified:false,
+    drivePermissionCoverageVerified:false,
+    sheetEditorCoverageVerified:false,
+    directSheetProtectionCoverageVerified:false
+  };
+  out.freezeContract={
+    state:'NOT_EXECUTABLE_UNTIL_INDEPENDENT_FREEZE_EVIDENCE_EXISTS',
+    freezeReady:false,
+    requiredEvidence:[
+      'DEPLOYED_SCRIPT_HEAD_AND_SCRIPT_ID',
+      'FIRESTORE_OWNER_PROPERTY_ON_DEPLOYED_SCRIPT',
+      'ALL_TRIGGER_ACCOUNTS_AND_HANDLERS_FROM_INDEPENDENT_COVERAGE',
+      'DIRECT_SHEET_EDITOR_AND_OWNER_PRINCIPAL_LIST',
+      'COMPLETE_SHEET_AND_RANGE_PROTECTION_COVERAGE',
+      'APPROVED_HUMAN_FREEZE_OPERATOR_RECORD',
+      'VERIFIED_SERVICE_ACCOUNT_AND_PROVIDER_CREDENTIALS'
+    ],
+    freezeSteps:[
+      'Verify the live deployment is the reviewed source commit and script ID.',
+      'Stop or remove every legacy notification trigger visible across every trigger-owning account.',
+      'Set the deployed notification owner to FIRESTORE under the independent authority gate.',
+      'Remove direct notification and configuration Sheet write editors; protect every mutating tab/range.',
+      'Verify no bypass publisher or direct sender can mutate queue/config/status or send legacy mail.',
+      'Record one bounded operator freeze receipt before any cutover traffic or flag change.',
+      'Run the read-only precheck and require freezeReady=true only from independently verified evidence.'
+    ],
+    rollbackContract:{
+      authorized:false,
+      trigger:'FAIL_PRECONDITION_OR_WORKFLOW_MISMATCH',
+      steps:[
+        'Stop cutover and preserve the evidence receipt.',
+        'Restore the known legacy owner only by the same independent operator authority.',
+        'Restore only the previously verified trigger manifest.',
+        'Restore only the previously verified Sheet protection/editor manifest.',
+        'Keep delivery and historical resend disabled until re-verification.'
+      ]
+    }
+  };
   out.freezeReady=false;
   if(!out.freezeReady)out.ok=false;
   Logger.log(JSON.stringify(out));return out;

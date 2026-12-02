@@ -88,7 +88,7 @@ import {createPlanningReadCache} from './availability-planning-read-cache-20.js'
 import {planLegacyHardMigration} from './availability-legacy-hard-migration-plan-20.js';
 import {migrateLegacyHardHistory} from './availability-hard-history-migration-20.js';
 import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-preview-route-20.js';
-import {unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
+import {captureVersionedAvailabilitySheets20,createAvailabilityWorkbookVersionReader20,unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
 
 const port=Number(process.env.PORT||8080);
 const innerPort=port+1;
@@ -337,8 +337,9 @@ async function readAvailabilityPreviewSheet20(range,limit){
 }
 const availabilityDefaultsPreview20=createAvailabilityDefaultsPreviewRoute20({
  isDev:runtime.isDev,projectId:project,env:process.env,resolveIdentity:session,
- readAvailability:async()=>unverifiedAvailabilityCapture20(await readAvailabilityPreviewSheet20("'Auditor Availability'!A1:AZ2000",2000)),
- readRoster:async()=>unverifiedAvailabilityCapture20(await readAvailabilityPreviewSheet20("'Auditors'!A1:AZ500",500)),
+ readSheets:()=>captureVersionedAvailabilitySheets20({readVersion:createAvailabilityWorkbookVersionReader20({spreadsheetId:spreadsheet,getToken}),
+  readAvailability:()=>readAvailabilityPreviewSheet20("'Auditor Availability'!A1:AZ2000",2000),
+  readRoster:()=>readAvailabilityPreviewSheet20("'Auditors'!A1:AZ500",500)}),
  readPlanning:async()=>{
   if(!planningAtomicStore)throw Error('AVAILABILITY_PREVIEW_PLANNING_STORE_DISABLED');
   return unverifiedAvailabilityCapture20(await listAllPlanningAudits20(planningAtomicStore,{maxPages:10,pageSize:200}));

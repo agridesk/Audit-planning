@@ -8,11 +8,12 @@ const maxItems={availability:1999,roster:499,planning:2000,targets:2000};
 const jsonHeaders={'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'};
 function send(res,status,body){res.writeHead(status,jsonHeaders);res.end(JSON.stringify(body));}
 
-export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={},resolveIdentity,readAvailability,readRoster,readPlanning,readTargets,now=()=>new Date()}={}){
+export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={},resolveIdentity,readAvailability,readRoster,readSheets,readPlanning,readTargets,now=()=>new Date()}={}){
  const enabled=isDev===true&&projectId==='audit-management-system-dev'&&env.K_SERVICE==='ams-fase12-dev'&&
   env.AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED==='true';
  const readers={availability:readAvailability,roster:readRoster,planning:readPlanning,targets:readTargets};
- if(enabled&&(typeof resolveIdentity!=='function'||typeof now!=='function'||names.some(k=>typeof readers[k]!=='function')))
+ if(enabled&&(typeof resolveIdentity!=='function'||typeof now!=='function'||typeof readPlanning!=='function'||typeof readTargets!=='function'||
+    (typeof readSheets!=='function'&&(typeof readAvailability!=='function'||typeof readRoster!=='function'))))
   throw Error('AVAILABILITY_PREVIEW_CONFIGURATION_INVALID');
  return async function(req,res){
   if(!enabled){send(res,404,{error:'AVAILABILITY_PREVIEW_DISABLED'});return;}
@@ -20,9 +21,10 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
   if(new URL(req.url||'/','http://localhost').search){send(res,400,{error:'AVAILABILITY_PREVIEW_PARAMETERS_NOT_ALLOWED'});return;}
   const actor=await resolveIdentity(req);
   if(!actor||actor.role!=='manager'||!actor.auditorId){send(res,actor?403:401,{error:'MANAGER_SESSION_REQUIRED'});return;}
+  const sheets=typeof readSheets==='function'?Promise.resolve().then(()=>readSheets()):null;
   const captures=await Promise.all(names.map(async name=>{
    try{
-    const source=await readers[name]();
+    const source=sheets&&(name==='availability'||name==='roster')?(await sheets)?.[name]:await readers[name]();
     const keys=['items','captureId','complete','stale','versionBefore','versionAfter','rowCount'];
     if(!source||typeof source!=='object'||Array.isArray(source)||Object.keys(source).length!==keys.length||
        keys.some(k=>!Object.hasOwn(source,k))||!Array.isArray(source.items)||

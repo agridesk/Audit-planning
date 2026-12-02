@@ -141,6 +141,36 @@ export function unverifiedAvailabilityCapture20(items){
  if(!Array.isArray(items))throw Error('CAPTURE_ITEMS_INVALID');
  return {items,captureId:null,complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:items.length};
 }
+export function createAvailabilityWorkbookVersionReader20({spreadsheetId,getToken,fetchImpl=fetch}={}){
+ if(typeof spreadsheetId!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(spreadsheetId)||
+    typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('SHEET_VERSION_READER_CONFIGURATION_INVALID');
+ return async function readWorkbookVersion(){
+  const token=await getToken();
+  if(typeof token!=='string'||!token)throw Error('SHEET_VERSION_AUTH_UNAVAILABLE');
+  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(spreadsheetId)+'?fields=version';
+  const response=await fetchImpl(url,{headers:{authorization:'Bearer '+token},cache:'no-store'});
+  if(!response.ok)throw Error('SHEET_VERSION_READ_FAILED');
+  const body=await response.json();
+  if(typeof body?.version!=='string'||!/^\d{1,40}$/.test(body.version))throw Error('SHEET_CAPTURE_VERSION_INVALID');
+  return body.version;
+ };
+}
+/** Workbook version brackets both sheet reads, not Firestore or other writers. */
+export async function captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster}={}){
+ if([readVersion,readAvailability,readRoster].some(x=>typeof x!=='function'))throw Error('SHEET_CAPTURE_CONFIGURATION_INVALID');
+ const version=async()=>{
+  const value=await readVersion();
+  if(typeof value!=='string'||!/^\d{1,40}$/.test(value))throw Error('SHEET_CAPTURE_VERSION_INVALID');
+  return value;
+ };
+ const before=await version();
+ const [availability,roster]=await Promise.all([readAvailability(),readRoster()]);
+ if(!Array.isArray(availability)||!Array.isArray(roster))throw Error('SHEET_CAPTURE_ITEMS_INVALID');
+ const after=await version();
+ const wrap=items=>({...unverifiedAvailabilityCapture20(items),versionBefore:before,versionAfter:after,
+  stale:before===after?null:true});
+ return {availability:wrap(availability),roster:wrap(roster)};
+}
 export function prepareAvailabilityDefaultsCapture20(input){
  const issues=[],raw={},evidence={};let sharedId=null;
  for(const name of sourceNames){
@@ -165,7 +195,7 @@ export function prepareAvailabilityDefaultsCapture20(input){
  for(const name of sourceNames){
   const source=evidence[name],items=normalized[name];
   sources[name]={captureId:token(source.captureId)?source.captureId:null,complete:source.complete===true&&!issues.some(x=>x.source===name),
-   stale:source.stale===false?false:null,versionBefore:token(source.versionBefore)?source.versionBefore:null,
+   stale:typeof source.stale==='boolean'?source.stale:null,versionBefore:token(source.versionBefore)?source.versionBefore:null,
    versionAfter:token(source.versionAfter)?source.versionAfter:null,rowCount:items.length,items};
  }
  return {sources,evidence,sharedId,issues};

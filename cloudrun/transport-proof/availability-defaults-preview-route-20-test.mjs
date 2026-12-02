@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-preview-route-20.js';
-import {unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
+import {unverifiedAvailabilityCapture20,captureVersionedAvailabilitySheets20} from './availability-defaults-capture-20.js';
 
 const env={K_SERVICE:'ams-fase12-dev',AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED:'true'};
 const privateEmail='secret-auditor@example.com';
@@ -120,6 +120,28 @@ for(const patch of [{captureId:'other'}, {complete:false}, {stale:true}, {versio
 capture={...verified,roster:{...verified.roster,writerFenceVerified:true}};
 result=await request(make());assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
 assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='roster'));
+capture=fixture();let versionReads=0,sheetReads=0;
+const readSheets=()=>captureVersionedAvailabilitySheets20({
+ readVersion:async()=>{versionReads++;return '100';},
+ readAvailability:async()=>{sheetReads++;return capture.availability;},
+ readRoster:async()=>{sheetReads++;return capture.roster;}
+});
+actor=null;result=await request(make({readSheets}));assert.equal(result.code,401);
+assert.equal(versionReads,0);assert.equal(sheetReads,0);
+actor={role:'manager',auditorId:'manager-uid'};result=await request(make({readSheets}));
+assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+assert.equal(versionReads,2);assert.equal(sheetReads,2);
+assert(result.body.issues.some(x=>x.code==='SOURCE_EVIDENCE_INVALID'&&x.source==='roster'));
+let mismatchVersion=0;
+result=await request(make({readSheets:()=>captureVersionedAvailabilitySheets20({
+ readVersion:async()=>String(++mismatchVersion),readAvailability:async()=>capture.availability,readRoster:async()=>capture.roster
+})}));
+assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+assert(result.body.issues.some(x=>x.code==='SOURCE_EVIDENCE_INVALID'&&x.source==='availability'));
+result=await request(make({readSheets:()=>captureVersionedAvailabilitySheets20({
+ readVersion:async()=>{throw Error(privateEmail);},readAvailability:async()=>[],readRoster:async()=>[]
+})}));
+assert.equal(result.code,503);assert.deepEqual(result.body.documents,[]);assert(!JSON.stringify(result.body).includes(privateEmail));
 const source=await readFile(new URL('./server-r15.js',import.meta.url),'utf8');
 assert(source.includes("u.pathname==='/api/v1/manager/availability-defaults-migration-preview'"));
 assert(source.includes('await availabilityDefaultsPreview20(req,res);return;'));

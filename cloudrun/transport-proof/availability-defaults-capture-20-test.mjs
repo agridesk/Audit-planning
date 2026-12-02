@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {normalizeAvailabilityDefaultsCapture20,prepareAvailabilityDefaultsCapture20,unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
+import {normalizeAvailabilityDefaultsCapture20,prepareAvailabilityDefaultsCapture20,unverifiedAvailabilityCapture20,captureVersionedAvailabilitySheets20,createAvailabilityWorkbookVersionReader20} from './availability-defaults-capture-20.js';
 
 const rosterHeaders=['Auditor_UID','Auditor Name','Email','Active','Role','Blocked weekdays','Other'];
 const availabilityHeaders=['Date','Auditor_UID','Auditor_Email','Available','First_Audit_Start_Time','First_Audit_End_Time','Audit_ID_1','Second_Audit_Start_Time','Second_Audit_End_Time','Audit_ID_2','Status_1','Status_2','Last_Updated'];
@@ -75,4 +75,46 @@ captured=envelopes();captured.roster.versionBefore={secret:'private@example.com'
 assert.equal(prepareAvailabilityDefaultsCapture20(captured).sources.roster.versionBefore,null);
 const unavailable=unverifiedAvailabilityCapture20([doc]);
 assert.deepEqual({...unavailable,items:[]},{items:[],captureId:null,complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:1});
+let order=[],writes=0,versions=['194','194'];
+const readVersion=async()=>{order.push('version');return versions.shift();};
+const readAvailability=async()=>{order.push('availability');return fixture().availability;};
+const readRoster=async()=>{order.push('roster');return fixture().roster;};
+let sheets=await captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster});
+assert.deepEqual(order,['version','availability','roster','version']);
+for(const name of ['availability','roster']){
+ assert.equal(sheets[name].versionBefore,'194');assert.equal(sheets[name].versionAfter,'194');
+ assert.equal(sheets[name].captureId,null);assert.equal(sheets[name].complete,false);assert.equal(sheets[name].stale,null);
+}
+versions=['194','195'];sheets=await captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster});
+assert.equal(sheets.availability.stale,true);assert.equal(sheets.roster.stale,true);
+assert.equal(sheets.roster.versionBefore,'194');assert.equal(sheets.roster.versionAfter,'195');
+captured=envelopes();captured.roster=sheets.roster;captured.availability=sheets.availability;
+assert.equal(prepareAvailabilityDefaultsCapture20(captured).sources.roster.stale,true);
+for(const version of [null,'','1.1','-1',4,'x','1'.repeat(41)]){
+ await assert.rejects(captureVersionedAvailabilitySheets20({readVersion:async()=>version,readAvailability,readRoster}),/SHEET_CAPTURE_VERSION_INVALID/);
+}
+await assert.rejects(captureVersionedAvailabilitySheets20({readVersion:async()=>{throw Error('access denied');},readAvailability,readRoster}),/access denied/);
+versions=['194'];await assert.rejects(captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster}),/SHEET_CAPTURE_VERSION_INVALID/);
+assert.equal(writes,0);
+let calls=0;
+const meta=createAvailabilityWorkbookVersionReader20({spreadsheetId:'sheet-test',getToken:async()=>'fake-token',fetchImpl:async(url,init)=>{
+ calls++;assert.equal(url,'https://www.googleapis.com/drive/v3/files/sheet-test?fields=version');
+ assert.equal(init.headers.authorization,'Bearer fake-token');assert.equal(init.method,undefined);
+ return {ok:true,json:async()=>({version:'12345678901234567890'})};
+}});
+assert.equal(await meta(),'12345678901234567890');assert.equal(calls,1);
+for(const spreadsheetId of [undefined,'','bad/id','bad?fields=version']){
+ assert.throws(()=>createAvailabilityWorkbookVersionReader20({spreadsheetId,getToken:async()=>'',fetchImpl:async()=>{calls++;}}),/SHEET_VERSION_READER_CONFIGURATION_INVALID/);
+}
+assert.equal(calls,1);
+for(const status of [401,403,404,429,500]){
+ const reader=createAvailabilityWorkbookVersionReader20({spreadsheetId:'sheet-test',getToken:async()=>'fake',fetchImpl:async()=>({ok:false,status,json:async()=>({error:'secret'})})});
+ await assert.rejects(reader(),/SHEET_VERSION_READ_FAILED/);
+}
+for(const body of [{},{version:1},{version:'NaN'},{version:'-1'}]){
+ const reader=createAvailabilityWorkbookVersionReader20({spreadsheetId:'sheet-test',getToken:async()=>'fake',fetchImpl:async()=>({ok:true,json:async()=>body})});
+ await assert.rejects(reader(),/SHEET_CAPTURE_VERSION_INVALID/);
+}
+await assert.rejects(createAvailabilityWorkbookVersionReader20({spreadsheetId:'sheet-test',getToken:async()=>'',
+ fetchImpl:async()=>{throw Error('must not fetch');}})(),/SHEET_VERSION_AUTH_UNAVAILABLE/);
 console.log('availability source normalization and blockers passed');

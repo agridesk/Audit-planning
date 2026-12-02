@@ -86,6 +86,11 @@ stale, revisies voor/na en ruwe itemtelling en controleert die vóór normalisat
 De huidige adapters hebben geen betrouwbaar gedeeld ID of snapshotrevisie en
 melden expliciet onbewezen metadata; een beëindigde paginascan is geen bewijs
 van een consistente volledige Firestore-verzameling. Writer-fencing blijft false.
+De twee Sheets-reads worden lokaal voorbereid met Drive File.version voor en
+na beide reads: een afwijking is stale; gelijke versies zijn geen bewijs van
+volledigheid, writer-fencing of een gedeelde Firestore-snapshot. Drive-metadata
+moet met de bestaande service-identiteit leesbaar zijn; ontbrekende toegang of
+ongeldige metadata blokkeert de route. Dit is niet live getest of geactiveerd.
 De legacy HARD-historyplanner gebruikt uitsluitend geldige Auditor_UID's van
 actieve auditoren; e-mail of aliassen kunnen geen identiteit meer oplossen.
 

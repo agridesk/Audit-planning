@@ -1,6 +1,13 @@
 name: AMS Fase 7 DEV Cloud preflight (read only)
 on:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Read-only diagnostic to run
+        required: false
+        default: normal
+        type: choice
+        options: [normal, availability-access-probe]
   push:
     branches: [dev]
     paths:
@@ -18,7 +25,37 @@ permissions:
   contents: read
   id-token: write
 jobs:
+  availability-access-probe:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'agridesk/Audit-planning' && github.ref == 'refs/heads/dev' && inputs.operation == 'availability-access-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test probe
+        run: node --test .github/scripts/ams-dev-availability-access-probe.test.mjs
+      - id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/510075419067/locations/global/workloadIdentityPools/ams-github-dev/providers/ams-github-dev
+          service_account: ams-github-dev-deploy@audit-management-system-dev.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Probe availability access as DEV runtime identity
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          service=$(gcloud run services describe ams-fase12-dev --project=audit-management-system-dev --region=europe-west1 --format=json)
+          revision=$(jq -er '[.status.traffic[] | select((.percent // 0) > 0)] | if length == 1 and .[0].percent == 100 then .[0].revisionName else error("unexpected traffic") end' <<<"$service")
+          sid=$(gcloud run revisions describe "$revision" --project=audit-management-system-dev --region=europe-west1 --format=json |
+            jq -er '[.spec.containers[0].env[]? | select(.name=="AMS_SSOT_SPREADSHEET_ID" or .name=="DEV_SSOT_SPREADSHEET_ID") | .value][0]')
+          echo "::add-mask::$sid"
+          AMS_DEV_SHEET_ID="$sid" node .github/scripts/ams-dev-availability-access-probe.mjs
   dev-readonly-preflight:
+    if: github.event_name != 'workflow_dispatch' || inputs.operation != 'availability-access-probe'
     runs-on: ubuntu-latest
     environment: ams-dev
     timeout-minutes: 10

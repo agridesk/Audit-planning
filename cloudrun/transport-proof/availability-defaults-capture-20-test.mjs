@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import {normalizeAvailabilityDefaultsCapture20} from './availability-defaults-capture-20.js';
+
+const rosterHeaders=['Auditor_UID','Auditor Name','Email','Active','Role','Blocked weekdays','Other'];
+const availabilityHeaders=['Date','Auditor_UID','Auditor_Email','Available','First_Audit_Start_Time','First_Audit_End_Time','Audit_ID_1','Second_Audit_Start_Time','Second_Audit_End_Time','Audit_ID_2','Status_1','Status_2','Last_Updated'];
+const row=(date,status='DEFAULT_WEEKEND_SOFT',second='',audit='')=>[date,'uid-1','private@example.com','NO','08:00','18:00',audit,'','','',status,second,''];
+const doc={auditorId:'uid-1',version:4,blocks:[],overrides:[],baselineExceptions:[],baselineReleases:[],recurring:[],metadata:{changes:[]}};
+const audit={auditId:'audit-1',revision:2,auditorId:'uid-1',snapshot:{status:'Accepted'},pendingOperationId:null,blocks:[{date:'2026-12-05',start:'08:00',end:'18:00'}]};
+const fixture=()=>({
+ roster:[rosterHeaders,['uid-1','Auditor Name','private@example.com','YES','auditor','Mo,We','unused'],[]],
+ availability:[availabilityHeaders,row('2026-12-05'),['2026-12-06','uid-1','private@example.com','YES']],
+ planning:[audit],targets:[doc]
+});
+let input=fixture(),before=JSON.stringify(input),result=normalizeAvailabilityDefaultsCapture20(input);
+assert.equal(JSON.stringify(input),before);
+assert.deepEqual(result.roster.items,[{auditorId:'uid-1',name:'Auditor Name',email:'private@example.com',active:'YES',role:'auditor',blockedWeekdays:'Mo,We'}]);
+assert.equal(result.availability.items[0].Auditor_UID,'uid-1');
+assert.equal(result.availability.items[1].Status_1,'');
+assert.deepEqual(result.planning.items,[{auditorId:'uid-1',auditId:'audit-1',date:'2026-12-05',start:'08:00',end:'18:00',state:'COMMITTED'}]);
+assert.deepEqual(result.targets.items,[doc]);
+assert(result.issues.some(x=>x.code==='AUDIT_DEFAULTS_PROTECTION_UNPROVEN'));
+for(const name of ['roster','availability','planning','targets']){
+ assert.equal(result[name].captureId,null);assert.equal(result[name].complete,false);assert.equal(result[name].stale,null);
+ assert.equal(result[name].versionBefore,null);assert.equal(result[name].versionAfter,null);
+}
+input=fixture();input.planning=[{...audit,snapshot:{status:'Pending Approval'}}];
+assert.equal(normalizeAvailabilityDefaultsCapture20(input).planning.items[0].state,'PROVISIONAL');
+input=fixture();input.planning=[{...audit,snapshot:{status:'Rejected'},blocks:[]}];
+assert.deepEqual(normalizeAvailabilityDefaultsCapture20(input).planning.items,[]);
+const cases=[
+ [x=>{x.roster[0]=[...rosterHeaders,'Auditor UID'];},'SOURCE_HEADERS_AMBIGUOUS'],
+ [x=>{x.roster[1][0]='';},'ROSTER_UID_OR_RECURRING_INVALID'],
+ [x=>{x.availability[1][1]='unknown';},'LEGACY_AUDITOR_UID_UNRESOLVED'],
+ [x=>{x.availability.push([...x.availability[1]]);},'LEGACY_DUPLICATE_AUDITOR_DATE'],
+ [x=>{x.availability[1][0]='12/05/2026';},'LEGACY_DATE_INVALID'],
+ [x=>{x.availability[1][3]='maybe';},'LEGACY_AVAILABLE_INVALID'],
+ [x=>{x.availability[1][10]='unknown';},'LEGACY_ROW_SEMANTICS_UNRECOGNIZED'],
+ [x=>{x.availability[0]=[...availabilityHeaders,'Unrecognized'];x.availability[1]=[...x.availability[1],'value'];},'LEGACY_EXTRA_COLUMN_UNRECOGNIZED'],
+ [x=>{x.availability[1]=row('2026-12-05','MANUAL_AUDITOR_BLOCKED_SOFT','USER_MANUAL');},'MANUAL_SOFT_MUTATION_UNMAPPED'],
+ [x=>{x.availability[1]=row('2026-12-05','Manager Planned','','audit-1');},'AUDIT_DEFAULTS_PROTECTION_UNPROVEN'],
+ [x=>{x.planning=[{...audit,auditorId:'missing'}];},'CANONICAL_AUDITOR_UID_UNRESOLVED'],
+ [x=>{x.planning=[{...audit,snapshot:{status:'mystery'}}];},'CANONICAL_AUDIT_STATUS_UNKNOWN'],
+ [x=>{x.planning=[{...audit,pendingOperationId:'pending'}];},'CANONICAL_AUDIT_UNVERIFIED'],
+ [x=>{x.planning=[{...audit,removed:true,blocks:[]}];},'CANONICAL_AUDIT_INVALID'],
+ [x=>{x.planning=[{...audit,snapshot:{status:'Accepted',auditId:'other'}}];},'CANONICAL_AUDIT_INVALID'],
+ [x=>{x.planning=[{...audit,blocks:[audit.blocks[0],audit.blocks[0]]}];},'CANONICAL_AUDIT_SLOT_DUPLICATE'],
+ [x=>{x.targets=[{...doc,auditorId:'other'}];},'TARGET_DOCUMENT_INVALID'],
+ [x=>{x.targets=[];},'TARGET_DOCUMENT_MISSING'],
+ [x=>{x.targets=[{...doc,recurring:[{}]}];},'TARGET_RECURRING_UNCLASSIFIED']
+];
+for(const [change,code] of cases){
+ input=fixture();change(input);result=normalizeAvailabilityDefaultsCapture20(input);
+ assert(result.issues.some(x=>x.code===code),code);
+}
+input=fixture();input.planning=[{...audit,blocks:Array.from({length:2001},(_,i)=>({date:new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10),start:'08:00',end:'18:00'}))}];
+result=normalizeAvailabilityDefaultsCapture20(input);
+assert.equal(result.planning.items.length,2000);
+assert(result.issues.some(x=>x.code==='CANONICAL_SLOT_LIMIT_EXCEEDED'));
+console.log('availability source normalization and blockers passed');

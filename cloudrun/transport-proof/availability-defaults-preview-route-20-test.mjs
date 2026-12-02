@@ -5,6 +5,12 @@ import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-
 const env={K_SERVICE:'ams-fase12-dev',AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED:'true'};
 const privateEmail='secret-auditor@example.com';
 let calls=[],actor={role:'manager',auditorId:'manager-uid'},capture={};
+const fixture=()=>({
+ roster:[['Auditor_UID','Auditor Name','Email','Active','Role','Blocked weekdays'],['uid-1','Private Name',privateEmail,'YES','auditor','Mo']],
+ availability:[['Date','Auditor_UID','Auditor_Email','Available','First_Audit_Start_Time','First_Audit_End_Time','Audit_ID_1','Second_Audit_Start_Time','Second_Audit_End_Time','Audit_ID_2','Status_1','Status_2'],['2026-12-05','uid-1',privateEmail,'NO','08:00','18:00','','','','','DEFAULT_WEEKEND_SOFT','']],
+ planning:[{auditId:'audit-1',revision:1,auditorId:'uid-1',snapshot:{status:'Accepted'},blocks:[{date:'2026-12-05',start:'08:00',end:'18:00'}]}],
+ targets:[{auditorId:'uid-1',version:1,blocks:[],overrides:[],baselineExceptions:[],baselineReleases:[],recurring:[],metadata:{changes:[]}}]
+});
 const make=overrides=>createAvailabilityDefaultsPreviewRoute20({
  isDev:true,projectId:'audit-management-system-dev',env,
  resolveIdentity:async()=>{calls.push('session');return actor;},
@@ -39,6 +45,27 @@ assert.deepEqual(result.body.documents,[]);
 assert(result.body.issues.some(x=>x.code==='WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'));
 assert.equal(result.body.issues.filter(x=>x.code==='SOURCE_SNAPSHOT_INVALID').length,4);
 assert(!JSON.stringify(result.body).includes(privateEmail));
+calls=[];capture=fixture();result=await request(make());
+assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+assert.deepEqual(result.body.normalizedCounts,{availability:1,roster:1,planning:1,targets:1});
+assert(result.body.issues.some(x=>x.code==='AUDIT_DEFAULTS_PROTECTION_UNPROVEN'));
+assert(!JSON.stringify(result.body).includes(privateEmail));
+assert(!JSON.stringify(result.body).includes('Private Name'));
+capture=fixture();capture.availability[1][10]='MANUAL_AUDITOR_BLOCKED_SOFT';capture.availability[1][11]='USER_MANUAL';
+result=await request(make());assert(result.body.issues.some(x=>x.code==='MANUAL_SOFT_MUTATION_UNMAPPED'));
+assert.deepEqual(result.body.documents,[]);
+capture=fixture();capture.planning={items:capture.planning,complete:true,stale:false,versionBefore:'v1',versionAfter:'v1'};
+result=await request(make());assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='planning'));
+for(const patch of [{stale:true},{complete:false},{versionAfter:'v2'}]){
+ capture=fixture();capture.planning={items:capture.planning,complete:true,stale:false,versionBefore:'v1',versionAfter:'v1',...patch};
+ result=await request(make());assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+ assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='planning'));
+}
+capture=fixture();let writes=0;
+const fakeAdapter={async listPage(){return capture.targets;},async compareAndSwap(){writes++;},async write(){writes++;}};
+result=await request(make({readTargets:()=>fakeAdapter.listPage()}));
+assert.equal(result.code,409);assert.equal(writes,0);assert.deepEqual(result.body.documents,[]);
 // Matching or conflicting claimed versions and forged fence data are never evidence.
 calls=[];capture={availability:[{versionBefore:'1',versionAfter:'2',writerFenceVerified:true}],roster:[{email:privateEmail}]};
 result=await request(make());assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);

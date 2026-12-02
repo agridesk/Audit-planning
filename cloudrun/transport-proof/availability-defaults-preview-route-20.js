@@ -1,6 +1,7 @@
 /** DEV-only read-only migration diagnostics. Current sources have no complete
  * cross-writer fence/version contract; never infer one from flags or read hashes. */
 import {planAvailabilityDefaultsMigration20} from './availability-defaults-migration-preview-20.js';
+import {normalizeAvailabilityDefaultsCapture20} from './availability-defaults-capture-20.js';
 
 const names=['availability','roster','planning','targets'];
 const maxItems={availability:1999,roster:499,planning:2000,targets:2000};
@@ -24,8 +25,7 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
     const items=await readers[name]();
     if(!Array.isArray(items)||items.length>maxItems[name]||Buffer.byteLength(JSON.stringify(items),'utf8')>2*1024*1024)
      return {invalid:true,source:name};
-    // None of these adapters provides a consistent cross-source snapshot token.
-    return {captureId:'unverified',complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:items.length,items};
+    return {items};
    }catch(error){
     console.error('[AVAILABILITY_PREVIEW_CAPTURE]',name+'_READ_FAILED');
     return {readFailed:true,source:name};
@@ -41,13 +41,13 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
    send(res,409,{readOnly:true,blocked:true,writeApplied:false,documents:[],
     issues:invalid.map(x=>({code:'SOURCE_CAPTURE_INCOMPLETE',source:x.source}))});return;
   }
-  const plan=planAvailabilityDefaultsMigration20({
-   capture:{id:'unverified',writerFenceVerified:false},availability:captures[0],roster:captures[1],planning:captures[2],targets:captures[3],
-   epoch:'',now:now().toISOString()
-  });
+  const normalized=normalizeAvailabilityDefaultsCapture20(Object.fromEntries(names.map((name,i)=>[name,captures[i].items])));
+  const {issues,...sources}=normalized;
+  const plan=planAvailabilityDefaultsMigration20({capture:{id:null,writerFenceVerified:false},...sources,epoch:'',now:now().toISOString()});
   if(!plan.blocked||plan.documents.length)throw Error('AVAILABILITY_PREVIEW_UNVERIFIED_RESULT');
   // Return only static diagnostic codes and source names; never raw records.
   send(res,409,{readOnly:true,blocked:true,writeApplied:false,classificationAvailable:false,documents:[],
-   issues:[{code:'WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'},...plan.issues.filter(x=>x.code==='SOURCE_SNAPSHOT_INVALID').map(x=>({code:x.code,source:x.source}))]});
+   normalizedCounts:Object.fromEntries(names.map(name=>[name,sources[name].rowCount])),
+   issues:[{code:'WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'},...plan.issues.filter(x=>x.code==='SOURCE_SNAPSHOT_INVALID').map(x=>({code:x.code,source:x.source})),...issues]});
  };
 }

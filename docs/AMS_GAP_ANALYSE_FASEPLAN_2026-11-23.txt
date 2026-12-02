@@ -68,9 +68,12 @@ Een lokale read-only DEV-managerroute voor deze preview staat standaard uit
 (AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED) en leest begrensde bronnen.
 Er is nog geen bewijscontract voor volledige writer-fencing of consistente
 bronversies: de route retourneert daarom uitsluitend een geblokkeerde diagnose
-zonder documenten of persoonsgegevens. Bronfouten blijven expliciet. De ruwe
-captures zijn nog niet genormaliseerd tot een bewezen planner-invoer; de route
-is geen werkende migratie of activatiebewijs en heeft geen apply-functionaliteit.
+zonder documenten of persoonsgegevens. Bronfouten blijven expliciet. Een lokale
+normalisatielaag vormt UID-rooster, legacyrijen, canonical planningsslots en
+beschikbaarheidsdocumenten om en meldt begrensde, geredigeerde diagnoses. Zij
+bewijst geen volledigheid, actualiteit, bronversies of writer-fencing; handmatige
+SOFT en onbewezen auditbescherming blijven blokkerend. De route is geen werkende
+migratie of activatiebewijs en heeft geen apply-functionaliteit.
 De legacy HARD-historyplanner gebruikt uitsluitend geldige Auditor_UID's van
 actieve auditoren; e-mail of aliassen kunnen geen identiteit meer oplossen.
 

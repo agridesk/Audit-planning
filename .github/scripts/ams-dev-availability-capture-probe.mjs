@@ -2,21 +2,43 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {getDevRuntimeToken20} from './ams-dev-availability-access-probe.mjs';
 
-function classifyAvailabilityRows20(rows,roster){
+function classifyAvailabilityRows20(rows,roster,planning){
  const valid=id=>typeof id==='string'&&id===id.trim()&&id.length>0&&id.length<=200&&!/[\\/@]/.test(id)&&id!=='.'&&id!=='..';
  const known=new Set(roster.map(a=>a.auditorId).filter(valid));
  const uidIssues={blank:0,invalid:0,unknown:0};
  const duplicateRows={known:0,unresolved:0};
  const blankUidAuditRefs={withAudit:0,withoutAudit:0};
  const knownDuplicates={same:0,conflicting:0};
+ const auditIdentityCandidates={exact:0,unproven:0};
+ const audits=new Map();
+ for(const audit of planning){
+  if(typeof audit?.auditId!=='string')continue;
+  if(audits.has(audit.auditId))audits.set(audit.auditId,null);
+  else audits.set(audit.auditId,audit);
+ }
  const seen=new Map();
  for(const row of rows){
   const uid=row.Auditor_UID;
   const category=typeof uid!=='string'||!uid.trim()?'blank':!valid(uid)?'invalid':!known.has(uid)?'unknown':'known';
   if(category!=='known')uidIssues[category]++;
   if(category==='blank'){
-   if([row.Audit_ID_1,row.Audit_ID_2].some(x=>typeof x==='string'&&x.trim()))blankUidAuditRefs.withAudit++;
-   else blankUidAuditRefs.withoutAudit++;
+   const refs=[
+    [row.Audit_ID_1,row.First_Audit_Start_Time,row.First_Audit_End_Time],
+    [row.Audit_ID_2,row.Second_Audit_Start_Time,row.Second_Audit_End_Time]
+   ].filter(([ref])=>typeof ref==='string'&&ref.trim());
+   if(refs.length){
+    blankUidAuditRefs.withAudit++;
+    const candidates=refs.map(([ref,start,end])=>{
+     const audit=audits.get(ref);
+     const status=typeof audit?.snapshot?.status==='string'?audit.snapshot.status.toLowerCase().replace(/[\s_-]+/g,''):'';
+     if(!audit||!known.has(audit.auditorId)||audit.removed===true||audit.pendingOperationId||
+        audit.snapshot?.legacyUnverified||!['approved','accepted','pendingapproval'].includes(status)||
+        typeof start!=='string'||!start||typeof end!=='string'||!end||!Array.isArray(audit.blocks)||
+        !audit.blocks.some(block=>block.date===row.Date&&block.start===start&&block.end===end))return null;
+     return audit.auditorId;
+    });
+    auditIdentityCandidates[candidates.every(x=>x&&x===candidates[0])?'exact':'unproven']++;
+   }else blankUidAuditRefs.withoutAudit++;
   }
   const key=JSON.stringify([uid,row.Date]);
   const signature=JSON.stringify(['Available','First_Audit_Start_Time','First_Audit_End_Time','Audit_ID_1',
@@ -26,7 +48,7 @@ function classifyAvailabilityRows20(rows,roster){
    if(category==='known')knownDuplicates[seen.get(key)===signature?'same':'conflicting']++;
   }else seen.set(key,signature);
  }
- return {uidIssues,duplicateRows,blankUidAuditRefs,knownDuplicates};
+ return {uidIssues,duplicateRows,blankUidAuditRefs,knownDuplicates,auditIdentityCandidates};
 }
 
 export async function runCandidateCapture20({spreadsheetId,getToken,fetchImpl=fetch,modules}={}){
@@ -69,7 +91,7 @@ export async function runCandidateCapture20({spreadsheetId,getToken,fetchImpl=fe
  return {readOnly:true,writerFenceVerified:false,documents:[],
   rowCounts:{availability:capture.availability.items.length,roster:capture.roster.items.length,
    planning:capture.firestore.planning.items.length,targets:capture.firestore.targets.items.length},
-  availabilityDiagnostics:classifyAvailabilityRows20(normalized.availability,normalized.roster),
+  availabilityDiagnostics:classifyAvailabilityRows20(normalized.availability,normalized.roster,capture.firestore.planning.items),
   issues:normalized.issues};
 }
 

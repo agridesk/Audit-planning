@@ -2,6 +2,23 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {getDevRuntimeToken20} from './ams-dev-availability-access-probe.mjs';
 
+function classifyAvailabilityRows20(rows,roster){
+ const valid=id=>typeof id==='string'&&id===id.trim()&&id.length>0&&id.length<=200&&!/[\\/@]/.test(id)&&id!=='.'&&id!=='..';
+ const known=new Set(roster.map(a=>a.auditorId).filter(valid));
+ const uidIssues={blank:0,invalid:0,unknown:0};
+ const duplicateRows={known:0,unresolved:0};
+ const seen=new Set();
+ for(const row of rows){
+  const uid=row.Auditor_UID;
+  const category=typeof uid!=='string'||!uid.trim()?'blank':!valid(uid)?'invalid':!known.has(uid)?'unknown':'known';
+  if(category!=='known')uidIssues[category]++;
+  const key=JSON.stringify([uid,row.Date]);
+  if(seen.has(key))duplicateRows[category==='known'?'known':'unresolved']++;
+  seen.add(key);
+ }
+ return {uidIssues,duplicateRows};
+}
+
 export async function runCandidateCapture20({spreadsheetId,getToken,fetchImpl=fetch,modules}={}){
  if(typeof spreadsheetId!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(spreadsheetId)||
     typeof getToken!=='function'||!modules)throw Error('CAPTURE_PROBE_CONFIGURATION_INVALID');
@@ -36,12 +53,13 @@ export async function runCandidateCapture20({spreadsheetId,getToken,fetchImpl=fe
   availability:capture.availability.items,roster:capture.roster.items,
   planning:capture.firestore.planning.items,targets:capture.firestore.targets.items
  });
- if(!Array.isArray(normalized.issues)||normalized.issues.some(issue=>
+ if(!Array.isArray(normalized.availability)||!Array.isArray(normalized.roster)||!Array.isArray(normalized.issues)||normalized.issues.some(issue=>
   !issue||!/^[A-Z0-9_]+$/.test(issue.code)||!/^[a-z]+$/.test(issue.source)||
   !Number.isSafeInteger(issue.count)||issue.count<1))throw Error('CAPTURE_DIAGNOSTICS_INVALID');
  return {readOnly:true,writerFenceVerified:false,documents:[],
   rowCounts:{availability:capture.availability.items.length,roster:capture.roster.items.length,
    planning:capture.firestore.planning.items.length,targets:capture.firestore.targets.items.length},
+  availabilityDiagnostics:classifyAvailabilityRows20(normalized.availability,normalized.roster),
   issues:normalized.issues};
 }
 

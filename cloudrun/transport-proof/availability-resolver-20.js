@@ -13,10 +13,20 @@ function overlaps(x,day,a,b){return x.from<=day&&x.to>=day&&x.startMinute<b&&x.e
  * Other HARD blocks are never overridden. Committed/provisional are never removed.
  * Both arrays are supplied from authorized canonical storage, not client trust.
  */
-export function resolveAvailabilityPeriod({fromDate,toDate,blocks=[],recurring=[],overrides=[],baselineExceptions=[],baselineReleases=[]}={}){
+export function resolveAvailabilityPeriod({fromDate,toDate,blocks=[],recurring=[],overrides=[],baselineExceptions=[],baselineReleases=[],explicitDefaultsV1:defaultsV1}={}){
  const from=dateNumber(fromDate),to=dateNumber(toDate);if(to<from||to-from>92)throw Error('QUERY_RANGE_OUT_OF_BOUNDS');
  const concrete=blocks.map(normalize),baselines=baselineExceptions.map(x=>normalize({...x,state:'HARD'}));
  const available=overrides.map(v=>normalize({...v,state:'SOFT'}));
+ let generated=[];
+ if(defaultsV1!==undefined){
+  if(!defaultsV1||defaultsV1.complete!==true||typeof defaultsV1.epoch!=='string'||!defaultsV1.epoch||!Array.isArray(defaultsV1.entries))throw Error('DEFAULTS_PROVENANCE_INVALID');
+  const seen=new Set();
+  generated=defaultsV1.entries.map(x=>{
+   if(!x||x.wholeDay===true||!['DEFAULT_WEEKEND_SOFT','DEFAULT_AUDITOR_BLOCKED_SOFT','CALENDAR'].includes(x.status)||seen.has(x.date))throw Error('DEFAULTS_PROVENANCE_INVALID');
+   seen.add(x.date);
+   return normalize({...x,state:'SOFT',fromDate:x.date,toDate:x.date});
+  });
+ }
  const releases=baselineReleases.map(x=>{if(!clean(x.targetExceptionId))throw Error('MISSING_BASELINE_REFERENCE');return normalize({...x,state:'SOFT'});});
  const baselineIds=new Set();for(const b of baselines){if(!clean(b.id)||baselineIds.has(clean(b.id)))throw Error('INVALID_BASELINE_ID');baselineIds.add(clean(b.id));}
  for(const r of releases){const parent=baselines.find(b=>clean(b.id)===clean(r.targetExceptionId));if(!parent)throw Error('UNKNOWN_BASELINE_REFERENCE');if(r.from<parent.from||r.to>parent.to||r.startMinute<parent.startMinute||r.endMinute>parent.endMinute)throw Error('RELEASE_OUTSIDE_BASELINE');}
@@ -25,8 +35,9 @@ export function resolveAvailabilityPeriod({fromDate,toDate,blocks=[],recurring=[
   const date=new Date(day*86400000).toISOString().slice(0,10),weekday=(new Date(day*86400000).getUTCDay()+6)%7;
   const active=concrete.filter(x=>x.from<=day&&x.to>=day);
   const effectiveBaselines=baselines.filter(x=>x.from<=day&&x.to>=day);
-  const defaultRecurring=(weekday===5||weekday===6)&&!recurring.some(x=>x.weekday===weekday)?[...recurring,{weekday,start:'00:00',end:'24:00'}]:recurring;
-  for(const pref of defaultRecurring){if(pref.weekday!==weekday)continue;const p=normalize({...pref,state:'SOFT',date,fromDate:date,toDate:date});
+  const defaultRecurring=defaultsV1===undefined&&(weekday===5||weekday===6)&&!recurring.some(x=>x.weekday===weekday)?[...recurring,{weekday,start:'00:00',end:'24:00'}]:recurring;
+  const preferences=[...defaultRecurring.filter(x=>x.weekday===weekday).map(x=>normalize({...x,state:'SOFT',date,fromDate:date,toDate:date})),...generated.filter(x=>x.from===day)];
+  for(const p of preferences){
    const cuts=[p.startMinute,p.endMinute];for(const v of available){if(v.from>day||v.to<day)continue;cuts.push(Math.max(p.startMinute,Math.min(p.endMinute,v.startMinute)),Math.max(p.startMinute,Math.min(p.endMinute,v.endMinute)));}
    const sorted=[...new Set(cuts)].sort((a,b)=>a-b);for(let i=1;i<sorted.length;i++){const a=sorted[i-1],b=sorted[i];if(a!==b&&!available.some(v=>overlaps(v,day,a,b)))active.push({...p,startMinute:a,endMinute:b});}
   }

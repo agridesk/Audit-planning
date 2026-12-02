@@ -34,6 +34,23 @@ Firestore-planningsbron blijven vereist. Met de referentievlag uit blijft het
 bestaande Grid-only/Sheets-fallbackgedrag behouden. Geen live activatie;
 referentiepariteit en afdwingbare writer-fencing blijven vereist.
 
+Lokale availability-defaultcontractlaag (niet gekoppeld aan een route of trigger):
+AMS_DEV_FIRESTORE_AVAILABILITY_DEFAULTS_ENABLED is standaard uit en vereist DEV,
+ams-fase12-dev en project audit-management-system-dev. Een UID-document moet
+vooraf volledig geverifieerde defaultsV1-provenance met dezelfde migratie-epoch
+bevatten; ontbrekende metadata en onopgeloste recurringvoorkeuren blokkeren.
+De Auditors-meta moet volledige defaultsConfig20 bevatten met bewezen gelijke
+script- en spreadsheet-tijdzone. Reconcile werkt met dagelijkse 08:00-18:00
+defaults, bewaart afzonderlijke YES/manual/audit/provisional data, verwijdert
+alle generated defaults van niet-eligible UID's en corrigeert de UID/email-lus.
+De Firestore-transactie leest zowel Auditors-meta als availability en controleert
+versie en planninglease; gelijktijdige wijzigingen laten de commit falen.
+Dit is geen migratiebewijs of live workflow: complete legacy-provenance,
+bronbevriezing/pariteit, gevalideerde tijdzone/config, runtimekoppeling en
+geautoriseerde activatie moeten nog afzonderlijk worden gerealiseerd. Bestaande
+runtimelezers gebruiken defaultsV1 nog niet; zij blijven ongewijzigd totdat een
+afzonderlijk afgeschermde leeskoppeling expliciet defaultsV1 aan de resolver geeft.
+
 Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
 AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;
 FIRESTORE vereist DEV, ams-fase12-dev, atomic planning, afzonderlijke RESEND_API_KEY,

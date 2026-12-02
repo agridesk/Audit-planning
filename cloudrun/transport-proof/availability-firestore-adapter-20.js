@@ -26,7 +26,7 @@ function decodeValue(v){
  throw Error('UNSUPPORTED_FIRESTORE_VALUE');
 }
 function validId(s){return typeof s==='string'&&s.length>0&&s.length<=200&&!s.includes('/')&&s!=='.'&&s!=='..';}
-export function createFirestoreAvailabilityAdapter({projectId,databaseId='(default)',collection='ams_availability_20_dev',getToken,fetchImpl=fetch}={}){
+export function createFirestoreAvailabilityAdapter({projectId,databaseId='(default)',collection='ams_availability_20_dev',getToken,fetchImpl=fetch,defaultsEnabled=false}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||''))throw Error('INVALID_PROJECT_ID');
  if(!validId(databaseId)||!validId(collection)||typeof getToken!=='function')throw Error('INVALID_ADAPTER_CONFIGURATION');
  const base=`https://firestore.googleapis.com/v1/projects/${enc(projectId)}/databases/${enc(databaseId)}/documents/${enc(collection)}`;
@@ -57,6 +57,51 @@ export function createFirestoreAvailabilityAdapter({projectId,databaseId='(defau
   const written=await r.json();if(!written.updateTime)throw Error('FIRESTORE_WRITE_MISSING_VERSION');
   return true;
  }
+ // The roster metadata and availability document must be read in the same
+ // Firestore transaction; a standalone verify write is not supported here.
+ async function compareAndSwapWithRoster(id,expectedVersion,next,{revision,updateTime}={}){
+  if(defaultsEnabled!==true||projectId!=='audit-management-system-dev'||collection!=='ams_availability_20_dev')throw Error('DEFAULTS_SERVICE_DISABLED');
+  if(!validId(id)||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||expectedVersion>=Number.MAX_SAFE_INTEGER||
+     next?.auditorId!==id||next?.version!==expectedVersion+1||!Number.isSafeInteger(revision)||revision<1||!updateTime)
+   throw Error('INVALID_DEFAULTS_CAS_REQUEST');
+  const root=`projects/${projectId}/databases/${databaseId}/documents`;
+  const endpoint=`https://firestore.googleapis.com/v1/projects/${enc(projectId)}/databases/${enc(databaseId)}/documents`;
+  const availabilityName=`${root}/${collection}/${id}`,rosterName=`${root}/ams_reference_20_dev_meta/auditors`;
+  const begin=await request(endpoint+':beginTransaction',{method:'POST',body:JSON.stringify({options:{readWrite:{}}})});
+  if(!begin.ok)throw Error('DEFAULTS_TRANSACTION_BEGIN_'+begin.status);
+  const transaction=(await begin.json()).transaction;
+  if(typeof transaction!=='string'||!transaction)throw Error('DEFAULTS_TRANSACTION_MISSING');
+  let committed=false;
+  try{
+   const response=await request(endpoint+':batchGet',{method:'POST',body:JSON.stringify({documents:[rosterName,availabilityName],transaction})});
+   if(!response.ok)throw Error('DEFAULTS_TRANSACTION_READ_'+response.status);
+   const entries=await response.json();
+   if(!Array.isArray(entries))throw Error('DEFAULTS_TRANSACTION_READ_INVALID');
+   const found=new Map(entries.filter(x=>x.found).map(x=>[x.found.name,x.found]));
+   const roster=found.get(rosterName),availability=found.get(availabilityName);
+   if(!roster?.fields?.payload||!availability?.fields?.payload||!availability.updateTime)return false;
+   const rosterValue=decodeValue(roster.fields.payload),current=decodeValue(availability.fields.payload);
+   if(roster.updateTime!==updateTime||rosterValue.revision!==revision||rosterValue.stale||
+      current.auditorId!==id||current.version!==expectedVersion||current.planningLease)return false;
+   const result=await request(endpoint+':commit',{method:'POST',body:JSON.stringify({transaction,writes:[{
+    update:{name:availabilityName,fields:{payload:encodeValue(next)}},currentDocument:{updateTime:availability.updateTime}
+   }]})});
+   if([409,412].includes(result.status))return false;
+   if(!result.ok){
+    const body=await result.json();
+    if(result.status===400&&['ABORTED','FAILED_PRECONDITION'].includes(body?.error?.status))return false;
+    throw Error('DEFAULTS_TRANSACTION_COMMIT_'+result.status);
+   }
+   const body=await result.json();
+   if(!body.writeResults?.[0]?.updateTime)throw Error('DEFAULTS_TRANSACTION_RESULT_INVALID');
+   committed=true;return true;
+  }finally{
+   if(!committed){
+    const rollback=await request(endpoint+':rollback',{method:'POST',body:JSON.stringify({transaction})});
+    if(!rollback.ok&&rollback.status!==404&&rollback.status!==409)throw Error('DEFAULTS_TRANSACTION_ROLLBACK_'+rollback.status);
+   }
+  }
+ }
  async function listPage({pageSize=100,pageToken=''}={}){
   if(!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>250||typeof pageToken!=='string')throw Error('INVALID_LIST_REQUEST');
   const url=new URL(base);url.searchParams.set('pageSize',String(pageSize));
@@ -72,5 +117,5 @@ export function createFirestoreAvailabilityAdapter({projectId,databaseId='(defau
   });
   return {documents,nextPageToken:data.nextPageToken||null};
  }
- return Object.freeze({read,compareAndSwap,listPage});
+ return Object.freeze({read,compareAndSwap,compareAndSwapWithRoster,listPage});
 }

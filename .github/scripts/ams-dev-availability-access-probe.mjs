@@ -33,7 +33,7 @@ export async function probeAvailabilityAccess20({accessToken,spreadsheetId,fetch
  if(typeof token!=='string'||!token)throw Error('RUNTIME_TOKEN_INVALID');
  const sheet=encodeURIComponent(spreadsheetId);
  async function version(){
-  const result=await request('https://www.googleapis.com/drive/v3/files/'+sheet+'?fields=version',token,'DRIVE_METADATA');
+  const result=await request('https://www.googleapis.com/drive/v3/files/'+sheet+'?fields=version&supportsAllDrives=true',token,'DRIVE_METADATA');
   if(typeof result.version!=='string'||!/^\d{1,40}$/.test(result.version))throw Error('DRIVE_VERSION_INVALID');
   return result.version;
  }
@@ -55,15 +55,30 @@ export async function probeAvailabilityAccess20({accessToken,spreadsheetId,fetch
   if(readTime&&parsed.some(x=>x!==timestamp(readTime)))throw Error('FIRESTORE_READ_TIME_MISMATCH');
   return times[times.length-1];
  }
- const before=await version();
+ const failures=[];
+ async function check(source,fn){
+  try{return await fn();}
+  catch(error){
+   failures.push({source,code:error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'REQUEST_FAILED'});
+   return null;
+  }
+ }
+ const before=await check('drive_before',version);
  await Promise.all([
-  sheetHeader("'Auditor Availability'!A1:AZ1",'AVAILABILITY_SHEET'),
-  sheetHeader("'Auditors'!A1:AZ1",'ROSTER_SHEET')
+  check('availability_sheet',()=>sheetHeader("'Auditor Availability'!A1:AZ1",'AVAILABILITY_SHEET')),
+  check('roster_sheet',()=>sheetHeader("'Auditors'!A1:AZ1",'ROSTER_SHEET')),
+  check('firestore',async()=>{
+   const readTime=await query('ams_planning_20_dev_audits');
+   await query('ams_availability_20_dev',readTime);
+  })
  ]);
- const readTime=await query('ams_planning_20_dev_audits');
- await query('ams_availability_20_dev',readTime);
- const after=await version();
- if(before!==after)throw Error('DRIVE_VERSION_CHANGED');
+ const after=await check('drive_after',version);
+ if(before!==null&&after!==null&&before!==after)failures.push({source:'drive',code:'DRIVE_VERSION_CHANGED'});
+ if(failures.length){
+  const error=Error('PROBE_CHECKS_FAILED');
+  error.failures=failures;
+  throw error;
+ }
  return {runtimeIdentity:true,driveMetadata:true,sheetsHeaders:true,firestorePinnedQuery:true,driveVersionUnchanged:true};
 }
 
@@ -72,7 +87,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const result=await probeAvailabilityAccess20({accessToken:process.env.GOOGLE_ACCESS_TOKEN,spreadsheetId:process.env.AMS_DEV_SHEET_ID});
   console.log('AVAILABILITY_ACCESS_PROBE',JSON.stringify(result));
  }catch(error){
-  console.error('AVAILABILITY_ACCESS_PROBE_FAILED',error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'REQUEST_FAILED');
+  console.error('AVAILABILITY_ACCESS_PROBE_FAILED',error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'REQUEST_FAILED',
+   Array.isArray(error?.failures)?JSON.stringify(error.failures):'');
   process.exitCode=1;
  }
 }

@@ -5,7 +5,11 @@ import {decodeAvailabilityFirestoreValue20} from './availability-firestore-adapt
 
 const root='projects/audit-management-system-dev/databases/(default)/documents';
 const collections={planning:'ams_planning_20_dev_audits',targets:'ams_availability_20_dev'};
-const maxPageBytes=2*1024*1024,maxBytes=8*1024*1024,maxRows=2000,maxPages=21,pageSize=200;
+// Allow 2000 one-document pages, a final empty page, and bounded size reductions.
+const maxPageBytes=2*1024*1024,maxBytes=8*1024*1024,maxWireBytes=24*1024*1024,maxRows=2000,maxPages=2010,pageSize=200;
+class PageTooLargeError extends Error{
+ constructor(){super('SNAPSHOT_PAGE_BYTES_EXCEEDED');}
+}
 const validRecord=entry=>entry&&typeof entry==='object'&&!Array.isArray(entry)&&
  Object.keys(entry).every(key=>['document','readTime','done','skippedResults'].includes(key))&&
  (!Object.hasOwn(entry,'document')||entry.document&&typeof entry.document==='object'&&!Array.isArray(entry.document))&&
@@ -25,7 +29,7 @@ export function validateAvailabilitySnapshotTimeBounds20(snapshot){
   return before%1000n===0n&&at%1000n===0n&&after%1000n===0n&&before<=at&&at<=after;
  }catch{return false;}
 }
-async function boundedResponse(response){
+async function boundedResponse(response,countBytes){
  if(!response?.ok)throw Error('SNAPSHOT_QUERY_FAILED');
  const reader=response.body?.getReader?.();
  if(!reader)throw Error('SNAPSHOT_STREAM_UNAVAILABLE');
@@ -34,7 +38,9 @@ async function boundedResponse(response){
   for(;;){
    const part=await reader.read();if(part.done)break;
    if(!(part.value instanceof Uint8Array))throw Error('SNAPSHOT_STREAM_INVALID');
-   bytes+=part.value.byteLength;if(bytes>maxPageBytes){await reader.cancel();throw Error('SNAPSHOT_PAGE_BYTES_EXCEEDED');}
+   bytes+=part.value.byteLength;
+   try{countBytes(part.value.byteLength);}catch(error){await reader.cancel();throw error;}
+   if(bytes>maxPageBytes){await reader.cancel();throw new PageTooLargeError();}
    chunks.push(part.value);
   }
  }finally{reader.releaseLock();}
@@ -48,18 +54,22 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
  if(projectId!=='audit-management-system-dev'||typeof getToken!=='function'||typeof fetchImpl!=='function'||typeof now!=='function')
   throw Error('SNAPSHOT_CONFIGURATION_INVALID');
  const endpoint='https://firestore.googleapis.com/v1/projects/'+projectId+'/databases/(default)/documents:runQuery';
- async function query(collection,{readTime,cursor,limit}){
+ async function query(collection,{readTime,cursor,limit},countBytes){
   const structuredQuery={from:[{collectionId:collection}],orderBy:[{field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit};
   if(cursor)structuredQuery.startAt={values:[{referenceValue:cursor}],before:false};
   const token=await getToken();if(typeof token!=='string'||!token)throw Error('SNAPSHOT_AUTH_REQUIRED');
   const response=await fetchImpl(endpoint,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
    body:JSON.stringify({structuredQuery,...(readTime?{readTime}:{})})});
-  return boundedResponse(response);
+  return boundedResponse(response,countBytes);
  }
  return async function capture(){
-  let totalBytes=0;
+  let totalBytes=0,wireBytes=0;
+  function countBytes(bytes){
+   wireBytes+=bytes;
+   if(wireBytes>maxWireBytes)throw Error('SNAPSHOT_WIRE_BYTES_EXCEEDED');
+  }
   async function serverTime(){
-   const seed=await query(collections.planning,{limit:1});
+   const seed=await query(collections.planning,{limit:1},countBytes);
    totalBytes+=seed.bytes;
    if(totalBytes>maxBytes)throw Error('SNAPSHOT_TOTAL_BYTES_EXCEEDED');
    let time=null,ended=false,count=0;
@@ -86,10 +96,17 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
   }
   checkAge();
   async function scan(name){
-   const collection=collections[name],prefix=root+'/'+collection+'/',docs=[],versions=[];let cursor=null;
+   const collection=collections[name],prefix=root+'/'+collection+'/',docs=[],versions=[];let cursor=null,limit=pageSize;
    for(let page=0;page<maxPages;page++){
     checkAge();
-    const result=await query(collection,{readTime,cursor,limit:pageSize});
+    let result;
+    try{result=await query(collection,{readTime,cursor,limit},countBytes);}
+    catch(error){
+     if(!(error instanceof PageTooLargeError)||limit===1)throw error;
+     // Retry the same cursor and readTime; no records from an oversized page are consumed.
+     limit=Math.floor(limit/2);
+     continue;
+    }
     totalBytes+=result.bytes;if(totalBytes>maxBytes)throw Error('SNAPSHOT_TOTAL_BYTES_EXCEEDED');
     let pageCount=0,ended=false,last=cursor,observedReadTime=false;
     for(const entry of result.data){
@@ -111,11 +128,11 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
        if(value?.auditorId!==id||!Number.isSafeInteger(value.version)||value.version<0)throw Error('SNAPSHOT_DOCUMENT_INVALID');
       }
       docs.push(value);versions.push({id,updateTime:raw.updateTime});last=full;pageCount++;
-      if(pageCount>pageSize||docs.length>maxRows)throw Error('SNAPSHOT_ROW_LIMIT_EXCEEDED');
+      if(pageCount>limit||docs.length>maxRows)throw Error('SNAPSHOT_ROW_LIMIT_EXCEEDED');
      }
      if(entry.done===true)ended=true;
     }
-    if(pageCount<pageSize){
+    if(pageCount<limit){
      return {source:{items:docs,captureId:null,complete:true,stale:null,versionBefore:readTime,versionAfter:readTime,rowCount:docs.length},versions};
     }
     if(!last||last===cursor)throw Error('SNAPSHOT_CURSOR_INVALID');

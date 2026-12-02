@@ -118,6 +118,43 @@ f=fixture();f.state.mutate=(rows,{request})=>request===3?[]:rows;
 await assert.rejects(f.run(),/SNAPSHOT_RESPONSE_INVALID/);
 f=fixture();f.all.ams_planning_20_dev_audits=Array.from({length:2001},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
 await assert.rejects(f.run(),/SNAPSHOT_ROW_LIMIT_EXCEEDED/);
+f=fixture();
+f.all.ams_planning_20_dev_audits=Array.from({length:220},(_,i)=>{
+ const doc=document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0'));
+ doc.fields.payload.mapValue.fields.padding=enc('x'.repeat(16000));return doc;
+});
+capture=await f.run();
+assert.equal(capture.planning.rowCount,220);
+assert.deepEqual(capture.planning.items.map(x=>x.auditId),f.all.ams_planning_20_dev_audits.map(x=>x.name.split('/').pop()));
+const largeQueries=f.requests.filter(x=>x.body.readTime&&x.body.structuredQuery.from[0].collectionId==='ams_planning_20_dev_audits');
+assert.equal(largeQueries[0].body.structuredQuery.limit,200);
+assert.equal(largeQueries[1].body.structuredQuery.limit,100);
+assert(!largeQueries[1].body.structuredQuery.startAt);
+assert(largeQueries.every(x=>x.body.readTime===readTime));
+f=fixture();
+f.all.ams_planning_20_dev_audits=Array.from({length:2000},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
+f.state.mutate=(rows,{body})=>{
+ if(body.readTime&&body.structuredQuery.limit>1&&body.structuredQuery.from[0].collectionId==='ams_planning_20_dev_audits')
+  rows[0].document.fields.payload.mapValue.fields.padding=enc('x'.repeat(2*1024*1024));
+ return rows;
+};
+capture=await f.run();
+assert.equal(capture.planning.rowCount,2000);
+assert(f.requests.filter(x=>x.body.readTime&&x.body.structuredQuery.from[0].collectionId==='ams_planning_20_dev_audits').length>2000);
+f=fixture();
+f.all.ams_planning_20_dev_audits=Array.from({length:2001},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
+f.state.mutate=(rows,{body})=>{
+ if(body.readTime&&body.structuredQuery.limit>100)rows[0].document.fields.payload.mapValue.fields.padding=enc('x'.repeat(2*1024*1024));
+ return rows;
+};
+await assert.rejects(f.run(),/SNAPSHOT_ROW_LIMIT_EXCEEDED/);
+f=fixture();
+f.state.mutate=(rows,{body})=>{
+ if(body.readTime)rows[0].document.fields.payload.mapValue.fields.padding=enc('x'.repeat(2*1024*1024));
+ return rows;
+};
+await assert.rejects(f.run(),/SNAPSHOT_PAGE_BYTES_EXCEEDED/);
+assert(f.requests.some(x=>x.body.readTime&&x.body.structuredQuery.limit===1));
 f=fixture();f.all.ams_planning_20_dev_audits=Array.from({length:1000},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
 f.state.mutate=(rows,{request})=>{if(request>1)rows[0].document.fields.payload.mapValue.fields.padding=enc('x'.repeat(1700000));return rows;};
 await assert.rejects(f.run(),/SNAPSHOT_TOTAL_BYTES_EXCEEDED/);
@@ -125,6 +162,10 @@ const giant=new TextEncoder().encode(' '.repeat(2*1024*1024+1));
 const big=createAvailabilityFirestoreSnapshot20({projectId:project,getToken:async()=>'fake',
  fetchImpl:async()=>({ok:true,body:new ReadableStream({start(c){c.enqueue(giant);c.close();}})})});
 await assert.rejects(big(),/SNAPSHOT_PAGE_BYTES_EXCEEDED/);
+const excessiveWire=new Uint8Array(24*1024*1024+1);
+const wireBound=createAvailabilityFirestoreSnapshot20({projectId:project,getToken:async()=>'fake',
+ fetchImpl:async()=>({ok:true,body:new ReadableStream({start(c){c.enqueue(excessiveWire);c.close();}})})});
+await assert.rejects(wireBound(),/SNAPSHOT_WIRE_BYTES_EXCEEDED/);
 const badJson=createAvailabilityFirestoreSnapshot20({projectId:project,getToken:async()=>'fake',
  fetchImpl:async()=>({ok:true,body:new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('['));c.close();}})})});
 await assert.rejects(badJson(),/SNAPSHOT_RESPONSE_INVALID/);

@@ -116,6 +116,12 @@ De lokale previewroute gebruikt voor planning en availability één Firestore-
 readTime en begrensde, op documentnaam geordende pagina's, met individuele
 updateTimes en bestaande documentcodecs. Dit levert geen gemeenschappelijke
 Sheets/Firestore-capture of writer-fence; de preview blijft daarom geblokkeerd.
+Bij een te grote Firestore-pagina wordt lokaal dezelfde cursor en readTime
+met een gehalveerde paginalimiet opnieuw gelezen. De grenzen blijven 2 MiB per
+pagina, 8 MiB aan voltooide responses, 24 MiB ontvangen inclusief afgebroken
+responses en 2000 documenten per collectie. Een te groot enkel document of
+overschrijding van een totale grens blijft blokkeren. Of de 8 MiB-grens voor
+de werkelijke DEV-data volstaat, is nog niet vastgesteld.
 De REST-arrayframing is gebaseerd op het historische bewijs in
 https://github.com/google/googleapis.dart/issues/303; runtimeframing en toegang
 zijn niet live vastgesteld. Geen activatie of migratie heeft plaatsgevonden.

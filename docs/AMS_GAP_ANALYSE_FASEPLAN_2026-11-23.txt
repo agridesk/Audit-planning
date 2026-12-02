@@ -88,6 +88,12 @@ De op 2026-12-02 vergeleken live guard komt overeen met 34a39698^ en heeft die
 uitzondering; deze observatie is nog niet live geplaatst of uitgevoerd. Zelfs
 een stabiele observatie bewijst geen andere deployments, triggers of writers.
 Het guard-buildlabel is alleen een label, geen bewijs van bronidentiteit.
+Bij statische controle van de actuele HEAD is een aanvullend availabilitypad
+gevonden: toolkit-open roept ensureDefaultsForToolkitOpen aan, dat zelf zonder
+centrale guard defaults kan schrijven. De lokale bron plaatst nu dezelfde
+PLANNING_AVAILABILITY_LEGACY-guard vóór Sheet-I/O; dit is niet live geplaatst.
+De toolkit-caller vangt een geblokkeerde ensure af en logt dat die is overgeslagen.
+Dit is geen bewijs dat overige schrijvers of oudere deployments zijn gefenced.
 De capture-interface bewaart per bron ongewijzigd capture-ID, completeness,
 stale, revisies voor/na en ruwe itemtelling en controleert die vóór normalisatie.
 De huidige adapters hebben geen betrouwbaar gedeeld ID of snapshotrevisie en

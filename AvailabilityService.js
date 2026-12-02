@@ -2098,6 +2098,8 @@ var AvailabilityService = (function () {
   }
 
   function ensureDefaultsForToolkitOpen(auditorsList, preferredAuditorEmail) {
+    if (typeof SYS_ENFORCE_WRITE_ALLOWED !== 'function') throw Error('SYSTEM_WRITE_GUARD_MISSING');
+    SYS_ENFORCE_WRITE_ALLOWED('PLANNING_AVAILABILITY_LEGACY', '');
     auditorsList = auditorsList || [];
     preferredAuditorEmail = normalizeEmail(preferredAuditorEmail || '');
 

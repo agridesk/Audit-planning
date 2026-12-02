@@ -4,7 +4,13 @@ import {getDevRuntimeToken20} from './ams-dev-availability-access-probe.mjs';
 
 function classifyAvailabilityRows20(rows,roster,planning){
  const valid=id=>typeof id==='string'&&id===id.trim()&&id.length>0&&id.length<=200&&!/[\\/@]/.test(id)&&id!=='.'&&id!=='..';
+ const day=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
+ const time=(x,end=false)=>typeof x==='string'&&(/^([01]\d|2[0-3]):[0-5]\d$/.test(x)||(end&&x==='24:00'));
+ const uidCounts=new Map();
+ for(const auditor of roster)if(valid(auditor?.auditorId))uidCounts.set(auditor.auditorId,(uidCounts.get(auditor.auditorId)||0)+1);
  const known=new Set(roster.map(a=>a.auditorId).filter(valid));
+ const usableIdentity=new Set(roster.filter(a=>valid(a?.auditorId)&&uidCounts.get(a.auditorId)===1&&
+  typeof a.name==='string'&&a.name.trim()&&typeof a.email==='string'&&a.email.trim()).map(a=>a.auditorId));
  const uidIssues={blank:0,invalid:0,unknown:0};
  const duplicateRows={known:0,unresolved:0};
  const blankUidAuditRefs={withAudit:0,withoutAudit:0};
@@ -31,10 +37,12 @@ function classifyAvailabilityRows20(rows,roster,planning){
     const candidates=refs.map(([ref,start,end])=>{
      const audit=audits.get(ref);
      const status=typeof audit?.snapshot?.status==='string'?audit.snapshot.status.toLowerCase().replace(/[\s_-]+/g,''):'';
-     if(!audit||!known.has(audit.auditorId)||audit.removed===true||audit.pendingOperationId||
+     if(!audit||!usableIdentity.has(audit.auditorId)||!Number.isSafeInteger(audit.revision)||audit.revision<0||
+        (audit.snapshot?.auditId!==undefined&&audit.snapshot.auditId!==ref)||
+        audit.removed===true||audit.pendingOperationId||
         audit.snapshot?.legacyUnverified||!['approved','accepted','pendingapproval'].includes(status)||
-        typeof start!=='string'||!start||typeof end!=='string'||!end||!Array.isArray(audit.blocks)||
-        !audit.blocks.some(block=>block.date===row.Date&&block.start===start&&block.end===end))return null;
+        !day(row.Date)||!time(start)||!time(end,true)||start>=end||!Array.isArray(audit.blocks)||
+        audit.blocks.filter(block=>block&&block.date===row.Date&&block.start===start&&block.end===end).length!==1)return null;
      return audit.auditorId;
     });
     auditIdentityCandidates[candidates.every(x=>x&&x===candidates[0])?'exact':'unproven']++;

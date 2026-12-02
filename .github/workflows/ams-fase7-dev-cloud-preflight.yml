@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 863ecd59ee60661442fc569ece8fdbf196cd123a
+          ref: 083d715fa662b5b3fe0ef9943233431df8918540
           path: candidate
           persist-credentials: false
       - name: Test probe

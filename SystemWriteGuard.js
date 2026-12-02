@@ -19,6 +19,7 @@
 //   - SYS_WRITE_GUARD_DIAGNOSTICS
 
 var SYS_WRITE_GUARD_BUILD = '2026-09-22_SYSTEM_WRITE_GUARD_ALLOW_ALL_COMPAT';
+var SYS_WRITE_GUARD_READ_ONLY_DECISION_BUILD_20 = 'DEV_FENCE_READ_ONLY_V1';
 
 function SYS_ENFORCE_WRITE_ALLOWED(actionName, auditId) {
   var decision = SYS_WRITE_GUARD_DECIDE_(actionName, auditId);
@@ -73,14 +74,26 @@ function SYS_WRITE_GUARD_RESULT(actionName, auditId) {
   };
 }
 
-function SYS_WRITE_GUARD_DECIDE_(actionName, auditId) {
+function SYS_WRITE_GUARD_DECIDE_(actionName, auditId, options) {
   var action = String(actionName || 'WRITE').trim().toUpperCase();
   var id = String(auditId || '').trim();
 
   var unavailable = SYS_WRITE_GUARD_CONFIG_UNAVAILABLE_(action, id);
   if (unavailable) return unavailable;
 
-  var cfg = SYS_getConfig_();
+  var cfg;
+  if (options && options.readOnly === true) {
+    try {
+      cfg = SYS_WRITE_GUARD_READ_ONLY_CONFIG_();
+    } catch (configError) {
+      return {
+        allowed: false, env: 'UNKNOWN', action: action, auditId: id,
+        mode: 'FAIL_CLOSED', code: 'SYSTEM_CONFIG_UNAVAILABLE'
+      };
+    }
+  } else {
+    cfg = SYS_getConfig_();
+  }
   var env = String(SYS_getEnv_() || '').trim().toUpperCase();
 
   // DEV-only cutover fence. The legacy GAS script property must be set to
@@ -214,6 +227,42 @@ function SYS_WRITE_GUARD_DECIDE_(actionName, auditId) {
     code: 'DEV_WRITE_BLOCKED',
     message: 'DEV write blocked: unsupported DEV_WRITE_MODE = ' + mode + '.'
   };
+}
+
+// Do not use SYS_getConfig_ here: it can create System_Config when absent.
+function SYS_WRITE_GUARD_READ_ONLY_CONFIG_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss && ss.getSheetByName('System_Config');
+  if (!sheet) throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+  var values = sheet.getDataRange().getValues();
+  if (!Array.isArray(values) || !values.length || !Array.isArray(values[0])) throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+  var headers = values[0].map(function(x) { return String(x || '').trim().toUpperCase(); });
+  var keyHeaders = headers.filter(function(h) { return ['KEY', 'NAME', 'SETTING'].indexOf(h) >= 0; });
+  if (keyHeaders.length !== 1 || headers.filter(function(h) { return h === 'DEV'; }).length > 1 ||
+      headers.filter(function(h) { return h === 'VALUE'; }).length > 1) throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+  var keyColumn = -1;
+  ['KEY', 'NAME', 'SETTING'].some(function(name) {
+    var i = headers.indexOf(name);
+    if (i < 0) return false;
+    keyColumn = i; return true;
+  });
+  var valueColumn = headers.indexOf('DEV');
+  if (valueColumn < 0) valueColumn = headers.indexOf('VALUE');
+  if (keyColumn < 0 || valueColumn < 0 || keyColumn === valueColumn) throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+  var cfg = Object.create(null), seen = Object.create(null);
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i];
+    if (!Array.isArray(row)) throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+    var name = String(row[keyColumn] || '').trim();
+    if (!name) continue;
+    if (Object.prototype.hasOwnProperty.call(seen, name)) throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+    seen[name] = true; cfg[name] = row[valueColumn];
+  }
+  if (!Object.prototype.hasOwnProperty.call(cfg, 'ALLOW_DEV_WRITES') ||
+      !Object.prototype.hasOwnProperty.call(cfg, 'DEV_WRITE_MODE') ||
+      String(cfg.ALLOW_DEV_WRITES == null ? '' : cfg.ALLOW_DEV_WRITES).trim() === '' ||
+      String(cfg.DEV_WRITE_MODE == null ? '' : cfg.DEV_WRITE_MODE).trim() === '') throw new Error('SYSTEM_CONFIG_UNAVAILABLE');
+  return cfg;
 }
 
 function SYS_WRITE_GUARD_CONFIG_UNAVAILABLE_(action, auditId) {

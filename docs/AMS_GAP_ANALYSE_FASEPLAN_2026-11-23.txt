@@ -77,6 +77,10 @@ onbewezen captures uitsluitend uitdrukkelijk ongeverifieerde totaaltellingen
 en geaggregeerde foutcodes; er worden geen rijen, UID's of voorstellen getoond.
 De route is geen werkende
 migratie of activatiebewijs en heeft geen apply-functionaliteit.
+Een lokale read-only GAS-attestatie controleert per concrete actie uitsluitend
+de exacte DEV canonical-owner-guardbeslissing, zonder configuratie aan te maken.
+Zij attesteert alleen de huidige uitvoering, niet oude deployments, overige
+triggers of writers; afzonderlijk runtimebewijs blijft vereist.
 De legacy HARD-historyplanner gebruikt uitsluitend geldige Auditor_UID's van
 actieve auditoren; e-mail of aliassen kunnen geen identiteit meer oplossen.
 

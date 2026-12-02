@@ -28,7 +28,7 @@ const http={request(options,receive){
 }};
 const ctx=vm.createContext({http,runtime,URL,Response,Buffer,port:8080});
  const start=r15.indexOf('async function auditorLifecyclePreflight(');
- const end=r15.indexOf('const planningAtomicLifecycle=',start);
+ const end=r15.indexOf('const planningAtomicLifecycleService=',start);
  assert.ok(start>=0&&end>start);
  vm.runInContext(r15.slice(start,end),ctx);
  for(const action of ['ACCEPT','CANCEL','COMPLETE']){

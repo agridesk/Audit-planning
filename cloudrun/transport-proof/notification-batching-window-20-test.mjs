@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
+import {installNotificationGasTestGuard20} from './notification-gas-test-guard-20.mjs';
 
 const sender=readFileSync(new URL('../../NotificationSender.js',import.meta.url),'utf8');
 const config=readFileSync(new URL('../../NotificationConfig.js',import.meta.url),'utf8');
@@ -15,14 +16,17 @@ const source=[
   extract('ns_computeReservation_','ns_isRollingExternalDigestGroup_'),
   extract('ns_isRollingExternalDigestGroup_','ns_sendDueReserved_')
 ].join('\n');
+let notificationOwner='';
 const ctx={
+  PropertiesService:{getScriptProperties:()=>({getProperty:key=>key==='AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20'?notificationOwner:key==='AUDIT_RUNTIME_ENV'?'DEV':''})},
+  ScriptApp:{getScriptId:()=> '1AcQe5wV9uGwABV-Tv1ZXVaSEgXGHuI_au-WFzN3fh4M0L8ezHnfH93xb'},
   NS_DEFAULT_CONSOLIDATION_MINUTES:5,
   ns_parseReserved_:x=>{try{return JSON.parse(x||'{}')}catch{return {}}},
   ns_toMs_:x=>Date.parse(String(x)),
   ns_isoCompact_:d=>d.toISOString(),
   Date,Math,JSON,String,Number,isFinite
 };
-vm.createContext(ctx);vm.runInContext(source,ctx);
+vm.createContext(ctx);installNotificationGasTestGuard20(ctx);vm.runInContext(source,ctx);
 const t=Date.parse('2026-10-18T16:52:00Z');
 function item(minute,recipient,group='AUDITOR_OPERATIONAL'){
   const payload={config:{consolidate:true,bufferMinutes:5,digestGroup:group,sendEmail:true}};
@@ -30,6 +34,10 @@ function item(minute,recipient,group='AUDITOR_OPERATIONAL'){
 }
 const rows=[['Created','Status','Event','Recipient'],item(0,'auditor@example.org'),item(4,'auditor@example.org'),item(4,'different@example.org'),item(6,'auditor@example.org'),item(4,'manager@example.org','MANAGER_APPROVAL')];
 const sheet={getRange(row,col){return{setValue(value){rows[row-1][col-1]=value}}}};
+notificationOwner='FIRESTORE';
+assert.throws(()=>ctx.ns_reservePending_(sheet,rows),/NOTIFICATION_GAS_WRITER_FENCED/);
+assert.equal(rows[1][1],'PENDING');
+notificationOwner='';
 assert.equal(ctx.ns_reservePending_(sheet,rows),5);
 const reservation=i=>JSON.parse(rows[i][12]);
 assert.equal(reservation(1).groupKey,reservation(2).groupKey,'same recipient within rolling window consolidates');

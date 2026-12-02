@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {installNotificationGasTestGuard20} from './notification-gas-test-guard-20.mjs';
 const src=readFileSync(new URL('../../Swap20NotificationIntent.js',import.meta.url),'utf8');
 const proposal={operationId:'swap-accept-1',auditA:'A',auditB:'B',status:'APPLIED',canonicalCommitVerified:true,ecasComment:'Two Accepted audits exchanged'};
 const values={AMS_ENV:'DEV'};
@@ -8,6 +9,7 @@ const ctx={String,JSON,Date,Error,RegExp,
  PropertiesService:{getScriptProperties:()=>({getProperty:k=>values[k]||'',setProperty:(k,v)=>{values[k]=v;}})},
  Swap20Store_read_:()=>proposal,
  Swap20Journal_history_:()=>[{stage:'PREPARED'},{stage:'WRITING'},{stage:'COMMITTED'}]};
+installNotificationGasTestGuard20(ctx);
 runInNewContext(src,ctx);
 const first=ctx.Swap20_stageNotificationAfterCommitLocked_('swap-accept-1');
 assert.equal(first.ok,true);

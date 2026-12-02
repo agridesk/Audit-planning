@@ -6,6 +6,7 @@ import {createPlanningSheetsWritesetProjector} from './planning-sheets-writeset-
 import {createPlanningSheetsAppendProjector} from './planning-sheets-append-projector-20.js';
 import {createPlanningLifecycleAtomicService} from './planning-lifecycle-atomic-service-20.js';
 import {normalizeLifecycleWriteset} from './planning-lifecycle-writeset-20.js';
+import {readNotificationCanonicalRanges20} from './notification-canonical-read-20.js';
 
 const original=new Map([
  ['Audit planning!A2:D2',['audit-1','Approved','auditor@example.test','plan']],
@@ -208,7 +209,7 @@ const sheetFunctions=fragment('function sheetsBatchGet(', 'async function sheets
 const preflightFunction=fragment('async function lifecycleAuthorityPreflight20(', 'async function canonicalManagerAction(');
 const cancelFunction=fragment('async function directManagerCancel(', 'async function directManagerReject(');
 const makeR4=new Function(
- 'process','fetch','accessToken','SID','lifecyclePreviewContext20','assertScopeExtensionLegacyWriteFenced20',
+ 'process','fetch','accessToken','SID','lifecyclePreviewContext20','assertScopeExtensionLegacyWriteFenced20','readNotificationCanonicalRanges20',
  'normalizeLifecycleWriteset','clean','findAudit','col','val','directStatusKey','directRowRevision',
  'withDirectManagerActionLock','directResolveAuditorEmail','isoLocalStamp','directSoftAvailabilityStatus',
  'a1col','directPrepareEcasLifecycle20','directEcasLifecycleQueueRow20','canonicalManagerRecipient','createHash',
@@ -257,7 +258,7 @@ function preflightFixture({status='Approved',mutateAvailability=false}={}){
  const context=new AsyncLocalStorage();
  const api=makeR4(
   {env:{AMS_RUNTIME_ENV:'DEV',AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED:'true'}},
-  fetchImpl,async()=> 'test-token','test-sheet',context,()=>{},normalizeLifecycleWriteset,clean,
+  fetchImpl,async()=> 'test-token','test-sheet',context,()=>{},readNotificationCanonicalRanges20,normalizeLifecycleWriteset,clean,
   (rows,id)=>{
    const index=rows.findIndex((row,i)=>i>0&&row[col(rows[0],['Audit ID'])]===id);
    return index<0?null:{h:rows[0],row:rows[index],sourceRow:index+1};

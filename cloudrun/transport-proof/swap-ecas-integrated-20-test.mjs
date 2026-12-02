@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {installNotificationGasTestGuard20} from './notification-gas-test-guard-20.mjs';
 const root=new URL('../../',import.meta.url);
 let stored={operationId:'operation-123',auditA:'A',auditB:'B',status:'CONFIRMED',ecasComment:'Both changed'};
 const mem={AMS_ENV:'DEV',AMS_SWAP20_COMMIT_ENABLED:'true'};
@@ -18,6 +19,7 @@ const ctx={Error,String,JSON,Date,
  Swap20_validateTransition_:()=>true,
  Swap20_verifyCommittedReconciliationLocked_:()=>true
 };
+installNotificationGasTestGuard20(ctx);
 for(const name of ['Swap20NotificationIntent.js','Swap20AtomicCommitGate.js'])
  runInNewContext(readFileSync(new URL(name,root),'utf8'),ctx);
 const first=ctx.Swap20ManagerCommit({token:'manager',operationId:stored.operationId});

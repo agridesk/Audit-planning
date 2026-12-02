@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {installNotificationGasTestGuard20} from './notification-gas-test-guard-20.mjs';
 const root=new URL('../../',import.meta.url);
 const files=['Swap20CombinedEcasDigest.js','Swap20EcasQueueDispatch.js','Swap20EcasIntentReconciler.js'];
 const legacy=readFileSync(new URL('Swap20EcasQueueDispatch.js',root),'utf8');
@@ -46,6 +47,7 @@ const ctx={String,JSON,Array,Object,Date,Error,Logger:{log:()=>{}},
  NB_queueNotification_:(to,event,payload)=>{queued++;assert.equal(to,'planning@example.test');
   assert.equal(event,'ECAS_AUDIT_CHANGED_DIGEST');assert.equal(payload.swapItems.length,2);
   assert.equal(payload.auditId,'SWAP_'+operationId);return {success:true};}};
+installNotificationGasTestGuard20(ctx);
 for(const f of files)runInNewContext(readFileSync(new URL(f,root),'utf8'),ctx);
 assert.equal(ctx.Swap20_tryQueueCombinedEcasLegacyLocked_(operationId).queued,true);
 assert.equal(queued,1);

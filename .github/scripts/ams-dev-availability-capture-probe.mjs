@@ -7,16 +7,26 @@ function classifyAvailabilityRows20(rows,roster){
  const known=new Set(roster.map(a=>a.auditorId).filter(valid));
  const uidIssues={blank:0,invalid:0,unknown:0};
  const duplicateRows={known:0,unresolved:0};
- const seen=new Set();
+ const blankUidAuditRefs={withAudit:0,withoutAudit:0};
+ const knownDuplicates={same:0,conflicting:0};
+ const seen=new Map();
  for(const row of rows){
   const uid=row.Auditor_UID;
   const category=typeof uid!=='string'||!uid.trim()?'blank':!valid(uid)?'invalid':!known.has(uid)?'unknown':'known';
   if(category!=='known')uidIssues[category]++;
+  if(category==='blank'){
+   if([row.Audit_ID_1,row.Audit_ID_2].some(x=>typeof x==='string'&&x.trim()))blankUidAuditRefs.withAudit++;
+   else blankUidAuditRefs.withoutAudit++;
+  }
   const key=JSON.stringify([uid,row.Date]);
-  if(seen.has(key))duplicateRows[category==='known'?'known':'unresolved']++;
-  seen.add(key);
+  const signature=JSON.stringify(['Available','First_Audit_Start_Time','First_Audit_End_Time','Audit_ID_1',
+   'Second_Audit_Start_Time','Second_Audit_End_Time','Audit_ID_2','Status_1','Status_2'].map(field=>row[field]));
+  if(seen.has(key)){
+   duplicateRows[category==='known'?'known':'unresolved']++;
+   if(category==='known')knownDuplicates[seen.get(key)===signature?'same':'conflicting']++;
+  }else seen.set(key,signature);
  }
- return {uidIssues,duplicateRows};
+ return {uidIssues,duplicateRows,blankUidAuditRefs,knownDuplicates};
 }
 
 export async function runCandidateCapture20({spreadsheetId,getToken,fetchImpl=fetch,modules}={}){

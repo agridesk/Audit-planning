@@ -79,22 +79,47 @@ let order=[],writes=0,versions=['194','194'];
 const readVersion=async()=>{order.push('version');return versions.shift();};
 const readAvailability=async()=>{order.push('availability');return fixture().availability;};
 const readRoster=async()=>{order.push('roster');return fixture().roster;};
-let sheets=await captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster});
-assert.deepEqual(order,['version','availability','roster','version']);
+const readFirestoreSnapshot=async()=>{order.push('firestore');return {readTime:'server'};};
+let sheets=await captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster,readFirestoreSnapshot});
+assert.deepEqual(order,['version','availability','roster','firestore','version']);
+assert.deepEqual(sheets.firestore,{readTime:'server'});
+let finishSnapshot;
+const pendingSnapshot=new Promise(resolve=>{finishSnapshot=resolve;});
+let during=[];
+const pending=captureVersionedAvailabilitySheets20({
+ readVersion:async()=>{during.push('version');return '194';},
+ readAvailability:async()=>{during.push('availability');return [];},
+ readRoster:async()=>{during.push('roster');return [];},
+ readFirestoreSnapshot:async()=>{during.push('firestore-start');await pendingSnapshot;during.push('firestore-end');return {};}
+});
+await new Promise(resolve=>setImmediate(resolve));
+assert.deepEqual(during,['version','availability','roster','firestore-start']);
+finishSnapshot();await pending;
+assert.deepEqual(during,['version','availability','roster','firestore-start','firestore-end','version']);
+let finishRoster;
+const pendingRoster=new Promise(resolve=>{finishRoster=resolve;});
+during=[];
+const pendingSheets=captureVersionedAvailabilitySheets20({
+ readVersion:async()=>{during.push('version');return '194';},
+ readAvailability:async()=>[],readRoster:async()=>{await pendingRoster;during.push('roster-end');return [];},
+ readFirestoreSnapshot:async()=>{during.push('firestore-end');return {};}
+});
+await new Promise(resolve=>setImmediate(resolve));
+assert.deepEqual(during,['version','firestore-end']);
+finishRoster();await pendingSheets;
+assert.deepEqual(during,['version','firestore-end','roster-end','version']);
 for(const name of ['availability','roster']){
  assert.equal(sheets[name].versionBefore,'194');assert.equal(sheets[name].versionAfter,'194');
  assert.equal(sheets[name].captureId,null);assert.equal(sheets[name].complete,false);assert.equal(sheets[name].stale,null);
 }
-versions=['194','195'];sheets=await captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster});
-assert.equal(sheets.availability.stale,true);assert.equal(sheets.roster.stale,true);
-assert.equal(sheets.roster.versionBefore,'194');assert.equal(sheets.roster.versionAfter,'195');
-captured=envelopes();captured.roster=sheets.roster;captured.availability=sheets.availability;
-assert.equal(prepareAvailabilityDefaultsCapture20(captured).sources.roster.stale,true);
+versions=['194','195'];
+await assert.rejects(captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster,readFirestoreSnapshot}),/SHEET_CAPTURE_VERSION_CHANGED/);
 for(const version of [null,'','1.1','-1',4,'x','1'.repeat(41)]){
- await assert.rejects(captureVersionedAvailabilitySheets20({readVersion:async()=>version,readAvailability,readRoster}),/SHEET_CAPTURE_VERSION_INVALID/);
+ await assert.rejects(captureVersionedAvailabilitySheets20({readVersion:async()=>version,readAvailability,readRoster,readFirestoreSnapshot}),/SHEET_CAPTURE_VERSION_INVALID/);
 }
-await assert.rejects(captureVersionedAvailabilitySheets20({readVersion:async()=>{throw Error('access denied');},readAvailability,readRoster}),/access denied/);
-versions=['194'];await assert.rejects(captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster}),/SHEET_CAPTURE_VERSION_INVALID/);
+await assert.rejects(captureVersionedAvailabilitySheets20({readVersion:async()=>{throw Error('access denied');},readAvailability,readRoster,readFirestoreSnapshot}),/access denied/);
+versions=['194'];await assert.rejects(captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster,readFirestoreSnapshot}),/SHEET_CAPTURE_VERSION_INVALID/);
+versions=['194','194'];await assert.rejects(captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster,readFirestoreSnapshot:async()=>{throw Error('snapshot failure');}}),/snapshot failure/);
 assert.equal(writes,0);
 let calls=0;
 const meta=createAvailabilityWorkbookVersionReader20({spreadsheetId:'sheet-test',getToken:async()=>'fake-token',fetchImpl:async(url,init)=>{

@@ -19,6 +19,12 @@ const timestamp=value=>{
  if(!Number.isFinite(base)||new Date(base).toISOString().slice(0,19)!==m[1])throw Error('SNAPSHOT_TIMESTAMP_INVALID');
  return BigInt(base)*1000000n+BigInt((m[2]||'').padEnd(9,'0'));
 };
+export function validateAvailabilitySnapshotTimeBounds20(snapshot){
+ try{
+  const before=timestamp(snapshot?.readTimeBounds?.before),at=timestamp(snapshot?.readTime),after=timestamp(snapshot?.readTimeBounds?.after);
+  return before%1000n===0n&&at%1000n===0n&&after%1000n===0n&&before<=at&&at<=after;
+ }catch{return false;}
+}
 async function boundedResponse(response){
  if(!response?.ok)throw Error('SNAPSHOT_QUERY_FAILED');
  const reader=response.body?.getReader?.();
@@ -51,19 +57,27 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
   return boundedResponse(response);
  }
  return async function capture(){
-  const seed=await query(collections.planning,{limit:1});
-  let readTime=null,seedEnded=false,seedCount=0,totalBytes=seed.bytes;
-  for(const entry of seed.data){
-   if(!validRecord(entry)||seedEnded||!entry.readTime&&!(readTime&&terminalWithoutReadTime(entry)))throw Error('SNAPSHOT_SEED_INVALID');
-   if(entry.readTime){
-    timestamp(entry.readTime);
-    if(readTime&&timestamp(entry.readTime)<timestamp(readTime))throw Error('SNAPSHOT_SEED_INVALID');
-    readTime=entry.readTime;
+  let totalBytes=0;
+  async function serverTime(){
+   const seed=await query(collections.planning,{limit:1});
+   totalBytes+=seed.bytes;
+   if(totalBytes>maxBytes)throw Error('SNAPSHOT_TOTAL_BYTES_EXCEEDED');
+   let time=null,ended=false,count=0;
+   for(const entry of seed.data){
+    if(!validRecord(entry)||ended||!entry.readTime&&!(time&&terminalWithoutReadTime(entry)))throw Error('SNAPSHOT_SEED_INVALID');
+    if(entry.readTime){
+     timestamp(entry.readTime);
+     if(time&&timestamp(entry.readTime)<timestamp(time))throw Error('SNAPSHOT_SEED_INVALID');
+     time=entry.readTime;
+    }
+    if(entry.document&&++count>1)throw Error('SNAPSHOT_SEED_INVALID');
+    if(entry.done===true)ended=true;
    }
-   if(entry.document&&++seedCount>1)throw Error('SNAPSHOT_SEED_INVALID');
-   if(entry.done===true)seedEnded=true;
+   if(!time||timestamp(time)%1000n!==0n)throw Error('SNAPSHOT_READ_TIME_INVALID');
+   return time;
   }
-  if(!readTime||timestamp(readTime)%1000n!==0n)throw Error('SNAPSHOT_READ_TIME_INVALID');
+  const before=await serverTime(),readTime=await serverTime();
+  if(timestamp(readTime)<timestamp(before))throw Error('SNAPSHOT_TIME_BOUNDS_INVALID');
   function checkAge(){
    const current=now(),at=timestamp(readTime);
    if(!Number.isSafeInteger(current))throw Error('SNAPSHOT_CLOCK_INVALID');
@@ -109,7 +123,11 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
    }
    throw Error('SNAPSHOT_PAGE_LIMIT_EXCEEDED');
   }
-  const planning=await scan('planning'),targets=await scan('targets');checkAge();
-  return {readTime,planning:planning.source,targets:targets.source,documentVersions:{planning:planning.versions,targets:targets.versions}};
+  const planning=await scan('planning'),targets=await scan('targets');
+  const after=await serverTime();checkAge();
+  const result={readTime,readTimeBounds:{before,after},planning:planning.source,targets:targets.source,
+   documentVersions:{planning:planning.versions,targets:targets.versions}};
+  if(!validateAvailabilitySnapshotTimeBounds20(result))throw Error('SNAPSHOT_TIME_BOUNDS_INVALID');
+  return result;
  };
 }

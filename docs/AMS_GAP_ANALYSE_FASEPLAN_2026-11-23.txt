@@ -93,9 +93,17 @@ stale, revisies voor/na en ruwe itemtelling en controleert die vóór normalisat
 De huidige adapters hebben geen betrouwbaar gedeeld ID of snapshotrevisie en
 melden expliciet onbewezen metadata; een beëindigde paginascan is geen bewijs
 van een consistente volledige Firestore-verzameling. Writer-fencing blijft false.
-De twee Sheets-reads worden lokaal voorbereid met Drive File.version voor en
-na beide reads: een afwijking is stale; gelijke versies zijn geen bewijs van
-volledigheid, writer-fencing of een gedeelde Firestore-snapshot. Drive-metadata
+De lokale capture leest Drive File.version vóór en na beide Sheets-reads en
+de volledige Firestore-capture. Ongelijke versies blokkeren; Firestore-
+servertijden vóór en na de vaste readTime begrenzen het Firestore-snapshot
+binnen die Drive-calls zonder vergelijking tussen client- en serverklokken.
+Drive beschrijft File.version als oplopend bij serverwijzigingen; dezelfde
+versie is geen bewijs van writer-fencing, actuele rechten of later ongewijzigde
+data. Noch dit venster noch de Firestore-snapshot vormt een atomaire
+cross-systemtransactie of bewijst de afwezigheid van vertraagde projecties.
+Firestore-writes blijven mogelijk; alleen een afzonderlijk afdwingbare fence en
+actiegebonden geldigheidscontrole kunnen veiligheid voor migratiewrites dragen.
+Drive-metadata
 moet met de bestaande service-identiteit leesbaar zijn; ontbrekende toegang of
 ongeldige metadata blokkeert de route. Dit is niet live getest of geactiveerd.
 De lokale previewroute gebruikt voor planning en availability één Firestore-

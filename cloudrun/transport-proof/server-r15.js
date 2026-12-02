@@ -340,8 +340,8 @@ const availabilityDefaultsPreview20=createAvailabilityDefaultsPreviewRoute20({
  isDev:runtime.isDev,projectId:project,env:process.env,resolveIdentity:session,
  readSheets:()=>captureVersionedAvailabilitySheets20({readVersion:createAvailabilityWorkbookVersionReader20({spreadsheetId:spreadsheet,getToken}),
   readAvailability:()=>readAvailabilityPreviewSheet20("'Auditor Availability'!A1:AZ2000",2000),
-  readRoster:()=>readAvailabilityPreviewSheet20("'Auditors'!A1:AZ500",500)}),
- readFirestoreSnapshot:()=>createAvailabilityFirestoreSnapshot20({projectId:project,getToken})()
+  readRoster:()=>readAvailabilityPreviewSheet20("'Auditors'!A1:AZ500",500),
+  readFirestoreSnapshot:()=>createAvailabilityFirestoreSnapshot20({projectId:project,getToken})()})
 });
 async function verifyUncertainPlanningLeaseInSheets(lease){
  if(!lease||!['UNCERTAIN',undefined,'ACTIVE'].includes(lease.state)||!lease.auditId||!lease.auditorEmail||!Array.isArray(lease.plannedBlocks)||!lease.plannedBlocks.length)return false;

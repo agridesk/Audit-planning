@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createAvailabilityFirestoreSnapshot20} from './availability-firestore-snapshot-20.js';
+import {createAvailabilityFirestoreSnapshot20,validateAvailabilitySnapshotTimeBounds20} from './availability-firestore-snapshot-20.js';
 const project='audit-management-system-dev',root=`projects/${project}/databases/(default)/documents`;
 const readTime='2026-12-02T08:00:00.123456Z',updateTime='2026-12-02T07:59:59.111222Z';
 const enc=x=>{
@@ -39,10 +39,27 @@ assert.equal(capture.readTime,readTime);assert.equal(capture.planning.items.leng
 assert.equal(capture.planning.complete,true);assert.equal(capture.planning.captureId,null);assert.equal(capture.planning.stale,null);
 assert.equal(capture.targets.versionBefore,readTime);assert.equal(capture.targets.versionAfter,readTime);
 assert.equal(capture.documentVersions.planning[0].updateTime,updateTime);
-assert.equal(f.requests.length,4);assert(!('readTime'in f.requests[0].body));
-for(const r of f.requests.slice(1))assert.equal(r.body.readTime,readTime);
-assert.equal(f.requests[2].body.structuredQuery.startAt.values[0].referenceValue,`${root}/ams_planning_20_dev_audits/audit-199`);
-assert.equal(f.requests[3].body.structuredQuery.from[0].collectionId,'ams_availability_20_dev');
+assert.deepEqual(capture.readTimeBounds,{before:readTime,after:readTime});
+assert.equal(validateAvailabilitySnapshotTimeBounds20(capture),true);
+for(const bad of [
+ {before:'2026-12-02T08:00:00.123457Z',after:readTime},
+ {before:readTime,after:'2026-12-02T08:00:00.123455Z'},
+ {before:'invalid',after:readTime},
+ {before:readTime,after:'2026-12-02T08:00:00.123456789Z'}
+])assert.equal(validateAvailabilitySnapshotTimeBounds20({readTime,readTimeBounds:bad}),false);
+assert.equal(f.requests.length,6);
+for(const i of [0,1,5])assert(!('readTime'in f.requests[i].body));
+for(const r of f.requests.slice(2,5))assert.equal(r.body.readTime,readTime);
+assert.equal(f.requests[3].body.structuredQuery.startAt.values[0].referenceValue,`${root}/ams_planning_20_dev_audits/audit-199`);
+assert.equal(f.requests[4].body.structuredQuery.from[0].collectionId,'ams_availability_20_dev');
+f=fixture();
+f.state.mutate=(rows,{request})=>{
+ if(request===1)rows[0].readTime='2026-12-02T08:00:00.123455Z';
+ if(request===6)rows[0].readTime='2026-12-02T08:00:00.123457Z';
+ return rows;
+};
+capture=await f.run();
+assert.deepEqual(capture.readTimeBounds,{before:'2026-12-02T08:00:00.123455Z',after:'2026-12-02T08:00:00.123457Z'});
 f=fixture();
 f.all.ams_planning_20_dev_audits=f.all.ams_planning_20_dev_audits.slice(0,1);
 const nested=f.all.ams_planning_20_dev_audits[0];
@@ -61,7 +78,7 @@ const record=doc=>({document:doc,readTime});
 const first=document('ams_planning_20_dev_audits','a'),second=document('ams_planning_20_dev_audits','b');
 const seed=JSON.stringify([{readTime},{done:true}]);
 const records=JSON.stringify([record(first),record(second),{done:true}],null,2);
-capture=await wireRun([seed,records,seed]);
+capture=await wireRun([seed,seed,records,seed,seed]);
 assert.deepEqual(capture.planning.items.map(x=>x.auditId),['a','b']);
 for(const broken of [
  records.slice(0,-1),
@@ -70,19 +87,21 @@ for(const broken of [
  JSON.stringify([{done:true}]),
  JSON.stringify([{readTime,document:null},{done:true}]),
  JSON.stringify([record(first),{done:true,error:{message:'failure'}}])
-])await assert.rejects(wireRun([seed,broken]),/SNAPSHOT_/);
+])await assert.rejects(wireRun([seed,seed,broken]),/SNAPSHOT_/);
 assert.throws(()=>createAvailabilityFirestoreSnapshot20({projectId:'prod-project',getToken:async()=>''}),/SNAPSHOT_CONFIGURATION_INVALID/);
 for(const mutate of [
- (rows,{request})=>{if(request===2)delete rows[0].readTime;return rows;},
- (rows,{request})=>{if(request===2)rows[0].readTime='2026-12-02T08:00:00.123457Z';return rows;},
- (rows,{request})=>{if(request===3)rows[0].document.name=`${root}/ams_planning_20_dev_audits/audit-199`;return rows;},
- (rows,{request})=>{if(request===2)rows[0].skippedResults=1;return rows;},
- (rows,{request})=>{if(request===2)delete rows[0].document.updateTime;return rows;},
- (rows,{request})=>{if(request===2)rows[0].document.updateTime='2026-12-02T08:00:01Z';return rows;},
- (rows,{request})=>{if(request===2)rows[0].document.name=`${root}/other/audit-000`;return rows;},
- (rows,{request})=>{if(request===2)rows[0].document.fields.planningCodec=enc({version:2,nestedArrayPaths:['["snapshot","nested",0]']});return rows;},
- (rows,{request})=>{if(request===2)rows.unshift({...rows[0],done:true});return rows;},
- (rows,{request})=>{if(request===1)rows[0].readTime='2026-12-02T08:00:00.123456789Z';return rows;}
+ (rows,{request})=>{if(request===3)delete rows[0].readTime;return rows;},
+ (rows,{request})=>{if(request===3)rows[0].readTime='2026-12-02T08:00:00.123457Z';return rows;},
+ (rows,{request})=>{if(request===4)rows[0].document.name=`${root}/ams_planning_20_dev_audits/audit-199`;return rows;},
+ (rows,{request})=>{if(request===3)rows[0].skippedResults=1;return rows;},
+ (rows,{request})=>{if(request===3)delete rows[0].document.updateTime;return rows;},
+ (rows,{request})=>{if(request===3)rows[0].document.updateTime='2026-12-02T08:00:01Z';return rows;},
+ (rows,{request})=>{if(request===3)rows[0].document.name=`${root}/other/audit-000`;return rows;},
+ (rows,{request})=>{if(request===3)rows[0].document.fields.planningCodec=enc({version:2,nestedArrayPaths:['["snapshot","nested",0]']});return rows;},
+ (rows,{request})=>{if(request===3)rows.unshift({...rows[0],done:true});return rows;},
+ (rows,{request})=>{if(request===1)rows[0].readTime='2026-12-02T08:00:00.123456789Z';return rows;},
+ (rows,{request})=>{if(request===1)rows[0].readTime='2026-12-02T08:00:00.123457Z';return rows;},
+ (rows,{request})=>{if(request===6)rows[0].readTime='2026-12-02T08:00:00.123455Z';return rows;}
 ]){
  f=fixture();f.state.mutate=mutate;await assert.rejects(f.run(),/SNAPSHOT_|PLANNING_FIRESTORE_/);
 }
@@ -95,7 +114,7 @@ await assert.rejects(expired(),/SNAPSHOT_READ_TIME_EXPIRED/);
 const future=createAvailabilityFirestoreSnapshot20({projectId:project,getToken:async()=>'fake',
  now:()=>Date.parse('2026-12-02T07:59:59Z'),fetchImpl:async()=>response([{readTime}])});
 await assert.rejects(future(),/SNAPSHOT_READ_TIME_EXPIRED/);
-f=fixture();f.state.mutate=(rows,{request})=>request===2?[]:rows;
+f=fixture();f.state.mutate=(rows,{request})=>request===3?[]:rows;
 await assert.rejects(f.run(),/SNAPSHOT_RESPONSE_INVALID/);
 f=fixture();f.all.ams_planning_20_dev_audits=Array.from({length:2001},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
 await assert.rejects(f.run(),/SNAPSHOT_ROW_LIMIT_EXCEEDED/);

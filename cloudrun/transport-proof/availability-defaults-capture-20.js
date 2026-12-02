@@ -155,21 +155,21 @@ export function createAvailabilityWorkbookVersionReader20({spreadsheetId,getToke
   return body.version;
  };
 }
-/** Workbook version brackets both sheet reads, not Firestore or other writers. */
-export async function captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster}={}){
- if([readVersion,readAvailability,readRoster].some(x=>typeof x!=='function'))throw Error('SHEET_CAPTURE_CONFIGURATION_INVALID');
+/** The Drive bracket contains both Sheets reads and the complete Firestore capture. */
+export async function captureVersionedAvailabilitySheets20({readVersion,readAvailability,readRoster,readFirestoreSnapshot}={}){
+ if([readVersion,readAvailability,readRoster,readFirestoreSnapshot].some(x=>typeof x!=='function'))throw Error('SHEET_CAPTURE_CONFIGURATION_INVALID');
  const version=async()=>{
   const value=await readVersion();
   if(typeof value!=='string'||!/^\d{1,40}$/.test(value))throw Error('SHEET_CAPTURE_VERSION_INVALID');
   return value;
  };
  const before=await version();
- const [availability,roster]=await Promise.all([readAvailability(),readRoster()]);
+ const [availability,roster,firestore]=await Promise.all([readAvailability(),readRoster(),readFirestoreSnapshot()]);
  if(!Array.isArray(availability)||!Array.isArray(roster))throw Error('SHEET_CAPTURE_ITEMS_INVALID');
  const after=await version();
- const wrap=items=>({...unverifiedAvailabilityCapture20(items),versionBefore:before,versionAfter:after,
-  stale:before===after?null:true});
- return {availability:wrap(availability),roster:wrap(roster)};
+ if(before!==after)throw Error('SHEET_CAPTURE_VERSION_CHANGED');
+ const wrap=items=>({...unverifiedAvailabilityCapture20(items),versionBefore:before,versionAfter:after});
+ return {availability:wrap(availability),roster:wrap(roster),firestore};
 }
 export function prepareAvailabilityDefaultsCapture20(input){
  const issues=[],raw={},evidence={};let sharedId=null;

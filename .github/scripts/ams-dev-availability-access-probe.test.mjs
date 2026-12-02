@@ -19,6 +19,7 @@ test('uses runtime identity and pins the second Firestore query within the Drive
  assert.equal(result.firestorePinnedQuery,true);
  assert.equal(f.calls.length,7);
  assert.match(f.calls[1].url,/drive\/v3/);
+ assert.match(f.calls[1].url,/supportsAllDrives=true/);
  assert.match(f.calls[6].url,/drive\/v3/);
  assert.equal(f.calls.slice(1).every(x=>x.options.headers.authorization==='Bearer runtime-token'),true);
  assert.equal(JSON.parse(f.calls[5].options.body).readTime,'2026-12-02T10:00:00.000000Z');

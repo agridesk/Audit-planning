@@ -33,7 +33,7 @@ export async function probeAvailabilityAccess20({accessToken,spreadsheetId,fetch
  if(typeof token!=='string'||!token)throw Error('RUNTIME_TOKEN_INVALID');
  const sheet=encodeURIComponent(spreadsheetId);
  async function version(){
-  const result=await request('https://www.googleapis.com/drive/v3/files/'+sheet+'?fields=version',token,'DRIVE_METADATA');
+  const result=await request('https://www.googleapis.com/drive/v3/files/'+sheet+'?fields=version&supportsAllDrives=true',token,'DRIVE_METADATA');
   if(typeof result.version!=='string'||!/^\d{1,40}$/.test(result.version))throw Error('DRIVE_VERSION_INVALID');
   return result.version;
  }

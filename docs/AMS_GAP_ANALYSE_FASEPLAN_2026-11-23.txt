@@ -81,6 +81,13 @@ Een lokale read-only GAS-attestatie controleert per concrete actie uitsluitend
 de exacte DEV canonical-owner-guardbeslissing, zonder configuratie aan te maken.
 Zij attesteert alleen de huidige uitvoering, niet oude deployments, overige
 triggers of writers; afzonderlijk runtimebewijs blijft vereist.
+Een afzonderlijke lokale GAS-observatie leest alleen begrensde configuratie en
+eigenschappen, zonder de guard of SYS_getConfig_ uit te voeren. Zij laat de
+bestaande SWAP-uitzondering ongemoeid en verklaart writer-fencing nooit bewezen.
+De op 2026-12-02 vergeleken live guard komt overeen met 34a39698^ en heeft die
+uitzondering; deze observatie is nog niet live geplaatst of uitgevoerd. Zelfs
+een stabiele observatie bewijst geen andere deployments, triggers of writers.
+Het guard-buildlabel is alleen een label, geen bewijs van bronidentiteit.
 De capture-interface bewaart per bron ongewijzigd capture-ID, completeness,
 stale, revisies voor/na en ruwe itemtelling en controleert die vóór normalisatie.
 De huidige adapters hebben geen betrouwbaar gedeeld ID of snapshotrevisie en

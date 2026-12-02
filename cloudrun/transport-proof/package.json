@@ -15,7 +15,7 @@
     "test:scope20-qualifications-firestore": "node auditor-scope-qualifications-firestore-20-test.mjs",
     "start": "node server-r15.js",
     "test": "npm run test:notification-gas-owner && npm run test:availability-defaults && npm run test:dev-planning-fence && npm run test:part-1 && npm run test:part-2 && npm run test:part-3 && npm run test:part-4 && node manager-cancel-direct-20-test.mjs && node planning-lifecycle-preflight-range-20-test.mjs && npm run test:quota-429 && npm run test:concept-reservations && npm run test:notification-firestore",
-    "test:dev-planning-fence": "node dev-planning-fence-attestation-20-test.mjs && node p0-dev-legacy-writer-fence-test.mjs",
+    "test:dev-planning-fence": "node dev-planning-fence-attestation-20-test.mjs && node dev-planning-fence-observation-20-test.mjs && node p0-dev-legacy-writer-fence-test.mjs",
     "test:availability-defaults": "node availability-defaults-reconcile-20-test.mjs && node availability-defaults-migration-preview-20-test.mjs && node availability-defaults-capture-20-test.mjs && node availability-firestore-snapshot-20-test.mjs && node availability-defaults-preview-route-20-test.mjs",
     "test:notification-gas-owner": "node ../../tests/notification-gas-owner-fence-20.test.mjs",
     "test:notification-firestore": "node notification-firestore-runtime-20-test.mjs && node notification-firestore-overview-20-test.mjs",

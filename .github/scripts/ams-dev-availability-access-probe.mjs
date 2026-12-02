@@ -15,6 +15,17 @@ function timestamp(value){
  if(!Number.isFinite(base)||new Date(base).toISOString().slice(0,19)!==match[1])throw Error('FIRESTORE_READ_TIME_INVALID');
  return BigInt(base)*1000000n+BigInt((match[2]||'').padEnd(9,'0'));
 }
+export async function getDevRuntimeToken20({accessToken,fetchImpl=fetch}={}){
+ if(typeof accessToken!=='string'||!accessToken)throw Error('PROBE_CONFIGURATION_INVALID');
+ const response=await fetchImpl('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+
+  runtime+':generateAccessToken',{method:'POST',
+  headers:{authorization:'Bearer '+accessToken,'content-type':'application/json'},
+  body:JSON.stringify({scope:scopes,lifetime:'600s'}),signal:AbortSignal.timeout(20000)});
+ if(!response.ok)throw Error('RUNTIME_IMPERSONATION_HTTP_'+response.status);
+ const token=(await response.json())?.accessToken;
+ if(typeof token!=='string'||!token)throw Error('RUNTIME_TOKEN_INVALID');
+ return token;
+}
 
 export async function probeAvailabilityAccess20({accessToken,spreadsheetId,fetchImpl=fetch}={}){
  if(typeof accessToken!=='string'||!accessToken||typeof spreadsheetId!=='string'||
@@ -26,11 +37,7 @@ export async function probeAvailabilityAccess20({accessToken,spreadsheetId,fetch
   if(!response.ok)throw Error(code+'_HTTP_'+response.status);
   return response.json();
  }
- const impersonated=await request('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+
-  runtime+':generateAccessToken',accessToken,'RUNTIME_IMPERSONATION',
-  {scope:scopes,lifetime:'600s'});
- const token=impersonated?.accessToken;
- if(typeof token!=='string'||!token)throw Error('RUNTIME_TOKEN_INVALID');
+ const token=await getDevRuntimeToken20({accessToken,fetchImpl});
  const sheet=encodeURIComponent(spreadsheetId);
  async function version(){
   const result=await request('https://www.googleapis.com/drive/v3/files/'+sheet+'?fields=version&supportsAllDrives=true',token,'DRIVE_METADATA');

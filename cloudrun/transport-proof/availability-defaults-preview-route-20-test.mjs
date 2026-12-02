@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-preview-route-20.js';
+import {unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
 
 const env={K_SERVICE:'ams-fase12-dev',AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED:'true'};
 const privateEmail='secret-auditor@example.com';
@@ -15,7 +16,8 @@ const make=overrides=>createAvailabilityDefaultsPreviewRoute20({
  isDev:true,projectId:'audit-management-system-dev',env,
  resolveIdentity:async()=>{calls.push('session');return actor;},
  ...Object.fromEntries(['availability','roster','planning','targets'].map(name=>['read'+name[0].toUpperCase()+name.slice(1),async()=>{
-  calls.push(name);return capture[name]??[{email:privateEmail,writerFenceVerified:true,versionBefore:'1',versionAfter:'1'}];
+  calls.push(name);const value=capture[name]??[{email:privateEmail,writerFenceVerified:true,versionBefore:'1',versionAfter:'1'}];
+  return Array.isArray(value)?unverifiedAvailabilityCapture20(value):value;
  }])),
  now:()=>new Date('2026-12-02T08:00:00Z'),...overrides
 });
@@ -81,7 +83,7 @@ for(const patch of [{stale:true},{complete:false},{versionAfter:'v2'}]){
  assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='planning'));
 }
 capture=fixture();let writes=0;
-const fakeAdapter={async listPage(){return capture.targets;},async compareAndSwap(){writes++;},async write(){writes++;}};
+const fakeAdapter={async listPage(){return unverifiedAvailabilityCapture20(capture.targets);},async compareAndSwap(){writes++;},async write(){writes++;}};
 result=await request(make({readTargets:()=>fakeAdapter.listPage()}));
 assert.equal(result.code,409);assert.equal(writes,0);assert.deepEqual(result.body.documents,[]);
 // Matching or conflicting claimed versions and forged fence data are never evidence.
@@ -102,6 +104,22 @@ assert.deepEqual(result.body.issues,[{code:'SOURCE_READ_FAILED',source:'roster'}
 assert(!JSON.stringify(result.body).includes(privateEmail));
 result=await request(make({readTargets:async()=>null}));assert.equal(result.code,409);
 assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='targets'));
+capture=fixture();
+const verified=Object.fromEntries(Object.entries(capture).map(([name,items])=>[name,
+ {items,captureId:'shared',complete:true,stale:false,versionBefore:name+'-v1',versionAfter:name+'-v1',rowCount:items.length}]));
+capture=verified;result=await request(make());assert.equal(result.code,409);
+assert.deepEqual(result.body.documents,[]);
+assert(result.body.issues.some(x=>x.code==='WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'));
+assert(!JSON.stringify(result.body).includes('shared'));assert(!JSON.stringify(result.body).includes('roster-v1'));
+for(const patch of [{captureId:'other'}, {complete:false}, {stale:true}, {versionAfter:'later'}, {rowCount:99}, {versionBefore:{secret:privateEmail}}]){
+ capture={...verified,roster:{...verified.roster,...patch}};result=await request(make());
+ assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+ assert(result.body.issues.some(x=>['SOURCE_CAPTURE_ID_MISMATCH','SOURCE_EVIDENCE_INVALID'].includes(x.code)&&x.source==='roster'));
+ assert(!JSON.stringify(result.body).includes(privateEmail));
+}
+capture={...verified,roster:{...verified.roster,writerFenceVerified:true}};
+result=await request(make());assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='roster'));
 const source=await readFile(new URL('./server-r15.js',import.meta.url),'utf8');
 assert(source.includes("u.pathname==='/api/v1/manager/availability-defaults-migration-preview'"));
 assert(source.includes('await availabilityDefaultsPreview20(req,res);return;'));

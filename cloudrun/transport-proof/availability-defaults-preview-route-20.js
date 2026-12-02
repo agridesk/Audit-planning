@@ -1,7 +1,7 @@
 /** DEV-only read-only migration diagnostics. Current sources have no complete
  * cross-writer fence/version contract; never infer one from flags or read hashes. */
 import {planAvailabilityDefaultsMigration20} from './availability-defaults-migration-preview-20.js';
-import {normalizeAvailabilityDefaultsCapture20} from './availability-defaults-capture-20.js';
+import {prepareAvailabilityDefaultsCapture20} from './availability-defaults-capture-20.js';
 
 const names=['availability','roster','planning','targets'];
 const maxItems={availability:1999,roster:499,planning:2000,targets:2000};
@@ -22,10 +22,13 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
   if(!actor||actor.role!=='manager'||!actor.auditorId){send(res,actor?403:401,{error:'MANAGER_SESSION_REQUIRED'});return;}
   const captures=await Promise.all(names.map(async name=>{
    try{
-    const items=await readers[name]();
-    if(!Array.isArray(items)||items.length>maxItems[name]||Buffer.byteLength(JSON.stringify(items),'utf8')>2*1024*1024)
+    const source=await readers[name]();
+    const keys=['items','captureId','complete','stale','versionBefore','versionAfter','rowCount'];
+    if(!source||typeof source!=='object'||Array.isArray(source)||Object.keys(source).length!==keys.length||
+       keys.some(k=>!Object.hasOwn(source,k))||!Array.isArray(source.items)||
+       source.items.length>maxItems[name]||Buffer.byteLength(JSON.stringify(source),'utf8')>2*1024*1024)
      return {invalid:true,source:name};
-    return {items};
+    return {source};
    }catch(error){
     console.error('[AVAILABILITY_PREVIEW_CAPTURE]',name+'_READ_FAILED');
     return {readFailed:true,source:name};
@@ -41,9 +44,8 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
    send(res,409,{readOnly:true,blocked:true,writeApplied:false,documents:[],
     issues:invalid.map(x=>({code:'SOURCE_CAPTURE_INCOMPLETE',source:x.source}))});return;
   }
-  const normalized=normalizeAvailabilityDefaultsCapture20(Object.fromEntries(names.map((name,i)=>[name,captures[i].items])));
-  const {issues,...sources}=normalized;
-  const plan=planAvailabilityDefaultsMigration20({capture:{id:null,writerFenceVerified:false},...sources,epoch:'',now:now().toISOString()});
+  const {sources,sharedId,issues}=prepareAvailabilityDefaultsCapture20(Object.fromEntries(names.map((name,i)=>[name,captures[i].source])));
+  const plan=planAvailabilityDefaultsMigration20({capture:{id:sharedId,writerFenceVerified:false},...sources,epoch:'',now:now().toISOString()});
   if(!plan.blocked||plan.documents.length)throw Error('AVAILABILITY_PREVIEW_UNVERIFIED_RESULT');
   const plannerIssues=new Map();
   for(const item of plan.issues){

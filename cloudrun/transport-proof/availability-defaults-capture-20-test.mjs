@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {normalizeAvailabilityDefaultsCapture20} from './availability-defaults-capture-20.js';
+import {normalizeAvailabilityDefaultsCapture20,prepareAvailabilityDefaultsCapture20,unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
 
 const rosterHeaders=['Auditor_UID','Auditor Name','Email','Active','Role','Blocked weekdays','Other'];
 const availabilityHeaders=['Date','Auditor_UID','Auditor_Email','Available','First_Audit_Start_Time','First_Audit_End_Time','Audit_ID_1','Second_Audit_Start_Time','Second_Audit_End_Time','Audit_ID_2','Status_1','Status_2','Last_Updated'];
@@ -13,20 +13,16 @@ const fixture=()=>({
 });
 let input=fixture(),before=JSON.stringify(input),result=normalizeAvailabilityDefaultsCapture20(input);
 assert.equal(JSON.stringify(input),before);
-assert.deepEqual(result.roster.items,[{auditorId:'uid-1',name:'Auditor Name',email:'private@example.com',active:'YES',role:'auditor',blockedWeekdays:'Mo,We'}]);
-assert.equal(result.availability.items[0].Auditor_UID,'uid-1');
-assert.equal(result.availability.items[1].Status_1,'');
-assert.deepEqual(result.planning.items,[{auditorId:'uid-1',auditId:'audit-1',date:'2026-12-05',start:'08:00',end:'18:00',state:'COMMITTED'}]);
-assert.deepEqual(result.targets.items,[doc]);
+assert.deepEqual(result.roster,[{auditorId:'uid-1',name:'Auditor Name',email:'private@example.com',active:'YES',role:'auditor',blockedWeekdays:'Mo,We'}]);
+assert.equal(result.availability[0].Auditor_UID,'uid-1');
+assert.equal(result.availability[1].Status_1,'');
+assert.deepEqual(result.planning,[{auditorId:'uid-1',auditId:'audit-1',date:'2026-12-05',start:'08:00',end:'18:00',state:'COMMITTED'}]);
+assert.deepEqual(result.targets,[doc]);
 assert(result.issues.some(x=>x.code==='AUDIT_DEFAULTS_PROTECTION_UNPROVEN'));
-for(const name of ['roster','availability','planning','targets']){
- assert.equal(result[name].captureId,null);assert.equal(result[name].complete,false);assert.equal(result[name].stale,null);
- assert.equal(result[name].versionBefore,null);assert.equal(result[name].versionAfter,null);
-}
 input=fixture();input.planning=[{...audit,snapshot:{status:'Pending Approval'}}];
-assert.equal(normalizeAvailabilityDefaultsCapture20(input).planning.items[0].state,'PROVISIONAL');
+assert.equal(normalizeAvailabilityDefaultsCapture20(input).planning[0].state,'PROVISIONAL');
 input=fixture();input.planning=[{...audit,snapshot:{status:'Rejected'},blocks:[]}];
-assert.deepEqual(normalizeAvailabilityDefaultsCapture20(input).planning.items,[]);
+assert.deepEqual(normalizeAvailabilityDefaultsCapture20(input).planning,[]);
 const cases=[
  [x=>{x.roster[0]=[...rosterHeaders,'Auditor UID'];},'SOURCE_HEADERS_AMBIGUOUS'],
  [x=>{x.roster[1][0]='';},'ROSTER_UID_OR_RECURRING_INVALID'],
@@ -54,6 +50,29 @@ for(const [change,code] of cases){
 }
 input=fixture();input.planning=[{...audit,blocks:Array.from({length:2001},(_,i)=>({date:new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10),start:'08:00',end:'18:00'}))}];
 result=normalizeAvailabilityDefaultsCapture20(input);
-assert.equal(result.planning.items.length,2000);
+assert.equal(result.planning.length,2000);
 assert(result.issues.some(x=>x.code==='CANONICAL_SLOT_LIMIT_EXCEEDED'));
+const envelopes=()=>Object.fromEntries(Object.entries(fixture()).map(([name,items])=>[name,
+ {items,captureId:'capture-1',complete:true,stale:false,versionBefore:name+'-v1',versionAfter:name+'-v1',rowCount:items.length}]));
+let captured=envelopes();captured.planning.items=[];captured.planning.rowCount=0;
+const prepared=prepareAvailabilityDefaultsCapture20(captured);
+assert.equal(prepared.sharedId,'capture-1');assert.equal(prepared.sources.roster.complete,true);
+assert.equal(prepared.sources.roster.rowCount,1);assert.equal(prepared.evidence.roster.rowCount,3);
+assert.equal(prepared.sources.roster.versionBefore,'roster-v1');assert.equal(prepared.sources.roster.captureId,'capture-1');
+for(const change of [
+ x=>{x.roster.captureId=null;},x=>{x.roster.complete=false;},x=>{x.roster.stale=true;},
+ x=>{x.roster.versionBefore='';},x=>{x.roster.versionAfter='new';},x=>{x.roster.rowCount++;},
+ x=>{x.roster.captureId='different';},x=>{x.roster.versionBefore={secret:'not-a-version'};}
+]){
+ captured=envelopes();change(captured);const p=prepareAvailabilityDefaultsCapture20(captured);
+ assert(p.issues.some(x=>['SOURCE_EVIDENCE_INVALID','SOURCE_CAPTURE_ID_MISMATCH'].includes(x.code)));
+}
+captured=envelopes();captured.roster.items[1][0]='';
+assert.equal(prepareAvailabilityDefaultsCapture20(captured).sources.roster.complete,false);
+captured=envelopes();delete captured.roster.stale;
+assert.throws(()=>prepareAvailabilityDefaultsCapture20(captured),/SOURCE_CAPTURE_ENVELOPE_INVALID/);
+captured=envelopes();captured.roster.versionBefore={secret:'private@example.com'};
+assert.equal(prepareAvailabilityDefaultsCapture20(captured).sources.roster.versionBefore,null);
+const unavailable=unverifiedAvailabilityCapture20([doc]);
+assert.deepEqual({...unavailable,items:[]},{items:[],captureId:null,complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:1});
 console.log('availability source normalization and blockers passed');

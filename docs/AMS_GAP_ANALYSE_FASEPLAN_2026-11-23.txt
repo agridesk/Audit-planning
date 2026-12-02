@@ -81,6 +81,11 @@ Een lokale read-only GAS-attestatie controleert per concrete actie uitsluitend
 de exacte DEV canonical-owner-guardbeslissing, zonder configuratie aan te maken.
 Zij attesteert alleen de huidige uitvoering, niet oude deployments, overige
 triggers of writers; afzonderlijk runtimebewijs blijft vereist.
+De capture-interface bewaart per bron ongewijzigd capture-ID, completeness,
+stale, revisies voor/na en ruwe itemtelling en controleert die vóór normalisatie.
+De huidige adapters hebben geen betrouwbaar gedeeld ID of snapshotrevisie en
+melden expliciet onbewezen metadata; een beëindigde paginascan is geen bewijs
+van een consistente volledige Firestore-verzameling. Writer-fencing blijft false.
 De legacy HARD-historyplanner gebruikt uitsluitend geldige Auditor_UID's van
 actieve auditoren; e-mail of aliassen kunnen geen identiteit meer oplossen.
 

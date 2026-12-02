@@ -1,5 +1,4 @@
-/** Read-only normalization of bounded adapter results. No source version or
- * writer-fence evidence can be derived from these reads. */
+/** Read-only normalization and validation of bounded adapter captures. */
 const text=x=>typeof x==='string'?x.trim():'';
 const key=x=>text(x).toLowerCase().replace(/[\s_-]+/g,'');
 const id=x=>typeof x==='string'&&x===x.trim()&&x.length>0&&x.length<=200&&!/[\\/@]/.test(x)&&x!=='.'&&x!=='..';
@@ -131,7 +130,43 @@ export function normalizeAvailabilityDefaultsCapture20({availability,roster,plan
   if(['blocks','overrides','baselineExceptions','baselineReleases'].some(k=>doc[k].length))issue('targets','TARGET_EXISTING_AVAILABILITY_UNCLASSIFIED');
  }
  for(const uid of uids)if(!targetIds.has(uid))issue('targets','TARGET_DOCUMENT_MISSING');
- const snapshot=items=>({captureId:null,complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:items.length,items});
- return {availability:snapshot(rows),roster:snapshot(auditors),planning:snapshot(slots),targets:snapshot(docs),
-  issues:[...problems.values()]};
+ return {availability:rows,roster:auditors,planning:slots,targets:docs,issues:[...problems.values()]};
+}
+
+const sourceNames=['availability','roster','planning','targets'];
+const fields=['items','captureId','complete','stale','versionBefore','versionAfter','rowCount'];
+const token=x=>typeof x==='string'&&x.length>0&&x.length<=512&&x===x.trim();
+/** Existing adapters return no consistent snapshot/version metadata. */
+export function unverifiedAvailabilityCapture20(items){
+ if(!Array.isArray(items))throw Error('CAPTURE_ITEMS_INVALID');
+ return {items,captureId:null,complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:items.length};
+}
+export function prepareAvailabilityDefaultsCapture20(input){
+ const issues=[],raw={},evidence={};let sharedId=null;
+ for(const name of sourceNames){
+  const source=input?.[name];
+  if(!plain(source)||Object.keys(source).length!==fields.length||fields.some(k=>!Object.hasOwn(source,k))||
+     !Array.isArray(source.items))throw Error('SOURCE_CAPTURE_ENVELOPE_INVALID');
+  raw[name]=source.items;
+  const valid=token(source.captureId)&&source.complete===true&&source.stale===false&&
+   token(source.versionBefore)&&source.versionBefore===source.versionAfter&&
+   Number.isSafeInteger(source.rowCount)&&source.rowCount===source.items.length;
+  if(!valid)issues.push({code:'SOURCE_EVIDENCE_INVALID',source:name});
+  if(token(source.captureId)){
+   if(sharedId===null)sharedId=source.captureId;
+   else if(sharedId!==source.captureId)issues.push({code:'SOURCE_CAPTURE_ID_MISMATCH',source:name});
+  }
+  evidence[name]={captureId:source.captureId,complete:source.complete,stale:source.stale,
+   versionBefore:source.versionBefore,versionAfter:source.versionAfter,rowCount:source.rowCount};
+ }
+ const normalized=normalizeAvailabilityDefaultsCapture20(raw);
+ issues.push(...normalized.issues);
+ const sources={};
+ for(const name of sourceNames){
+  const source=evidence[name],items=normalized[name];
+  sources[name]={captureId:token(source.captureId)?source.captureId:null,complete:source.complete===true&&!issues.some(x=>x.source===name),
+   stale:source.stale===false?false:null,versionBefore:token(source.versionBefore)?source.versionBefore:null,
+   versionAfter:token(source.versionAfter)?source.versionAfter:null,rowCount:items.length,items};
+ }
+ return {sources,evidence,sharedId,issues};
 }

@@ -147,7 +147,7 @@ export function createAvailabilityWorkbookVersionReader20({spreadsheetId,getToke
  return async function readWorkbookVersion(){
   const token=await getToken();
   if(typeof token!=='string'||!token)throw Error('SHEET_VERSION_AUTH_UNAVAILABLE');
-  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(spreadsheetId)+'?fields=version';
+  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(spreadsheetId)+'?fields=version&supportsAllDrives=true';
   const response=await fetchImpl(url,{headers:{authorization:'Bearer '+token},cache:'no-store'});
   if(!response.ok)throw Error('SHEET_VERSION_READ_FAILED');
   const body=await response.json();

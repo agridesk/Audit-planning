@@ -123,7 +123,7 @@ versions=['194','194'];await assert.rejects(captureVersionedAvailabilitySheets20
 assert.equal(writes,0);
 let calls=0;
 const meta=createAvailabilityWorkbookVersionReader20({spreadsheetId:'sheet-test',getToken:async()=>'fake-token',fetchImpl:async(url,init)=>{
- calls++;assert.equal(url,'https://www.googleapis.com/drive/v3/files/sheet-test?fields=version');
+ calls++;assert.equal(url,'https://www.googleapis.com/drive/v3/files/sheet-test?fields=version&supportsAllDrives=true');
  assert.equal(init.headers.authorization,'Bearer fake-token');assert.equal(init.method,undefined);
  return {ok:true,json:async()=>({version:'12345678901234567890'})};
 }});

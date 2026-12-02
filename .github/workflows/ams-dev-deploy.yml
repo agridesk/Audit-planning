@@ -31,7 +31,7 @@ on:
         description: Single EXT release operation
         required: true
         type: choice
-        options: [deploy, preview, promote, source-check, rollback, logs, promote-ext-perf, rollback-ext-perf, promote-ext-perf2, rollback-ext-perf2, promote-planner-status, rollback-planner-status, promote-fs-availability, rollback-fs-availability]
+        options: [deploy, preview, promote, source-check, rollback, logs, promote-ext-perf, rollback-ext-perf, promote-ext-perf2, rollback-ext-perf2, promote-planner-status, rollback-planner-status, promote-fs-availability, rollback-fs-availability, availability-preview-candidate]
       revision:
         description: Candidate revision for preview or promotion
         required: false
@@ -46,6 +46,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  availability-preview-candidate:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'agridesk/Audit-planning' && github.ref == 'refs/heads/dev' && inputs.operation == 'availability-preview-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 083d715fa662b5b3fe0ef9943233431df8918540
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test exact candidate
+        working-directory: cloudrun/transport-proof
+        run: npm test > "$RUNNER_TEMP/availability-candidate-tests.log" 2>&1 || { tail -n 80 "$RUNNER_TEMP/availability-candidate-tests.log"; exit 1; }
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/510075419067/locations/global/workloadIdentityPools/ams-github-dev/providers/ams-github-dev
+          service_account: ams-github-dev-deploy@audit-management-system-dev.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Deploy exact candidate without traffic
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=083d715fa662b5b3fe0ef9943233431df8918540
+          test "$(git rev-parse HEAD)" = "$sha"
+          args=(--project=audit-management-system-dev --region=europe-west1 --quiet)
+          service=ams-fase12-dev
+          live=ams-fase12-dev-00447-rem
+          tag="availability-preview-083d715f-${GITHUB_RUN_ID}"
+          describe() { gcloud run services describe "$service" "${args[@]}" --format=json; }
+          traffic() { jq -c '[.status.traffic[] | select((.percent // 0) > 0) | {revisionName,percent}] | sort_by(.revisionName)'; }
+          current=$(describe)
+          jq -e --arg live "$live" '[.status.traffic[] | select((.percent // 0) > 0)] | length == 1 and .[0].revisionName == $live and .[0].percent == 100' <<<"$current" >/dev/null
+          jq -e '.spec.template.spec.serviceAccountName == "510075419067-compute@developer.gserviceaccount.com"' <<<"$current" >/dev/null
+          revision=$(gcloud run revisions describe "$live" "${args[@]}" --format=json)
+          jq -e '.spec.serviceAccountName == "510075419067-compute@developer.gserviceaccount.com"' <<<"$revision" >/dev/null
+          envmap='[.[]? | {key:.name,value:(.value // .valueFrom // null)}] | from_entries'
+          live_env=$(jq -cS ".spec.containers[0].env | $envmap" <<<"$revision")
+          template_env=$(jq -cS ".spec.template.spec.containers[0].env | $envmap" <<<"$current")
+          [[ "$live_env" == "$template_env" ]] || { echo '::error::Service template environment differs from live revision'; exit 1; }
+          jq -e '.AMS_RUNTIME_ENV == "DEV" and .AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED == "true" and .AMS_DEV_ATOMIC_RECOVERY_STARTUP_ENABLED != "true" and .AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED != "true"' <<<"$live_env" >/dev/null
+          before=$(traffic <<<"$current")
+          gcloud run deploy "$service" "${args[@]}" --source=cloudrun/transport-proof --no-traffic --tag="$tag" \
+            --update-labels="commit-sha=$sha,availability=readonly-preview"
+          current=$(describe)
+          [[ "$(traffic <<<"$current")" == "$before" ]] || { echo '::error::Regular traffic changed'; exit 1; }
+          candidate=$(jq -er --arg tag "$tag" '.status.traffic[] | select(.tag == $tag and (.percent // 0) == 0) | .revisionName' <<<"$current")
+          url=$(jq -er --arg tag "$tag" '.status.traffic[] | select(.tag == $tag and (.percent // 0) == 0) | .url' <<<"$current")
+          candidate_json=$(gcloud run revisions describe "$candidate" "${args[@]}" --format=json)
+          jq -e --arg sha "$sha" '.metadata.labels["commit-sha"] == $sha and .spec.serviceAccountName == "510075419067-compute@developer.gserviceaccount.com" and any(.status.conditions[]?; .type == "Ready" and .status == "True")' <<<"$candidate_json" >/dev/null
+          [[ "$(jq -cS ".spec.containers[0].env | $envmap" <<<"$candidate_json")" == "$live_env" ]] || { echo '::error::Candidate environment differs from live revision'; exit 1; }
+          code=$(curl --silent --output /dev/null --max-time 30 --write-out '%{http_code}' "$url/api/v1/build")
+          [[ "$code" =~ ^(200|302|303|401|403)$ ]] || { echo "::error::Candidate smoke HTTP $code"; exit 1; }
+          [[ "$(traffic <<<"$(describe)")" == "$before" ]] || { echo '::error::Regular traffic changed'; exit 1; }
+          printf 'Candidate: %s\nCommit: %s\nRegular traffic: unchanged\nPreview: disabled\nSmoke HTTP: %s\n' "$candidate" "$sha" "$code" | tee -a "$GITHUB_STEP_SUMMARY"
   deploy:
     if: github.event_name == 'push' && github.repository == 'agridesk/Audit-planning' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
@@ -124,7 +180,7 @@ jobs:
           done
 
   release:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'agridesk/Audit-planning' && github.ref == 'refs/heads/dev' && inputs.operation != 'source-check' && inputs.operation != 'logs'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'agridesk/Audit-planning' && github.ref == 'refs/heads/dev' && inputs.operation != 'source-check' && inputs.operation != 'logs' && inputs.operation != 'availability-preview-candidate'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

@@ -26,6 +26,14 @@ volledige matrix wordt ook gebruikt voor gerelateerde audits en rotatie, terwijl
 de bestaande Grid-versiescan geen complete consistente momentopname garandeert;
 de commit-CAS dekt alleen de doelaudit, niet de overige gevalideerde rijen.
 
+Lokale Grid-referentiecorrectie: bij expliciet ingeschakelde DEV-vlag
+AMS_DEV_FIRESTORE_REFERENCE_READ_ENABLED bewaart de referentieprojectie de
+Sheets-rijposities en bereikgrenzen; ontbrekende, stale of onvolledige bronnen
+stoppen de Grid-read zonder Sheets-fallback. De Grid-vlag en beschikbare
+Firestore-planningsbron blijven vereist. Met de referentievlag uit blijft het
+bestaande Grid-only/Sheets-fallbackgedrag behouden. Geen live activatie;
+referentiepariteit en afdwingbare writer-fencing blijven vereist.
+
 Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
 AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;
 FIRESTORE vereist DEV, ams-fase12-dev, atomic planning, afzonderlijke RESEND_API_KEY,

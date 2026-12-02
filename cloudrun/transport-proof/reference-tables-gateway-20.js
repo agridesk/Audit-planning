@@ -7,13 +7,14 @@
  *  3. read the touched rows back from Sheets and align Firestore to Sheets' rendering of exactly
  *     those rows (dates, locale numbers, formulas), so both stay value-identical.
  * A Sheets failure reverts the Firestore commit. Anything that cannot be proven consistent marks
- * the table stale, after which readers refuse Firestore and fall back to Sheets.
+ * the table stale, after which readers refuse Firestore.
  * Writes that cannot be translated safely (deletes, clears, formulas in structural writes, key
  * changes, row clears, header renames) fail closed before anything is written.
  * The optional read facade serves UNFORMATTED_VALUE/FORMATTED_STRING value reads of these tabs
  * from Firestore, positionally identical to the Sheets response.
  */
-import {REFERENCE_TABLES_20,referenceKeyIndex20,referenceKeyValid20,referenceRowBlank20,referenceTrimRow20} from './reference-tables-firestore-20.js';
+import {REFERENCE_TABLES_20,referenceKeyIndex20,referenceKeyValid20,referenceRowBlank20,referenceTrimRow20,referenceRangeValues20} from './reference-tables-firestore-20.js';
+export {referenceRangeValues20} from './reference-tables-firestore-20.js';
 
 const ORIGIN='https://sheets.googleapis.com';
 export const REFERENCE_GATEWAY_MAX_COLUMNS_20=52; // A:AZ, the width migrated and verified.
@@ -195,20 +196,6 @@ export function applyReferenceWrite20(table,snapshot,items){
  }
  return {table,puts,before,headers,headersChanged:!sameCells(headers,snapshot.headers),headerTouched,
   rowCount:snapshot.rows.length+puts.filter(p=>p.create).length,touchedRows:[...draft.keys()].sort((a,b)=>a-b),appended};
-}
-
-/** Pure: Sheets-identical values for a range read (blank rows inside as [], trailing blanks trimmed). */
-export function referenceRangeValues20({headers,rows},p){
- const endCol=Math.min(p.endCol??MAX_COLS,MAX_COLS),out=[];
- const all=[[0,headers],...rows.map(r=>[r.rowIndex,r.cells])]
-  .filter(([i])=>i>=p.startRow&&(p.endRow===null||i<p.endRow)).sort((a,b)=>a[0]-b[0]);
- for(const [i,cells] of all){
-  const slice=referenceTrimRow20((cells||[]).slice(p.startCol,endCol));
-  if(!slice.length)continue;
-  while(out.length<i-p.startRow)out.push([]);
-  out[i-p.startRow]=slice;
- }
- return out;
 }
 
 export function createPlanningPreflightReferenceSource20(read){

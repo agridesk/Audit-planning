@@ -263,7 +263,7 @@ async function getPlanningManagerRoster(targetUid){
 const gridFirestoreReadEnabled=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&
  process.env.AMS_DEV_FIRESTORE_GRID_READ_ENABLED==='true'&&Boolean(planningAtomicStore);
 if(gridFirestoreReadEnabled)setFirestoreGridAuditSource20(createVersionedPlanningAuditSource20(planningAtomicStore));
-// Reference tables for the Grid from Firestore (only together with the Grid flag); r4 falls back to Sheets on error.
+// Reference tables for the Grid from Firestore (only together with the Grid flag); r4 fails closed on error.
 const gridReferenceFirestoreReadEnabled=gridFirestoreReadEnabled&&process.env.AMS_DEV_FIRESTORE_REFERENCE_READ_ENABLED==='true';
 if(gridReferenceFirestoreReadEnabled)setFirestoreGridReferenceSource20(createGridReferenceSource20(createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken}))));
 if(runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&planningAtomicEnabled&&

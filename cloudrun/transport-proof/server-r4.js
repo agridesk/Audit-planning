@@ -977,17 +977,22 @@ function managerGridSnapshotRequested20(req,role){
   role==='manager'&&sessionConfigured()&&clean(req.headers['x-ams-r9-grid-snapshot'])==='1'&&
   safeEq(clean(req.headers['x-ams-internal-secret']),SESSION_SECRET);
 }
-// Grid rows come from Firestore only when r15 registered a source (DEV flag); any failure falls back to Sheets.
+// The optional Firestore reference source is strict; grid-only failures retain the Sheets fallback.
 async function managerGridSources20(loaded){
+ const strictReferences=!loaded&&process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev'&&
+  process.env.AMS_DEV_FIRESTORE_REFERENCE_READ_ENABLED==='true';
  const source=loaded?null:firestoreGridAuditSource20();
+ if(strictReferences&&!source)throw Error('GRID_FIRESTORE_SOURCE_REQUIRED');
  if(source){
   try{
    const t0=Date.now(),timed=p=>p.then(v=>[v,Date.now()-t0]);
-   const referenceSource=firestoreGridReferenceSource20(),[[rest,sheetsMs],[records,firestoreMs]]=await Promise.all([timed(referenceSource?referenceSource():sheetsBatchGet(['Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256'])),timed(source())]);
+   const referenceSource=firestoreGridReferenceSource20();
+   if(strictReferences&&!referenceSource)throw Error('GRID_REFERENCE_SOURCE_REQUIRED');
+   const [[rest,sheetsMs],[records,firestoreMs]]=await Promise.all([timed(referenceSource?referenceSource():sheetsBatchGet(['Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256'])),timed(source())]);
    const t1=Date.now(),planning=buildPlanningValuesFromAudits20(records);
-   if(!Array.isArray(rest)||rest.length!==3)throw Error('GRID_REFERENCE_SOURCE_INCOMPLETE');
+   if(!Array.isArray(rest)||rest.length!==3||(strictReferences&&rest.some(x=>!Array.isArray(x?.values))))throw Error('GRID_REFERENCE_SOURCE_INCOMPLETE');
    return {vr:[{values:planning},...rest],gridSource:'FIRESTORE',gridTimings:{sheetsMs,firestoreMs,projectMs:Date.now()-t1,records:records.length,referenceSource:referenceSource?'FIRESTORE':'SHEETS'}};
-  }catch(e){console.warn('[AMS_GRID_FIRESTORE_FALLBACK]',clean(e?.message||'').slice(0,80));}
+  }catch(e){if(strictReferences)throw e;console.warn('[AMS_GRID_FIRESTORE_FALLBACK]',clean(e?.message||'').slice(0,80));}
  }
  const t0=Date.now();
  return {vr:loaded||await sheetsBatchGet(['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256']),gridSource:source?'SHEETS_FALLBACK':'SHEETS',gridTimings:loaded?null:{sheetsMs:Date.now()-t0}};

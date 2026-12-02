@@ -3,7 +3,7 @@
  * meta document per table holding the header row and a revision. Readers validate
  * the cache on the meta revision, so a warm read is a single document GET.
  * Every future writer MUST change rows and bump the meta revision in one commit.
- * A meta document flagged stale is never served; readers fall back to Sheets.
+ * A meta document flagged stale is never served; callers choose their error policy.
  */
 import {createHash} from 'node:crypto';
 
@@ -78,6 +78,19 @@ export function planReferenceTable20(table,values){
 export function referenceMatrix20({headers,rows},{maxCols=Infinity,maxRows=Infinity}={}){
  const cut=row=>trimRow(row.slice(0,maxCols));
  return [cut(headers),...[...rows].sort((a,b)=>a.rowIndex-b.rowIndex).map(r=>cut(r.cells))].slice(0,maxRows);
+}
+
+export function referenceRangeValues20({headers,rows},p){
+ const endCol=Math.min(p.endCol??52,52),out=[];
+ const all=[[0,headers],...rows.map(r=>[r.rowIndex,r.cells])]
+  .filter(([i])=>i>=p.startRow&&(p.endRow===null||i<p.endRow)).sort((a,b)=>a[0]-b[0]);
+ for(const [i,cells] of all){
+  const slice=trimRow((cells||[]).slice(p.startCol,endCol));
+  if(!slice.length)continue;
+  while(out.length<i-p.startRow)out.push([]);
+  out[i-p.startRow]=slice;
+ }
+ return out;
 }
 
 /** Pure: exact parity between Sheets values and the Firestore-backed matrix (blank rows ignored). */
@@ -192,10 +205,15 @@ export function createVersionedReferenceTableReader20(store){
   const meta=await store.readMeta(table);
   if(!meta)throw Error('REFERENCE_TABLE_NOT_MIGRATED');
   if(meta.stale)throw Error('REFERENCE_TABLE_STALE');
+  if(!Number.isSafeInteger(meta.revision)||meta.revision<1||typeof meta.updateTime!=='string'||!meta.updateTime||
+     !Number.isSafeInteger(meta.rowCount)||meta.rowCount<0||!Array.isArray(meta.headers)||!meta.headers.length)
+   throw Error('REFERENCE_TABLE_META_INVALID');
   const hit=cache.get(table);
   if(hit&&hit.revision===meta.revision&&hit.updateTime===meta.updateTime)return hit.value;
   const loaded=await store.readTable(table);
-  if(!loaded||loaded.meta.revision!==meta.revision||loaded.meta.updateTime!==meta.updateTime)throw Error('REFERENCE_TABLE_CHANGED_DURING_READ');
+  if(!loaded?.meta||loaded.meta.revision!==meta.revision||loaded.meta.updateTime!==meta.updateTime)throw Error('REFERENCE_TABLE_CHANGED_DURING_READ');
+  if(!Array.isArray(loaded.headers)||!Array.isArray(loaded.rows)||loaded.rows.length!==meta.rowCount||
+     JSON.stringify(loaded.headers)!==JSON.stringify(meta.headers))throw Error('REFERENCE_TABLE_INCOMPLETE');
   const value=deepFreeze({headers:loaded.headers,rows:loaded.rows});
   cache.set(table,{revision:meta.revision,updateTime:meta.updateTime,value});
   return value;
@@ -207,10 +225,15 @@ export function createGridReferenceSource20(read){
  if(typeof read!=='function')throw Error('REFERENCE_GRID_SOURCE_INVALID');
  return async()=>{
   const [scopes,companies,auditors]=await Promise.all(['config_scopes','companies','auditors'].map(read));
-  return [
-   {values:referenceMatrix20(scopes,{maxCols:26,maxRows:128})},
-   {values:referenceMatrix20(companies,{maxCols:52,maxRows:1024})},
-   {values:referenceMatrix20(auditors,{maxCols:26,maxRows:256})}
-  ];
+  return [scopes,companies,auditors].map((table,i)=>{
+   if(!Array.isArray(table?.headers)||!table.headers.length||!Array.isArray(table.rows))throw Error('GRID_REFERENCE_SOURCE_INCOMPLETE');
+   const seen=new Set();
+   for(const row of table.rows){
+    if(!Number.isSafeInteger(row?.rowIndex)||row.rowIndex<1||seen.has(row.rowIndex)||!Array.isArray(row.cells))
+     throw Error('GRID_REFERENCE_SOURCE_INCOMPLETE');
+    seen.add(row.rowIndex);
+   }
+   return {values:referenceRangeValues20(table,{startRow:0,startCol:0,endRow:[128,1024,256][i],endCol:[26,52,26][i]})};
+  });
  };
 }

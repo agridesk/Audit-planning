@@ -93,4 +93,16 @@ const grid=createGridReferenceSource20(async t=>({headers:wide,rows:[{key:t,rowI
 const [scopes,companies,auditors]=await grid();
 assert.equal(scopes.values[1][0],'config_scopes');assert.equal(companies.values[1][0],'companies');assert.equal(auditors.values[1][0],'auditors');
 assert.equal(scopes.values[0].length,26);assert.equal(companies.values[0].length,52);assert.equal(auditors.values[0].length,26);
+const bounds={config_scopes:128,companies:1024,auditors:256};
+const sparse=await createGridReferenceSource20(async t=>({headers:['K'],rows:[
+ {rowIndex:2,cells:['inside']},{rowIndex:bounds[t]-1,cells:['last']},{rowIndex:bounds[t],cells:['outside']}
+]}))();
+for(let i=0;i<3;i++){
+ const bound=Object.values(bounds)[i],values=sparse[i].values;
+ assert.deepEqual(values.slice(0,3),[['K'],[],['inside']]);
+ assert.equal(values.length,bound);assert.deepEqual(values[bound-1],['last']);
+ assert.equal(values.some(row=>row[0]==='outside'),false);
+}
+await assert.rejects(createGridReferenceSource20(async()=>({headers:['K'],rows:[{rowIndex:1,cells:['x']},{rowIndex:1,cells:['y']}]}))(),/GRID_REFERENCE_SOURCE_INCOMPLETE/);
+await assert.rejects(createVersionedReferenceTableReader20({readMeta:async()=>({revision:1,updateTime:'u',rowCount:1,headers:['K']}),readTable:async()=>({meta:{revision:1,updateTime:'u'},headers:['K'],rows:[]})})('auditors'),/REFERENCE_TABLE_INCOMPLETE/);
 console.log('reference-tables-firestore-20-test: ok');

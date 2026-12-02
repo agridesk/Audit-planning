@@ -87,6 +87,7 @@ import {createPlanningOverlayService} from './availability-planning-overlay-serv
 import {createPlanningReadCache} from './availability-planning-read-cache-20.js';
 import {planLegacyHardMigration} from './availability-legacy-hard-migration-plan-20.js';
 import {migrateLegacyHardHistory} from './availability-hard-history-migration-20.js';
+import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-preview-route-20.js';
 
 const port=Number(process.env.PORT||8080);
 const innerPort=port+1;
@@ -325,6 +326,34 @@ async function readPlanningRows(){
  if(!Array.isArray(rows)||rows.length===0||rows.length>=2000)throw Error('CANONICAL_PLANNING_INCOMPLETE');
  return rows;
 }
+async function readAvailabilityPreviewSheet20(range,limit){
+ const url='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(spreadsheet)+'/values/'+encodeURIComponent(range);
+ const response=await fetch(url,{headers:{authorization:'Bearer '+await getToken()},cache:'no-store'});
+ if(!response.ok)throw Error('AVAILABILITY_PREVIEW_SHEETS_READ_'+response.status);
+ const rows=(await response.json()).values;
+ if(!Array.isArray(rows)||!rows.length||rows.length>=limit)throw Error('AVAILABILITY_PREVIEW_SHEETS_INCOMPLETE');
+ return rows;
+}
+const availabilityDefaultsPreview20=createAvailabilityDefaultsPreviewRoute20({
+ isDev:runtime.isDev,projectId:project,env:process.env,resolveIdentity:session,
+ readAvailability:()=>readAvailabilityPreviewSheet20("'Auditor Availability'!A1:AZ2000",2000),
+ readRoster:()=>readAvailabilityPreviewSheet20("'Auditors'!A1:AZ500",500),
+ readPlanning:async()=>{
+  if(!planningAtomicStore)throw Error('AVAILABILITY_PREVIEW_PLANNING_STORE_DISABLED');
+  return listAllPlanningAudits20(planningAtomicStore,{maxPages:10,pageSize:200});
+ },
+ readTargets:async()=>{
+  const docs=[],tokens=new Set();let pageToken='';
+  for(let page=0;page<10;page++){
+   const result=await adapter.listPage({pageSize:200,pageToken});
+   docs.push(...result.documents.map(x=>x.document));
+   if(!result.nextPageToken)return docs;
+   if(tokens.has(result.nextPageToken))throw Error('AVAILABILITY_PREVIEW_TARGET_TOKEN_REPEATED');
+   tokens.add(result.nextPageToken);pageToken=result.nextPageToken;
+  }
+  throw Error('AVAILABILITY_PREVIEW_TARGET_SCAN_TRUNCATED');
+ }
+});
 async function verifyUncertainPlanningLeaseInSheets(lease){
  if(!lease||!['UNCERTAIN',undefined,'ACTIVE'].includes(lease.state)||!lease.auditId||!lease.auditorEmail||!Array.isArray(lease.plannedBlocks)||!lease.plannedBlocks.length)return false;
  const planning=await readPlanningRows(),head=planning[0].map(x=>String(x||'').trim());
@@ -1071,7 +1100,7 @@ async function legacyAvailabilityDiagnostic(req,res){
  const at=name=>headers.indexOf(name);
  const statusCols=[at('Status_1'),at('Status_2')].filter(i=>i>=0);
  const availableCol=at('Available'),dateCol=at('Date'),emailCol=at('Auditor_Email');
- const migrationPlan=planLegacyHardMigration({rows,roster:await getRoster(),verifiedEmailAliases:[{oldEmail:'romboutsrwj@gmail.com',newEmail:'info@agridesk.com',uid:'7ab11689-692c-4aa9-8056-c106f249bdae'}]});
+ const migrationPlan=planLegacyHardMigration({rows,roster:await getRoster()});
  const counts={recurringDefault:0,weekendDefault:0,manualHardCandidate:0,manualAmbiguous:0,occupancy:0,unclassified:0};
  const statusCounts={};const candidates=[];
  for(let n=1;n<rows.length;n++){
@@ -1102,7 +1131,7 @@ async function legacyHardMigration(req,res){
  if(!source.ok)throw Error('LEGACY_AVAILABILITY_READ_'+source.status);
  const rows=(await source.json()).values||[];
  if(rows.length>=2000)throw Error('LEGACY_AVAILABILITY_SCAN_LIMIT');
- const plan=planLegacyHardMigration({rows,roster:await getRoster(),verifiedEmailAliases:[{oldEmail:'romboutsrwj@gmail.com',newEmail:'info@agridesk.com',uid:'7ab11689-692c-4aa9-8056-c106f249bdae'}]});
+ const plan=planLegacyHardMigration({rows,roster:await getRoster()});
  if(req.method==='GET'){
   const result=await migrateLegacyHardHistory({plan,adapter,dryRun:true});
   res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
@@ -2066,6 +2095,9 @@ http.createServer(async(req,res)=>{
   if(extPreview&&!extPreviewRequestAllowed20({method:req.method,path:u.pathname,env:process.env})){
    res.writeHead(423,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-ams-preview':'READ_ONLY'});
    res.end(JSON.stringify({ok:false,code:'AMS_EXT_PREVIEW_READ_ONLY',message:'EXT preview: write and unverified routes are disabled'}));return;
+  }
+  if(u.pathname==='/api/v1/manager/availability-defaults-migration-preview'){
+   await availabilityDefaultsPreview20(req,res);return;
   }
   if(req.method==='POST'&&planningAtomicLifecycle&&u.pathname==='/api/v1/auditor/action'){
    const host=String(req.headers.host||'').toLowerCase();

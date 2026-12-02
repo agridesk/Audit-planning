@@ -1,0 +1,53 @@
+/** DEV-only read-only migration diagnostics. Current sources have no complete
+ * cross-writer fence/version contract; never infer one from flags or read hashes. */
+import {planAvailabilityDefaultsMigration20} from './availability-defaults-migration-preview-20.js';
+
+const names=['availability','roster','planning','targets'];
+const maxItems={availability:1999,roster:499,planning:2000,targets:2000};
+const jsonHeaders={'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'};
+function send(res,status,body){res.writeHead(status,jsonHeaders);res.end(JSON.stringify(body));}
+
+export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={},resolveIdentity,readAvailability,readRoster,readPlanning,readTargets,now=()=>new Date()}={}){
+ const enabled=isDev===true&&projectId==='audit-management-system-dev'&&env.K_SERVICE==='ams-fase12-dev'&&
+  env.AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED==='true';
+ const readers={availability:readAvailability,roster:readRoster,planning:readPlanning,targets:readTargets};
+ if(enabled&&(typeof resolveIdentity!=='function'||typeof now!=='function'||names.some(k=>typeof readers[k]!=='function')))
+  throw Error('AVAILABILITY_PREVIEW_CONFIGURATION_INVALID');
+ return async function(req,res){
+  if(!enabled){send(res,404,{error:'AVAILABILITY_PREVIEW_DISABLED'});return;}
+  if(req.method!=='GET'){send(res,405,{error:'METHOD_NOT_ALLOWED'});return;}
+  if(new URL(req.url||'/','http://localhost').search){send(res,400,{error:'AVAILABILITY_PREVIEW_PARAMETERS_NOT_ALLOWED'});return;}
+  const actor=await resolveIdentity(req);
+  if(!actor||actor.role!=='manager'||!actor.auditorId){send(res,actor?403:401,{error:'MANAGER_SESSION_REQUIRED'});return;}
+  const captures=await Promise.all(names.map(async name=>{
+   try{
+    const items=await readers[name]();
+    if(!Array.isArray(items)||items.length>maxItems[name]||Buffer.byteLength(JSON.stringify(items),'utf8')>2*1024*1024)
+     return {invalid:true,source:name};
+    // None of these adapters provides a consistent cross-source snapshot token.
+    return {captureId:'unverified',complete:false,stale:null,versionBefore:null,versionAfter:null,rowCount:items.length,items};
+   }catch(error){
+    console.error('[AVAILABILITY_PREVIEW_CAPTURE]',name+'_READ_FAILED');
+    return {readFailed:true,source:name};
+   }
+  }));
+  const failed=captures.filter(x=>x.readFailed);
+  if(failed.length){
+   send(res,503,{readOnly:true,blocked:true,writeApplied:false,documents:[],
+    issues:failed.map(x=>({code:'SOURCE_READ_FAILED',source:x.source}))});return;
+  }
+  const invalid=captures.filter(x=>x.invalid);
+  if(invalid.length){
+   send(res,409,{readOnly:true,blocked:true,writeApplied:false,documents:[],
+    issues:invalid.map(x=>({code:'SOURCE_CAPTURE_INCOMPLETE',source:x.source}))});return;
+  }
+  const plan=planAvailabilityDefaultsMigration20({
+   capture:{id:'unverified',writerFenceVerified:false},availability:captures[0],roster:captures[1],planning:captures[2],targets:captures[3],
+   epoch:'',now:now().toISOString()
+  });
+  if(!plan.blocked||plan.documents.length)throw Error('AVAILABILITY_PREVIEW_UNVERIFIED_RESULT');
+  // Return only static diagnostic codes and source names; never raw records.
+  send(res,409,{readOnly:true,blocked:true,writeApplied:false,classificationAvailable:false,documents:[],
+   issues:[{code:'WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'},...plan.issues.filter(x=>x.code==='SOURCE_SNAPSHOT_INVALID').map(x=>({code:x.code,source:x.source}))]});
+ };
+}

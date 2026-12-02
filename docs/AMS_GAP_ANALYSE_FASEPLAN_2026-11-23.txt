@@ -64,6 +64,16 @@ worden teruggedraaid; auditrijen blokkeren zolang reconcile de canonical
 planningbezetting niet transactioneel beschermt. Ongedeclareerde recurring- of
 bestaande targetdata, dubbele dagen/slots en onbekende vormen blokkeren eveneens.
 
+Een lokale read-only DEV-managerroute voor deze preview staat standaard uit
+(AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED) en leest begrensde bronnen.
+Er is nog geen bewijscontract voor volledige writer-fencing of consistente
+bronversies: de route retourneert daarom uitsluitend een geblokkeerde diagnose
+zonder documenten of persoonsgegevens. Bronfouten blijven expliciet. De ruwe
+captures zijn nog niet genormaliseerd tot een bewezen planner-invoer; de route
+is geen werkende migratie of activatiebewijs en heeft geen apply-functionaliteit.
+De legacy HARD-historyplanner gebruikt uitsluitend geldige Auditor_UID's van
+actieve auditoren; e-mail of aliassen kunnen geen identiteit meer oplossen.
+
 Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
 AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;
 FIRESTORE vereist DEV, ams-fase12-dev, atomic planning, afzonderlijke RESEND_API_KEY,

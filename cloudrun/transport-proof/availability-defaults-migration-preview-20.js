@@ -58,7 +58,9 @@ export function planAvailabilityDefaultsMigration20(input={}){
      !Array.isArray(s.items)||!Number.isSafeInteger(s.rowCount)||s.rowCount<0||s.rowCount!==s.items.length)
    issue('SOURCE_SNAPSHOT_INVALID',{source:name});
  }
- if(issues.length)return result([]);
+ // Evidence failures still block every proposal, but structurally readable
+ // captures can provide explicitly unverified diagnostic classifications.
+ if(Object.values(sources).some(s=>!Array.isArray(s?.items)))return result([]);
  if(!roster.items.length||!availability.items.length)issue('SOURCE_DATA_EMPTY');
 
  const auditors=new Map(),documents=new Map(),slots=new Map(),usedSlots=new Set(),days=new Set();

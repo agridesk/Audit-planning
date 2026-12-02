@@ -71,6 +71,21 @@ for(const change of [
  const x=input();change(x);const result=planAvailabilityDefaultsMigration20(x);
  assert(result.blocked);assert.deepEqual(result.documents,[]);
 }
+const unfenced=input();unfenced.capture.writerFenceVerified=false;
+unfenced.availability.items.push(row('uid-1','2026-12-15','NO','MANUAL_AUDITOR_BLOCKED_SOFT',{Status_2:'USER_MANUAL'}));
+unfenced.availability.rowCount++;
+const diagnostic=planAvailabilityDefaultsMigration20(unfenced);
+assert(diagnostic.blocked);assert.deepEqual(diagnostic.documents,[]);
+assert.equal(diagnostic.counts.generated,3);assert.equal(diagnostic.counts.manualSoft,1);
+assert(diagnostic.issues.some(x=>x.code==='CAPTURE_OR_CONFIG_UNVERIFIED'));
+assert(diagnostic.issues.some(x=>x.code==='MANUAL_SOFT_MUTATION_UNMAPPED'));
+const incomplete=input();incomplete.planning.stale=true;
+incomplete.planning.items.push({auditorId:'uid-1',auditId:'missing-row',date:'2026-12-16',start:'09:00',end:'12:00',state:'COMMITTED'});
+incomplete.planning.rowCount++;
+const staleDiagnostic=planAvailabilityDefaultsMigration20(incomplete);
+assert.deepEqual(staleDiagnostic.documents,[]);
+assert(staleDiagnostic.issues.some(x=>x.code==='SOURCE_SNAPSHOT_INVALID'));
+assert(staleDiagnostic.issues.some(x=>x.code==='CANONICAL_SLOT_WITHOUT_LEGACY_ROW'));
 const duplicate=input();duplicate.availability.items.push({...duplicate.availability.items[0]});duplicate.availability.rowCount++;
 assert(planAvailabilityDefaultsMigration20(duplicate).issues.some(x=>x.code==='LEGACY_DUPLICATE_AUDITOR_DATE'));
 const unknown=input();unknown.availability.items[0].Unexpected='not understood';

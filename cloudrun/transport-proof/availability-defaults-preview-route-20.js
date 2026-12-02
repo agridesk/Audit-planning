@@ -45,9 +45,18 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
   const {issues,...sources}=normalized;
   const plan=planAvailabilityDefaultsMigration20({capture:{id:null,writerFenceVerified:false},...sources,epoch:'',now:now().toISOString()});
   if(!plan.blocked||plan.documents.length)throw Error('AVAILABILITY_PREVIEW_UNVERIFIED_RESULT');
-  // Return only static diagnostic codes and source names; never raw records.
+  const plannerIssues=new Map();
+  for(const item of plan.issues){
+   if(item.code==='CAPTURE_OR_CONFIG_UNVERIFIED'||item.code==='SOURCE_SNAPSHOT_INVALID')continue;
+   const code=item.code;
+   if(typeof code!=='string'||!/^[A-Z0-9_]+$/.test(code))throw Error('AVAILABILITY_PREVIEW_DIAGNOSTIC_INVALID');
+   plannerIssues.set(code,(plannerIssues.get(code)||0)+1);
+  }
+  // Return only aggregate diagnostics; source records, identifiers and digest stay private.
   send(res,409,{readOnly:true,blocked:true,writeApplied:false,classificationAvailable:false,documents:[],
    normalizedCounts:Object.fromEntries(names.map(name=>[name,sources[name].rowCount])),
-   issues:[{code:'WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'},...plan.issues.filter(x=>x.code==='SOURCE_SNAPSHOT_INVALID').map(x=>({code:x.code,source:x.source})),...issues]});
+   unverifiedClassificationCounts:plan.counts,
+   issues:[{code:'WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'},...plan.issues.filter(x=>x.code==='SOURCE_SNAPSHOT_INVALID').map(x=>({code:x.code,source:x.source})),...issues,
+    ...[...plannerIssues].map(([code,count])=>({code,count,stage:'planner'}))]});
  };
 }

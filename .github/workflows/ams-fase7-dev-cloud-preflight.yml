@@ -32,8 +32,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 863ecd59ee60661442fc569ece8fdbf196cd123a
+          path: candidate
+          persist-credentials: false
       - name: Test probe
-        run: node --test .github/scripts/ams-dev-availability-access-probe.test.mjs
+        run: node --test .github/scripts/ams-dev-availability-access-probe.test.mjs .github/scripts/ams-dev-availability-capture-probe.test.mjs
       - id: auth
         uses: google-github-actions/auth@v3
         with:
@@ -53,6 +58,7 @@ jobs:
             jq -er '[.spec.containers[0].env[]? | select(.name=="AMS_SSOT_SPREADSHEET_ID" or .name=="DEV_SSOT_SPREADSHEET_ID") | .value][0]')
           echo "::add-mask::$sid"
           AMS_DEV_SHEET_ID="$sid" node .github/scripts/ams-dev-availability-access-probe.mjs
+          AMS_DEV_SHEET_ID="$sid" CANDIDATE_DIR="$GITHUB_WORKSPACE/candidate" node .github/scripts/ams-dev-availability-capture-probe.mjs
   dev-readonly-preflight:
     if: github.event_name != 'workflow_dispatch' || inputs.operation != 'availability-access-probe'
     runs-on: ubuntu-latest

@@ -76,6 +76,7 @@ const decodeDoc=raw=>{
  if(paths?.size)throw Error('PLANNING_FIRESTORE_CODEC_CORRUPT');
  return {value,updateTime:raw.updateTime,createTime:raw.createTime};
 };
+export {decodeDoc as decodePlanningFirestoreDocument20};
 const time=x=>{if(!/^\d\d:\d\d$/.test(str(x)))throw Error('PLANNING_TIME_INVALID');const [h,m]=x.split(':').map(Number);const n=h*60+m;if(h>23||m>59||n%15)throw Error('PLANNING_TIME_INVALID');return n;};
 function claimsFor(blocks,auditorId){
  if(!Array.isArray(blocks)||blocks.length>50)throw Error('PLANNING_CLAIMS_INVALID');

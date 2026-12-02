@@ -25,6 +25,7 @@ function decodeValue(v){
  if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decodeValue(x)]));
  throw Error('UNSUPPORTED_FIRESTORE_VALUE');
 }
+export {decodeValue as decodeAvailabilityFirestoreValue20};
 function validId(s){return typeof s==='string'&&s.length>0&&s.length<=200&&!s.includes('/')&&s!=='.'&&s!=='..';}
 export function createFirestoreAvailabilityAdapter({projectId,databaseId='(default)',collection='ams_availability_20_dev',getToken,fetchImpl=fetch,defaultsEnabled=false}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||''))throw Error('INVALID_PROJECT_ID');

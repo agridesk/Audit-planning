@@ -40,6 +40,18 @@ jobs:
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/spreadsheets.readonly
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Probe availability access as DEV runtime identity
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/sheets-429-retry'
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.google_auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          service=$(gcloud run services describe ams-fase12-dev --project=audit-management-system-dev --region=europe-west1 --format=json)
+          revision=$(jq -er '[.status.traffic[] | select((.percent // 0) > 0)] | if length == 1 and .[0].percent == 100 then .[0].revisionName else error("unexpected traffic") end' <<<"$service")
+          sid=$(gcloud run revisions describe "$revision" --project=audit-management-system-dev --region=europe-west1 --format=json |
+            jq -er '[.spec.containers[0].env[]? | select(.name=="AMS_SSOT_SPREADSHEET_ID" or .name=="DEV_SSOT_SPREADSHEET_ID") | .value][0]')
+          echo "::add-mask::$sid"
+          AMS_DEV_SHEET_ID="$sid" node .github/scripts/ams-dev-availability-access-probe.mjs
       - name: Verify active GCP project
         run: |
           test "$(gcloud config get-value project)" = "audit-management-system-dev"

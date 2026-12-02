@@ -101,8 +101,8 @@ export function createAvailabilityDefaultsService20({env={},projectId,adapter,re
   }
   const next=structuredClone(doc),entries=[];
   for(const entry of doc.defaultsV1.entries){
-   if(!auditor?.eligible)continue;
    if(protectedDay(doc,entry.date)){entries.push(entry);desired.delete(entry.date);continue;}
+   if(!auditor?.eligible)continue;
    const day=(new Date(millis(entry.date)).getUTCDay()+6)%7;
    const status=desired.get(entry.date);
    if(!status&&day<5&&['DEFAULT_AUDITOR_BLOCKED_SOFT','CALENDAR'].includes(entry.status))continue;

@@ -13,7 +13,8 @@ const source=createDefaultsRosterSource20({
 });
 const base={auditorId:'uid-1',version:1,blocks:[
  {id:'manual',state:'SOFT',date:'2026-12-14',start:'08:00',end:'18:00'},
- {id:'audit',state:'PROVISIONAL',date:'2026-12-16',start:'09:00',end:'12:00'}
+ {id:'provisional',state:'PROVISIONAL',date:'2026-12-16',start:'09:00',end:'12:00'},
+ {id:'audit',state:'COMMITTED',date:'2026-12-18',start:'09:00',end:'12:00'}
 ],overrides:[{id:'yes',date:'2026-12-09',wholeDay:true}],baselineExceptions:[],baselineReleases:[],recurring:[],
  metadata:{changes:[],confirmation:{availabilityVersion:1}},defaultsV1:{complete:true,epoch:'migration-1',entries:[
  {date:'2026-11-25',status:'DEFAULT_AUDITOR_BLOCKED_SOFT',start:'08:00',end:'18:00'},
@@ -62,8 +63,11 @@ assert(legacy.some(x=>x.state==='SOFT'&&x.start==='00:00'&&x.end==='24:00'));
 rows[0].cells[3]='NO';meta={...meta,revision:2,updateTime:'roster-2'};
 stored.defaultsV1.entries.push({date:'2026-12-09',status:'CALENDAR',start:'08:00',end:'18:00'});
 stored.defaultsV1.entries.push({date:'2026-12-16',status:'DEFAULT_AUDITOR_BLOCKED_SOFT',start:'08:00',end:'18:00'});
+stored.defaultsV1.entries.push({date:'2026-12-14',status:'DEFAULT_AUDITOR_BLOCKED_SOFT',start:'08:00',end:'18:00'});
+stored.defaultsV1.entries.push({date:'2026-12-18',status:'CALENDAR',start:'08:00',end:'18:00'});
+stored.defaultsV1.entries.push({date:'2028-01-02',status:'DEFAULT_WEEKEND_SOFT',start:'08:00',end:'18:00'});
 await service.reconcile('uid-1');
-assert.equal(stored.defaultsV1.entries.length,0);
+assert.deepEqual(stored.defaultsV1.entries.map(x=>x.date),['2026-12-09','2026-12-14','2026-12-16','2026-12-18']);
 assert.deepEqual(stored.blocks,base.blocks);
 assert.deepEqual(stored.overrides,base.overrides);
 stored=structuredClone(base);race=true;

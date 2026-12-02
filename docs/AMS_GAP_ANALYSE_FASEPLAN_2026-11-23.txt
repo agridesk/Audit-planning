@@ -42,7 +42,9 @@ bevatten; ontbrekende metadata en onopgeloste recurringvoorkeuren blokkeren.
 De Auditors-meta moet volledige defaultsConfig20 bevatten met bewezen gelijke
 script- en spreadsheet-tijdzone. Reconcile werkt met dagelijkse 08:00-18:00
 defaults, bewaart afzonderlijke YES/manual/audit/provisional data, verwijdert
-alle generated defaults van niet-eligible UID's en corrigeert de UID/email-lus.
+onbeschermde generated defaults van niet-eligible UID's ongeacht datum en
+corrigeert de UID/email-lus. Ook bij die cleanup blijven dagen met YES, manual,
+audit of provisional records beschermd.
 De Firestore-transactie leest zowel Auditors-meta als availability en controleert
 versie en planninglease; gelijktijdige wijzigingen laten de commit falen.
 Dit is geen migratiebewijs of live workflow: complete legacy-provenance,
@@ -50,6 +52,17 @@ bronbevriezing/pariteit, gevalideerde tijdzone/config, runtimekoppeling en
 geautoriseerde activatie moeten nog afzonderlijk worden gerealiseerd. Bestaande
 runtimelezers gebruiken defaultsV1 nog niet; zij blijven ongewijzigd totdat een
 afzonderlijk afgeschermde leeskoppeling expliciet defaultsV1 aan de resolver geeft.
+
+Een afzonderlijke zuivere UID-only migratiepreview classificeert expliciete YES,
+herkenbare DEFAULT/CALENDAR, handmatige SOFT, audit/provisional/committed en
+rooster-weekdagen; zij retourneert geen voorstel zodra een issue aanwezig is.
+Voorstellen zijn uitsluitend mogelijk met complete, versievaste captures en een
+extern aangetoonde writer-freeze. De preview controleert zulke aangeleverde
+beweringen, maar bewijst de freeze of bronpariteit niet zelf en heeft geen apply.
+Handmatige SOFT blokkeert zolang de bestaande concrete-SOFT-mutatie niet kan
+worden teruggedraaid; auditrijen blokkeren zolang reconcile de canonical
+planningbezetting niet transactioneel beschermt. Ongedeclareerde recurring- of
+bestaande targetdata, dubbele dagen/slots en onbekende vormen blokkeren eveneens.
 
 Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
 AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;

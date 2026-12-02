@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {REFERENCE_TABLES_20,compareReferenceMatrix20,createReferenceTablesFirestoreStore20,createVersionedReferenceTableReader20,planReferenceTable20,referenceMatrix20} from './reference-tables-firestore-20.js';
-import {applyReferenceWrite20,createReferenceTablesGateway20,parseA1Range20,planReferenceWrite20,referenceRangeValues20} from './reference-tables-gateway-20.js';
+import {applyReferenceWrite20,createPlanningPreflightReferenceSource20,createReferenceTablesGateway20,parseA1Range20,planReferenceWrite20,referenceRangeValues20} from './reference-tables-gateway-20.js';
 
 // --- pure A1 parsing -------------------------------------------------------
 assert.deepEqual(parseA1Range20('Companies!E84'),{sheet:'Companies',startRow:83,startCol:4,endRow:84,endCol:5});
@@ -46,6 +46,22 @@ assert.deepEqual(applyReferenceWrite20('auditors',snap,cellsItem([{row:0,col:3,v
 assert.deepEqual(referenceRangeValues20(snap,parseA1Range20('Auditors!A1:B500')),[['Auditor UID','Email'],['U1','a@x'],[],['U2','b@x']]);
 assert.deepEqual(referenceRangeValues20(snap,parseA1Range20('Auditors!C4')),[['manager']]);
 assert.deepEqual(referenceRangeValues20(snap,parseA1Range20('Auditors!B3:C3')),[]);
+const sourceTables={
+ auditors:{headers:Array.from({length:53},(_,i)=>'H'+i),rows:[{rowIndex:2,cells:Array.from({length:53},(_,i)=>'V'+i)},{rowIndex:256,cells:['late']}]},
+ config_scopes:{headers:['Scope'],rows:[{rowIndex:2,cells:['S1']}]},
+ companies:{headers:['Company'],rows:[{rowIndex:2,cells:['C1']}]}
+};
+const preflightSource=createPlanningPreflightReferenceSource20(async name=>sourceTables[name]);
+const legacyBounds=await preflightSource({firestoreQualifications:false});
+assert.equal(legacyBounds[0].values[1].length,0);
+assert.equal(legacyBounds[0].values[2].length,26);
+assert.equal(legacyBounds[0].values.length,3);
+assert.deepEqual(legacyBounds[1].values,[['Scope'],[],['S1']]);
+assert.deepEqual(legacyBounds[2].values,[['Company'],[],['C1']]);
+const qualificationBounds=await preflightSource({firestoreQualifications:true});
+assert.equal(qualificationBounds[0].values[2].length,52);
+assert.deepEqual(qualificationBounds[0].values[256],['late']);
+await assert.rejects(createPlanningPreflightReferenceSource20(async()=>{throw Error('REFERENCE_TABLE_STALE');})(),/REFERENCE_TABLE_STALE/);
 
 // --- fakes ------------------------------------------------------------------
 const SID='SID1',BASE='https://sheets.googleapis.com/v4/spreadsheets/'+SID;

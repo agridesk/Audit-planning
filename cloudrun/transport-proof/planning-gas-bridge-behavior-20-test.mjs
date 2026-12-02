@@ -204,12 +204,13 @@ function response(){
 const r4Route=section(r4,"if(u.pathname==='/api/v1/internal/planning/direct-preflight'",
  "if(u.pathname==='/api/v1/planning/direct-commit'");
 {
- let reads=0,releases=0,writes=0;
+ let reads=0,releases=0,writes=0,referenceSource=null,readRanges=[];
  let planningRow=['audit-1','Approved','auditor@example.test',JSON.stringify({blocks:body.blocks}),'','','uid-1'];
  const availabilityHeaders=['Date','Auditor_Email','Available','First_Audit_Start_Time','First_Audit_End_Time',
   'Audit_ID_1','Second_Audit_Start_Time','Second_Audit_End_Time','Audit_ID_2','Status_1','Status_2'];
  const context=vm.createContext({process:{env:{...env}},createHash,clean,
   WRITE_KEY:key,safeEq:(a,b)=>a===b,send:(res,status,value)=>{res.status=status;res.body=value;},
+  firestorePlanningPreflightReferenceSource20:()=>referenceSource,
   col:(h,names)=>names.map(name=>h.indexOf(name)).find(index=>index>=0)??-1,
   val:(row,index)=>clean(row[index]),yes:value=>value==='YES',
   dateOnly:clean,blocks:raw=>JSON.parse(raw||'{"blocks":[]}').blocks,
@@ -223,10 +224,13 @@ const r4Route=section(r4,"if(u.pathname==='/api/v1/internal/planning/direct-pref
   conceptReservationsFirestoreEnabled:true,conceptReservationStore:{release:async()=>{
    releases++;return {released:true};
   }},
-  sheetsBatchGet:async()=>{
-   reads++;return structuredClone([{values:[headers,planningRow]},
+  sheetsBatchGet:async ranges=>{
+   reads++;readRanges.push([...ranges]);const result=structuredClone([{values:[headers,planningRow]},
     {values:[['Email','Auditor_UID'],['auditor@example.test','uid-1']]},
-    {values:[availabilityHeaders]}]);
+    {values:[availabilityHeaders]},{values:[]},{values:[]},{values:[]},{values:[]},{values:[]},{values:[]}]);
+   if(ranges.length===5)return [result[0],result[2],result[6],result[7],result[8]];
+   if(ranges.length===6)return [result[0],result[2],result[3],result[6],result[7],result[8]];
+   return result;
   },
   findAudit:values=>({h:values[0],row:values[1],sourceRow:2}),scopeCatalog:()=>[],
   project:()=>({status:planningRow[1],companyUid:'company-1',company:'Test',formalHours:1,
@@ -237,13 +241,13 @@ const r4Route=section(r4,"if(u.pathname==='/api/v1/internal/planning/direct-pref
   sheetsEnsureRows:()=>{writes++;throw Error('UNEXPECTED_ENSURE_ROWS_WRITE');}
  });
  vm.runInContext(section(r4,'function directPlanNormBlocks(raw){','async function visitCompositionPlan(')+
-  section(r4,'function directPlanningCommit(identity,body){','async function focused(')+
+  section(r4,'function directPlanningCommit(identity,body,gasBridgePreflight=false){','async function focused(')+
   '\nasync function route(req,res){const u={pathname:"/api/v1/internal/planning/direct-preflight"};'+r4Route+'}',context);
  const payload={identity:{role:'manager',email:'manager@example.test',auditorId:'manager-1'},
   body:{...body,auditorEmail:'auditor@example.test',authorityPreflight:true}};
  for(const patch of [{AMS_RUNTIME_ENV:'PROD'},{AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED:'false'},
   {AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED:'false'}]){
-  context.process.env={...env,...patch};const res=response();
+  context.process.env={...env,AMS_DEV_FIRESTORE_PLANNING_PREFLIGHT_REFERENCE_ENABLED:'true',...patch};const res=response();
   await context.route(request(payload,{'x-ams-bridge-key':key}),res);
   assert.equal(res.status,404);assert.equal(reads,0);
  }
@@ -265,6 +269,29 @@ const r4Route=section(r4,"if(u.pathname==='/api/v1/internal/planning/direct-pref
  assert.equal(accepted.body.notificationIntents.length,2);
  assert.equal(accepted.body.projectionPreconditions[1].before.length,0);
  assert.equal(writes,0);assert.equal(releases,1,'successful preflight must not perform reservation cleanup');
+ context.process.env.AMS_DEV_FIRESTORE_PLANNING_PREFLIGHT_REFERENCE_ENABLED='true';
+ referenceSource=async()=>[{values:[['Email','Auditor_UID'],['auditor@example.test','uid-1']]},{values:[]},{values:[]}];
+ const firestore=response();await context.route(request(payload,{'x-ams-bridge-key':key}),firestore);
+ assert.equal(firestore.status,200);
+ assert.deepEqual(readRanges.at(-1),['Audit planning!A1:BW2000','Auditor Availability!A:P','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048']);
+ context.conceptReservationsFirestoreEnabled=false;
+ const sheetsReservations=response();await context.route(request(payload,{'x-ams-bridge-key':key}),sheetsReservations);
+ assert.equal(sheetsReservations.status,200);
+ assert.deepEqual(readRanges.at(-1),['Audit planning!A1:BW2000','Auditor Availability!A:P','Concept Reservations!A1:P256','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048']);
+ context.conceptReservationsFirestoreEnabled=true;
+ referenceSource=async()=>{throw Error('UNEXPECTED_FIRESTORE_REFERENCE_READ');};
+ const legacyPreflight=await context.directPlanningCommit(payload.identity,payload.body);
+ assert.equal(legacyPreflight.success,true,'public preflight must retain the legacy source');
+ assert.equal(readRanges.at(-1).length,9);
+ referenceSource=null;const noSource=response();await context.route(request(payload,{'x-ams-bridge-key':key}),noSource);
+ assert.equal(noSource.status,409);assert.match(noSource.body.error,/PLANNING_PREFLIGHT_FIRESTORE_REFERENCE_REQUIRED/);
+ referenceSource=async()=>{throw Error('REFERENCE_TABLE_STALE');};
+ const staleReference=response();await context.route(request(payload,{'x-ams-bridge-key':key}),staleReference);
+ assert.equal(staleReference.status,409);assert.match(staleReference.body.error,/REFERENCE_TABLE_STALE/);
+ referenceSource=async()=>[{values:[]},null,{values:[]}];
+ const incomplete=response();await context.route(request(payload,{'x-ams-bridge-key':key}),incomplete);
+ assert.equal(incomplete.status,409);assert.match(incomplete.body.error,/PLANNING_PREFLIGHT_FIRESTORE_REFERENCE_INCOMPLETE/);
+ context.process.env.AMS_DEV_FIRESTORE_PLANNING_PREFLIGHT_REFERENCE_ENABLED='false';
  const stale=response();await context.route(request({...payload,
   body:{...payload.body,sourceRevision:'f'.repeat(24)}},{'x-ams-bridge-key':key}),stale);
  assert.equal(stale.status,409);assert.match(stale.body.error,/SOURCE_REVISION_CONFLICT/);

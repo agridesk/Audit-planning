@@ -19,3 +19,10 @@ export function setFirestoreGridReferenceSource20(source){
  referenceSource=source;
 }
 export const firestoreGridReferenceSource20=()=>referenceSource;
+
+let planningPreflightReferenceSource=null;
+export function setFirestorePlanningPreflightReferenceSource20(source){
+ if(source!==null&&typeof source!=='function')throw Error('PLANNING_PREFLIGHT_REFERENCE_SOURCE_INVALID');
+ planningPreflightReferenceSource=source;
+}
+export const firestorePlanningPreflightReferenceSource20=()=>planningPreflightReferenceSource;

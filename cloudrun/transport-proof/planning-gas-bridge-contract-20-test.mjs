@@ -18,8 +18,8 @@ assert.match(r15,/planningAtomicStore\.readOutbox\(outcome\.operationId\)/);
 assert.match(r4,/\/api\/v1\/internal\/planning\/direct-preflight/);
 assert.match(r4,/AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED!=='true'/);
 assert.match(r4,/body\.authorityPreflight!==true/);
-assert.match(r4,/await directPlanningCommit\(identity,body\)/);
-const directPlanningStart=r4.indexOf('function directPlanningCommit(identity,body){');
+assert.match(r4,/await directPlanningCommit\(identity,body,true\)/);
+const directPlanningStart=r4.indexOf('function directPlanningCommit(identity,body,gasBridgePreflight=false){');
 const preflightReturn=r4.indexOf('if(authorityPreflight){',directPlanningStart);
 const directSheetsWrite=r4.indexOf('await sheetsValuesBatchUpdate(writes)',directPlanningStart);
 assert.ok(directPlanningStart>=0&&preflightReturn>directPlanningStart&&directSheetsWrite>preflightReturn,

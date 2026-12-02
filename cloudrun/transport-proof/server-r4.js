@@ -1,6 +1,6 @@
 import {requiredTogetherScopePairs20} from './scope-dependency-policy-20.mjs';
 import {readNotificationCanonicalRanges20} from './notification-canonical-read-20.js';
-import {firestoreGridAuditSource20,firestoreGridReferenceSource20,setManagerGridBuilder20} from './planning-grid-source-registry-20.js';
+import {firestoreGridAuditSource20,firestoreGridReferenceSource20,firestorePlanningPreflightReferenceSource20,setManagerGridBuilder20} from './planning-grid-source-registry-20.js';
 import {buildPlanningValuesFromAudits20} from './planning-firestore-grid-projection-20.js';
 import http from 'node:http';
 import {validateTogetherCompositionPreflight20} from './visit-composition-together-r4-preflight-20.mjs';
@@ -2325,7 +2325,7 @@ async function visitCompositionPlan(targetAuditId,memberAuditIds,obValues,linkVa
   const members=new Set((memberAuditIds||[]).map(clean).filter(Boolean)),out={targetAuditId:clean(targetAuditId),moves:[],sourceAuditIds:[],obligationIds:[]};if(!out.targetAuditId||!members.size)return out;if(!obValues?.length||!linkValues?.length)return out;const oh=obValues[0],oi=col(oh,['Obligation_ID','Obligation ID']),ou=col(oh,['Company_UID','Company UID']),os=col(oh,['Obligation_State','Obligation State']),obById=new Map();for(const r of obValues.slice(1)){const id=val(r,oi);if(id)obById.set(id,r);}const lh=linkValues[0],la=col(lh,['Audit_ID','Audit ID']),lo=col(lh,['Obligation_ID','Obligation ID']),ls=col(lh,['Link_State','Link State']),activeByOb=new Map();for(let i=1;i<linkValues.length;i++){const r=linkValues[i],obId=val(r,lo);if(val(r,ls).toUpperCase()!=='ACTIVE'||!obId)continue;if(activeByOb.has(obId))throw new Error('VISIT_OBLIGATION_MULTIPLE_ACTIVE_LINKS');activeByOb.set(obId,{row:r,rowIndex:i+1,auditId:val(r,la),obligationId:obId});}let companyUid='';for(const x of activeByOb.values()){if(!members.has(x.auditId))continue;const ob=obById.get(x.obligationId);if(!ob||['COMPLETED','CANCELLED','REJECTED'].includes(val(ob,os).toUpperCase()))continue;const uid=val(ob,ou);if(companyUid&&uid&&uid!==companyUid)throw new Error('VISIT_COMPOSITION_COMPANY_MISMATCH');if(uid)companyUid=uid;out.obligationIds.push(x.obligationId);if(x.auditId!==out.targetAuditId)out.moves.push({sourceAuditId:x.auditId,obligationId:x.obligationId,oldLinkRow:x.rowIndex});}out.sourceAuditIds=[...new Set(out.moves.map(x=>x.sourceAuditId))];for(const sourceAuditId of out.sourceAuditIds){const active=[...activeByOb.values()].filter(x=>x.auditId===sourceAuditId&&!['COMPLETED','CANCELLED','REJECTED'].includes(val(obById.get(x.obligationId)||[],os).toUpperCase())),moving=new Set(out.moves.filter(x=>x.sourceAuditId===sourceAuditId).map(x=>x.obligationId));if(active.some(x=>!moving.has(x.obligationId)))throw new Error('VISIT_COMPOSITION_SOURCE_VISIT_NOT_EMPTY');}if(!out.obligationIds.length)throw new Error('VISIT_COMPOSITION_NO_ACTIVE_OBLIGATIONS');return out;
 }
 
-function directPlanningCommit(identity,body){
+function directPlanningCommit(identity,body,gasBridgePreflight=false){
   if(process.env.AMS_RUNTIME_ENV==='PROD')throw new Error('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED');
   const actorRole=clean(identity?.role).toUpperCase(),actorEmail=clean(identity?.email).toLowerCase(),started=Date.now(),auditId=clean(body?.auditId),auditorEmail=clean(body?.auditorEmail).toLowerCase(),auditorName=clean(body?.auditorName),sourceRevision=clean(body?.sourceRevision);
   const authorityPreflight=process.env.AMS_RUNTIME_ENV==='DEV'&&(process.env.AMS_DEV_FIRESTORE_PLANNING_AUTHORITY_ENABLED==='true'||process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true')&&body?.authorityPreflight===true;
@@ -2340,7 +2340,22 @@ function directPlanningCommit(identity,body){
   const requested=directPlanNormBlocks(body?.blocks);if(!requested.length)throw new Error('PLANNING_REQUIRED_FIELDS_MISSING');if(new Set(requested.map(b=>b.date)).size>5)throw new Error('PLANNING_MAX_5_DAYS');for(let i=0;i<requested.length;i++)for(let j=i+1;j<requested.length;j++)if(requested[i].date===requested[j].date&&overlaps(requested[i],requested[j]))throw new Error('PLANNING_BLOCKS_OVERLAP');
   return withDirectPlanLock(auditId,async()=>{
     const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled();
-    const readStarted=Date.now(),vr=await sheetsBatchGet(['Audit planning!A1:BW2000',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:Z256','Auditor Availability!A:P',conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256','Config_Scopes!A1:Z128','Companies!A1:AJ686','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048']),readMs=Date.now()-readStarted;
+    const readStarted=Date.now();
+    const useFirestoreReferences=gasBridgePreflight===true&&authorityPreflight&&process.env.AMS_DEV_FIRESTORE_PLANNING_PREFLIGHT_REFERENCE_ENABLED==='true';
+    let vr;
+    if(useFirestoreReferences){
+      const source=firestorePlanningPreflightReferenceSource20();
+      if(!source)throw Error('PLANNING_PREFLIGHT_FIRESTORE_REFERENCE_REQUIRED');
+      const ranges=['Audit planning!A1:BW2000','Auditor Availability!A:P',...(!conceptReservationsFirestoreEnabled?['Concept Reservations!A1:P256']:[]),'Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048'];
+      const [sheetValues,references]=await Promise.all([sheetsBatchGet(ranges),source({firestoreQualifications:firestoreQualificationRead})]);
+      if(!Array.isArray(sheetValues)||sheetValues.length!==ranges.length||!Array.isArray(references)||references.length!==3||references.some(x=>!Array.isArray(x?.values)))throw Error('PLANNING_PREFLIGHT_FIRESTORE_REFERENCE_INCOMPLETE');
+      const [planning,availability,...rest]=sheetValues;
+      const reservations=conceptReservationsFirestoreEnabled?{values:[]}:rest.shift();
+      vr=[planning,references[0],availability,reservations,references[1],references[2],...rest];
+    }else{
+      vr=await sheetsBatchGet(['Audit planning!A1:BW2000',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:Z256','Auditor Availability!A:P',conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256','Config_Scopes!A1:Z128','Companies!A1:AJ686','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048']);
+    }
+    const readMs=Date.now()-readStarted;
     if(conceptReservationsFirestoreEnabled)vr[3]={values:[]};
     const releaseFirestoreReservation=async()=>{
       if(!conceptReservationsFirestoreEnabled)return {success:true,repairRequired:false,reason:'CUTOVER_DISABLED'};
@@ -2819,7 +2834,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(identity.role).toLowerCase()!=='manager'||!clean(identity.email)||
       !clean(identity.auditorId)||body.authorityPreflight!==true)
       return send(res,403,{ok:false,error:'MANAGER_PREFLIGHT_REQUIRED'});
-    try{return send(res,200,await directPlanningCommit(identity,body));}
+    try{return send(res,200,await directPlanningCommit(identity,body,true));}
     catch(e){return send(res,409,{ok:false,error:clean(e?.message||e)||'DIRECT_PLANNING_PREFLIGHT_BLOCKED',detail:clean(e?.message||e)});}
   }
   if(u.pathname==='/api/v1/planning/direct-commit'&&req.method==='POST'){const s=await sessionFromRequestValidated(req);if(!s)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});if(!['manager','auditor'].includes(clean(s.role).toLowerCase()))return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'});let raw='';for await(const chunk of req)raw+=chunk;if(raw.length>65536)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});let b={};try{b=JSON.parse(raw||'{}')}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}try{return send(res,200,await directPlanningCommit(s,b));}catch(e){return send(res,409,{ok:false,error:clean(e?.message||e)||'DIRECT_PLANNING_COMMIT_BLOCKED',detail:clean(e?.message||e)});}}

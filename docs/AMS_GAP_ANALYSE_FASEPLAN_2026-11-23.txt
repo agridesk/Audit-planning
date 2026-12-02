@@ -2,6 +2,19 @@ AMS – GAP-ANALYSE, AFHANKELIJKHEDEN EN FASEPLAN (overdracht 2026-11-23, roadma
 Status: werkdocument. Firestore = enige leidende bron; auditoren via Auditor_UID; Sheets = afgeleide projectie.
 Principe: Snelheid, Schaalbaar, Solide. Geen productie-, verkeers- of bedrijfsdatawijziging zonder expliciete toestemming.
 
+Lokale brontranche GAS-planningspreflight (niet geactiveerd): uitsluitend de
+beveiligde interne GAS-preflight kan met standaard-uit
+AMS_DEV_FIRESTORE_PLANNING_PREFLIGHT_REFERENCE_ENABLED=true Auditors,
+Config_Scopes en Companies uit de versiegevalideerde Firestore-referentiebron
+lezen. Ontbrekende of stale bron stopt de preflight zonder Sheets-fallback.
+Andere preflightroutes behouden hun bestaande gedrag. Planning, availability,
+obligations, visit links en realized audits blijven Sheets-afhankelijk; concept
+reservations eveneens zolang de eigen Firestore-optie uit staat.
+Geen activatie zonder aantoonbare volledige en actuele referentiepariteit en
+afdwingbare fencing van alle oude GAS-, andere runtime- en menselijke writers;
+controleer afzonderlijk races tussen validatie en commit. De nog onbekende
+triggereigenaren en oude deploymentbindings zijn geen bewezen freeze.
+
 Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
 AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;
 FIRESTORE vereist DEV, ams-fase12-dev, atomic planning, afzonderlijke RESEND_API_KEY,

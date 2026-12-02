@@ -10,7 +10,7 @@ for(const signature of [
   'async function directManagerCancel(identity,body,auditorMode=false){',
   'async function directManagerReject(identity,body){',
   'async function directComplete(identity,body,actorRole){',
-  'function directPlanningCommit(identity,body){'
+  'function directPlanningCommit(identity,body,gasBridgePreflight=false){'
 ]){
   assert.ok(r4.includes(signature) && r4.slice(r4.indexOf(signature)+signature.length).trimStart().startsWith(guard),'Missing fail-closed PROD guard: '+signature);
 }
@@ -38,7 +38,7 @@ for(const sig of [
  'async function directManagerCancel(identity,body,auditorMode=false){',
  'async function directManagerReject(identity,body){',
  'async function directComplete(identity,body,actorRole){',
- 'function directPlanningCommit(identity,body){'
+ 'function directPlanningCommit(identity,body,gasBridgePreflight=false){'
 ]){
  const first=entryGuard(r4,sig);
  assert.match(first,/^\s*if\(process\.env\.AMS_RUNTIME_ENV==='PROD'\)throw new Error\('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED'\)/);

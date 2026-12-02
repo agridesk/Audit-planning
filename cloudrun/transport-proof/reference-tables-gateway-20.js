@@ -211,6 +211,16 @@ export function referenceRangeValues20({headers,rows},p){
  return out;
 }
 
+export function createPlanningPreflightReferenceSource20(read){
+ if(typeof read!=='function')throw Error('PLANNING_PREFLIGHT_REFERENCE_READER_INVALID');
+ return async({firestoreQualifications}={})=>{
+  const [auditors,scopes,companies]=await Promise.all(['auditors','config_scopes','companies'].map(read));
+  const ranges=[firestoreQualifications?'Auditors!A1:AZ1000':'Auditors!A1:Z256',
+   'Config_Scopes!A1:Z128','Companies!A1:AJ686'];
+  return [auditors,scopes,companies].map((table,i)=>({values:referenceRangeValues20(table,parseA1Range20(ranges[i]))}));
+ };
+}
+
 const authOf=headers=>headers instanceof Headers?headers.get('authorization'):(headers?.authorization||headers?.Authorization||'');
 const jsonResponse=(status,json)=>new Response(JSON.stringify(json),{status,headers:{'content-type':'application/json'}});
 const refusalResponse=code=>jsonResponse(409,{error:{code:409,status:'FAILED_PRECONDITION',message:code}});

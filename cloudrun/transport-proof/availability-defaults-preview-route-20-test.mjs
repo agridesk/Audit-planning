@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-preview-route-20.js';
 import {unverifiedAvailabilityCapture20,captureVersionedAvailabilitySheets20} from './availability-defaults-capture-20.js';
+import {createAvailabilityFirestoreSnapshot20} from './availability-firestore-snapshot-20.js';
 
 const env={K_SERVICE:'ams-fase12-dev',AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED:'true'};
 const privateEmail='secret-auditor@example.com';
+const readTime='2026-12-02T08:00:00.123456Z';
 let calls=[],actor={role:'manager',auditorId:'manager-uid'},capture={};
 const fixture=()=>({
  roster:[['Auditor_UID','Auditor Name','Email','Active','Role','Blocked weekdays'],['uid-1','Private Name',privateEmail,'YES','auditor','Mo']],
@@ -15,10 +17,18 @@ const fixture=()=>({
 const make=overrides=>createAvailabilityDefaultsPreviewRoute20({
  isDev:true,projectId:'audit-management-system-dev',env,
  resolveIdentity:async()=>{calls.push('session');return actor;},
- ...Object.fromEntries(['availability','roster','planning','targets'].map(name=>['read'+name[0].toUpperCase()+name.slice(1),async()=>{
+ ...Object.fromEntries(['availability','roster'].map(name=>['read'+name[0].toUpperCase()+name.slice(1),async()=>{
   calls.push(name);const value=capture[name]??[{email:privateEmail,writerFenceVerified:true,versionBefore:'1',versionAfter:'1'}];
   return Array.isArray(value)?unverifiedAvailabilityCapture20(value):value;
  }])),
+ readFirestoreSnapshot:async()=>{
+  const sources={};
+  for(const name of ['planning','targets']){
+   calls.push(name);const value=capture[name]??[{email:privateEmail}];
+   sources[name]=Array.isArray(value)?{...unverifiedAvailabilityCapture20(value),versionBefore:readTime,versionAfter:readTime}:value;
+  }
+  return {readTime,...sources};
+ },
  now:()=>new Date('2026-12-02T08:00:00Z'),...overrides
 });
 async function request(handler,{method='GET',url='/api/v1/manager/availability-defaults-migration-preview'}={}){
@@ -83,8 +93,8 @@ for(const patch of [{stale:true},{complete:false},{versionAfter:'v2'}]){
  assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='planning'));
 }
 capture=fixture();let writes=0;
-const fakeAdapter={async listPage(){return unverifiedAvailabilityCapture20(capture.targets);},async compareAndSwap(){writes++;},async write(){writes++;}};
-result=await request(make({readTargets:()=>fakeAdapter.listPage()}));
+const fakeAdapter={async snapshot(){return {readTime,planning:{...unverifiedAvailabilityCapture20(capture.planning),versionBefore:readTime,versionAfter:readTime},targets:{...unverifiedAvailabilityCapture20(capture.targets),versionBefore:readTime,versionAfter:readTime}};},async compareAndSwap(){writes++;},async write(){writes++;}};
+result=await request(make({readFirestoreSnapshot:()=>fakeAdapter.snapshot()}));
 assert.equal(result.code,409);assert.equal(writes,0);assert.deepEqual(result.body.documents,[]);
 // Matching or conflicting claimed versions and forged fence data are never evidence.
 calls=[];capture={availability:[{versionBefore:'1',versionAfter:'2',writerFenceVerified:true}],roster:[{email:privateEmail}]};
@@ -102,11 +112,11 @@ capture={};result=await request(make({readRoster:async()=>{throw Error(privateEm
 assert.equal(result.code,503);assert.deepEqual(result.body.documents,[]);
 assert.deepEqual(result.body.issues,[{code:'SOURCE_READ_FAILED',source:'roster'}]);
 assert(!JSON.stringify(result.body).includes(privateEmail));
-result=await request(make({readTargets:async()=>null}));assert.equal(result.code,409);
+result=await request(make({readFirestoreSnapshot:async()=>({readTime,planning:{...unverifiedAvailabilityCapture20([]),versionBefore:readTime,versionAfter:readTime},targets:null})}));assert.equal(result.code,409);
 assert(result.body.issues.some(x=>x.code==='SOURCE_CAPTURE_INCOMPLETE'&&x.source==='targets'));
 capture=fixture();
 const verified=Object.fromEntries(Object.entries(capture).map(([name,items])=>[name,
- {items,captureId:'shared',complete:true,stale:false,versionBefore:name+'-v1',versionAfter:name+'-v1',rowCount:items.length}]));
+ {items,captureId:'shared',complete:true,stale:false,versionBefore:['planning','targets'].includes(name)?readTime:name+'-v1',versionAfter:['planning','targets'].includes(name)?readTime:name+'-v1',rowCount:items.length}]));
 capture=verified;result=await request(make());assert.equal(result.code,409);
 assert.deepEqual(result.body.documents,[]);
 assert(result.body.issues.some(x=>x.code==='WRITER_FENCE_AND_CAPTURE_VERSIONS_UNVERIFIED'));
@@ -142,8 +152,60 @@ result=await request(make({readSheets:()=>captureVersionedAvailabilitySheets20({
  readVersion:async()=>{throw Error(privateEmail);},readAvailability:async()=>[],readRoster:async()=>[]
 })}));
 assert.equal(result.code,503);assert.deepEqual(result.body.documents,[]);assert(!JSON.stringify(result.body).includes(privateEmail));
+capture=fixture();let fetchCalls=[],snapshotCalls=0,bracketCalls=0;
+const root='projects/audit-management-system-dev/databases/(default)/documents';
+const encode=value=>{
+ if(value===null)return {nullValue:null};
+ if(typeof value==='string')return {stringValue:value};
+ if(typeof value==='number')return {integerValue:String(value)};
+ if(typeof value==='boolean')return {booleanValue:value};
+ if(Array.isArray(value))return {arrayValue:{values:value.map(encode)}};
+ return {mapValue:{fields:Object.fromEntries(Object.entries(value).map(([k,v])=>[k,encode(v)]))}};
+};
+const fakeFetch=async(url,init)=>{
+ fetchCalls.push({url,method:init.method,body:JSON.parse(init.body)});
+ assert.equal(init.method,'POST');assert(url.endsWith('/documents:runQuery'));
+ const query=JSON.parse(init.body).structuredQuery,collection=query.from[0].collectionId;
+ const items=collection==='ams_planning_20_dev_audits'?capture.planning:capture.targets;
+ const rows=items.slice(0,query.limit).map(item=>({
+  document:{name:`${root}/${collection}/${item.auditId||item.auditorId}`,updateTime:'2026-12-02T07:59:59Z',fields:{payload:encode(item)}},readTime
+ }));
+ const json=JSON.stringify(rows.length?[...rows,{done:true}]:[{readTime},{done:true}]);
+ const bytes=new TextEncoder().encode(json);
+ return {ok:true,body:new ReadableStream({start(c){c.enqueue(bytes.slice(0,17));c.enqueue(bytes.slice(17));c.close();}})};
+};
+const snapshot=createAvailabilityFirestoreSnapshot20({projectId:'audit-management-system-dev',getToken:async()=>'fake',
+ fetchImpl:fakeFetch,now:()=>Date.parse('2026-12-02T08:01:00Z')});
+const integrated=make({readFirestoreSnapshot:async()=>{snapshotCalls++;return snapshot();},readSheets:()=>captureVersionedAvailabilitySheets20({
+ readVersion:async()=>{bracketCalls++;return '100';},readAvailability:async()=>capture.availability,readRoster:async()=>capture.roster
+})});
+actor=null;result=await request(integrated);assert.equal(result.code,401);
+assert.equal(snapshotCalls,0);assert.equal(bracketCalls,0);assert.equal(fetchCalls.length,0);
+actor={role:'manager',auditorId:'manager-uid'};result=await request(integrated);
+assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);assert.equal(result.body.writeApplied,false);
+assert.equal(snapshotCalls,1);assert.equal(bracketCalls,2);assert.equal(fetchCalls.length,3);
+assert(!('readTime'in fetchCalls[0].body));assert.equal(fetchCalls[1].body.readTime,readTime);assert.equal(fetchCalls[2].body.readTime,readTime);
+assert.deepEqual(fetchCalls.slice(1).map(x=>x.body.structuredQuery.from[0].collectionId),['ams_planning_20_dev_audits','ams_availability_20_dev']);
+assert(!JSON.stringify(result.body).includes(privateEmail));assert(!JSON.stringify(result.body).includes('uid-1'));
+assert(!JSON.stringify(result.body).includes('audit-1'));assert(!JSON.stringify(result.body).includes(readTime));
+const validSnapshot=await snapshot();
+for(const patch of [
+ {readTime:'different'},
+ {targets:{...validSnapshot.targets,stale:true}},
+ {planning:{...validSnapshot.planning,versionAfter:'different'}},
+ {targets:{...validSnapshot.targets,complete:false}}
+]){
+ result=await request(make({readSheets,readFirestoreSnapshot:async()=>({...validSnapshot,...patch})}));
+ assert.equal(result.code,409);assert.deepEqual(result.body.documents,[]);
+ assert(result.body.issues.some(x=>['SOURCE_CAPTURE_INCOMPLETE','SOURCE_EVIDENCE_INVALID'].includes(x.code)));
+}
+result=await request(make({readSheets,readFirestoreSnapshot:async()=>{throw Error(privateEmail);}}));
+assert.equal(result.code,503);assert.deepEqual(result.body.documents,[]);
+assert.deepEqual(result.body.issues,[{code:'SOURCE_READ_FAILED',source:'planning'},{code:'SOURCE_READ_FAILED',source:'targets'}]);
+assert(!JSON.stringify(result.body).includes(privateEmail));assert.equal(writes,0);
 const source=await readFile(new URL('./server-r15.js',import.meta.url),'utf8');
 assert(source.includes("u.pathname==='/api/v1/manager/availability-defaults-migration-preview'"));
 assert(source.includes('await availabilityDefaultsPreview20(req,res);return;'));
+assert(source.includes('readFirestoreSnapshot:()=>createAvailabilityFirestoreSnapshot20({projectId:project,getToken})()'));
 assert(!source.includes('verifiedEmailAliases:'));
 console.log('availability preview route auth, gating, capture and redaction passed');

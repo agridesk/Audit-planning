@@ -50,6 +50,27 @@ nested.fields.payload=enc({auditId:'audit-000',revision:1,snapshot:{nested:[{val
 nested.fields.planningCodec=enc({version:1,nestedArrayPaths:['["snapshot","nested",0]']});
 f.state.mutate=rows=>[...rows,{readTime,done:true}];
 capture=await f.run();assert.deepEqual(capture.planning.items[0].snapshot.nested,[['one','two']]);
+const streamBody=text=>({ok:true,body:new ReadableStream({start(c){
+ const bytes=new TextEncoder().encode(text);
+ for(let offset=0;offset<bytes.length;offset+=11)c.enqueue(bytes.slice(offset,offset+11));
+ c.close();
+}})});
+const wireRun=payloads=>createAvailabilityFirestoreSnapshot20({projectId:project,getToken:async()=>'fake',
+ now:()=>Date.parse('2026-12-02T08:01:00Z'),fetchImpl:async()=>streamBody(payloads.shift())})();
+const record=doc=>({document:doc,readTime});
+const first=document('ams_planning_20_dev_audits','a'),second=document('ams_planning_20_dev_audits','b');
+const seed=JSON.stringify([{readTime},{done:true}]);
+const records=JSON.stringify([record(first),record(second),{done:true}],null,2);
+capture=await wireRun([seed,records,seed]);
+assert.deepEqual(capture.planning.items.map(x=>x.auditId),['a','b']);
+for(const broken of [
+ records.slice(0,-1),
+ records.replace('},\n  {','}\n  {'),
+ JSON.stringify(record(first))+'\n'+JSON.stringify(record(second))+'\n',
+ JSON.stringify([{done:true}]),
+ JSON.stringify([{readTime,document:null},{done:true}]),
+ JSON.stringify([record(first),{done:true,error:{message:'failure'}}])
+])await assert.rejects(wireRun([seed,broken]),/SNAPSHOT_/);
 assert.throws(()=>createAvailabilityFirestoreSnapshot20({projectId:'prod-project',getToken:async()=>''}),/SNAPSHOT_CONFIGURATION_INVALID/);
 for(const mutate of [
  (rows,{request})=>{if(request===2)delete rows[0].readTime;return rows;},
@@ -79,7 +100,7 @@ await assert.rejects(f.run(),/SNAPSHOT_RESPONSE_INVALID/);
 f=fixture();f.all.ams_planning_20_dev_audits=Array.from({length:2001},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
 await assert.rejects(f.run(),/SNAPSHOT_ROW_LIMIT_EXCEEDED/);
 f=fixture();f.all.ams_planning_20_dev_audits=Array.from({length:1000},(_,i)=>document('ams_planning_20_dev_audits','audit-'+String(i).padStart(4,'0')));
-f.state.mutate=(rows,{request})=>{if(request>1)rows[0].padding='x'.repeat(1700000);return rows;};
+f.state.mutate=(rows,{request})=>{if(request>1)rows[0].document.fields.payload.mapValue.fields.padding=enc('x'.repeat(1700000));return rows;};
 await assert.rejects(f.run(),/SNAPSHOT_TOTAL_BYTES_EXCEEDED/);
 const giant=new TextEncoder().encode(' '.repeat(2*1024*1024+1));
 const big=createAvailabilityFirestoreSnapshot20({projectId:project,getToken:async()=>'fake',

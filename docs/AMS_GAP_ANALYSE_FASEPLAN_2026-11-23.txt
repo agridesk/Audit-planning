@@ -91,11 +91,13 @@ na beide reads: een afwijking is stale; gelijke versies zijn geen bewijs van
 volledigheid, writer-fencing of een gedeelde Firestore-snapshot. Drive-metadata
 moet met de bestaande service-identiteit leesbaar zijn; ontbrekende toegang of
 ongeldige metadata blokkeert de route. Dit is niet live getest of geactiveerd.
-Een afzonderlijke lokale Firestore-snapshothelper kan planning en availability
-met één server-readTime en begrensde, op documentnaam geordende pagina's lezen,
-met individuele updateTimes en bestaande documentcodecs. Dit levert geen
-gemeenschappelijke Sheets/Firestore-capture of writer-fence en is nog niet
-aan de previewroute gekoppeld; geen live toegang of migratie heeft plaatsgevonden.
+De lokale previewroute gebruikt voor planning en availability één Firestore-
+readTime en begrensde, op documentnaam geordende pagina's, met individuele
+updateTimes en bestaande documentcodecs. Dit levert geen gemeenschappelijke
+Sheets/Firestore-capture of writer-fence; de preview blijft daarom geblokkeerd.
+De REST-arrayframing is gebaseerd op het historische bewijs in
+https://github.com/google/googleapis.dart/issues/303; runtimeframing en toegang
+zijn niet live vastgesteld. Geen activatie of migratie heeft plaatsgevonden.
 De legacy HARD-historyplanner gebruikt uitsluitend geldige Auditor_UID's van
 actieve auditoren; e-mail of aliassen kunnen geen identiteit meer oplossen.
 

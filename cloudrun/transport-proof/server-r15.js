@@ -88,7 +88,8 @@ import {createPlanningReadCache} from './availability-planning-read-cache-20.js'
 import {planLegacyHardMigration} from './availability-legacy-hard-migration-plan-20.js';
 import {migrateLegacyHardHistory} from './availability-hard-history-migration-20.js';
 import {createAvailabilityDefaultsPreviewRoute20} from './availability-defaults-preview-route-20.js';
-import {captureVersionedAvailabilitySheets20,createAvailabilityWorkbookVersionReader20,unverifiedAvailabilityCapture20} from './availability-defaults-capture-20.js';
+import {captureVersionedAvailabilitySheets20,createAvailabilityWorkbookVersionReader20} from './availability-defaults-capture-20.js';
+import {createAvailabilityFirestoreSnapshot20} from './availability-firestore-snapshot-20.js';
 
 const port=Number(process.env.PORT||8080);
 const innerPort=port+1;
@@ -340,21 +341,7 @@ const availabilityDefaultsPreview20=createAvailabilityDefaultsPreviewRoute20({
  readSheets:()=>captureVersionedAvailabilitySheets20({readVersion:createAvailabilityWorkbookVersionReader20({spreadsheetId:spreadsheet,getToken}),
   readAvailability:()=>readAvailabilityPreviewSheet20("'Auditor Availability'!A1:AZ2000",2000),
   readRoster:()=>readAvailabilityPreviewSheet20("'Auditors'!A1:AZ500",500)}),
- readPlanning:async()=>{
-  if(!planningAtomicStore)throw Error('AVAILABILITY_PREVIEW_PLANNING_STORE_DISABLED');
-  return unverifiedAvailabilityCapture20(await listAllPlanningAudits20(planningAtomicStore,{maxPages:10,pageSize:200}));
- },
- readTargets:async()=>{
-  const docs=[],tokens=new Set();let pageToken='';
-  for(let page=0;page<10;page++){
-   const result=await adapter.listPage({pageSize:200,pageToken});
-   docs.push(...result.documents.map(x=>x.document));
-   if(!result.nextPageToken)return unverifiedAvailabilityCapture20(docs);
-   if(tokens.has(result.nextPageToken))throw Error('AVAILABILITY_PREVIEW_TARGET_TOKEN_REPEATED');
-   tokens.add(result.nextPageToken);pageToken=result.nextPageToken;
-  }
-  throw Error('AVAILABILITY_PREVIEW_TARGET_SCAN_TRUNCATED');
- }
+ readFirestoreSnapshot:()=>createAvailabilityFirestoreSnapshot20({projectId:project,getToken})()
 });
 async function verifyUncertainPlanningLeaseInSheets(lease){
  if(!lease||!['UNCERTAIN',undefined,'ACTIVE'].includes(lease.state)||!lease.auditId||!lease.auditorEmail||!Array.isArray(lease.plannedBlocks)||!lease.plannedBlocks.length)return false;

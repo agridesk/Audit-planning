@@ -6,6 +6,11 @@ import {decodeAvailabilityFirestoreValue20} from './availability-firestore-adapt
 const root='projects/audit-management-system-dev/databases/(default)/documents';
 const collections={planning:'ams_planning_20_dev_audits',targets:'ams_availability_20_dev'};
 const maxPageBytes=2*1024*1024,maxBytes=8*1024*1024,maxRows=2000,maxPages=21,pageSize=200;
+const validRecord=entry=>entry&&typeof entry==='object'&&!Array.isArray(entry)&&
+ Object.keys(entry).every(key=>['document','readTime','done','skippedResults'].includes(key))&&
+ (!Object.hasOwn(entry,'document')||entry.document&&typeof entry.document==='object'&&!Array.isArray(entry.document))&&
+ !entry.skippedResults&&(entry.done===undefined||entry.done===true);
+const terminalWithoutReadTime=entry=>entry.done===true&&!Object.hasOwn(entry,'readTime')&&!Object.hasOwn(entry,'document');
 const timestamp=value=>{
  if(typeof value!=='string')throw Error('SNAPSHOT_TIMESTAMP_INVALID');
  const m=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{3}|\d{6}|\d{9}))?Z$/.exec(value);
@@ -49,12 +54,14 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
   const seed=await query(collections.planning,{limit:1});
   let readTime=null,seedEnded=false,seedCount=0,totalBytes=seed.bytes;
   for(const entry of seed.data){
-   if(!entry||typeof entry!=='object'||Array.isArray(entry)||seedEnded||entry.transaction||entry.skippedResults||
-      !entry.readTime||entry.done!==undefined&&entry.done!==true)throw Error('SNAPSHOT_SEED_INVALID');
-   timestamp(entry.readTime);
-   if(readTime&&timestamp(entry.readTime)<timestamp(readTime))throw Error('SNAPSHOT_SEED_INVALID');
+   if(!validRecord(entry)||seedEnded||!entry.readTime&&!(readTime&&terminalWithoutReadTime(entry)))throw Error('SNAPSHOT_SEED_INVALID');
+   if(entry.readTime){
+    timestamp(entry.readTime);
+    if(readTime&&timestamp(entry.readTime)<timestamp(readTime))throw Error('SNAPSHOT_SEED_INVALID');
+    readTime=entry.readTime;
+   }
    if(entry.document&&++seedCount>1)throw Error('SNAPSHOT_SEED_INVALID');
-   readTime=entry.readTime;if(entry.done===true)seedEnded=true;
+   if(entry.done===true)seedEnded=true;
   }
   if(!readTime||timestamp(readTime)%1000n!==0n)throw Error('SNAPSHOT_READ_TIME_INVALID');
   function checkAge(){
@@ -70,11 +77,12 @@ export function createAvailabilityFirestoreSnapshot20({projectId,getToken,fetchI
     checkAge();
     const result=await query(collection,{readTime,cursor,limit:pageSize});
     totalBytes+=result.bytes;if(totalBytes>maxBytes)throw Error('SNAPSHOT_TOTAL_BYTES_EXCEEDED');
-    let pageCount=0,ended=false,last=cursor;
+    let pageCount=0,ended=false,last=cursor,observedReadTime=false;
     for(const entry of result.data){
-     if(!entry||typeof entry!=='object'||Array.isArray(entry)||ended||entry.transaction||entry.skippedResults||
-        !entry.readTime||timestamp(entry.readTime)!==timestamp(readTime)||entry.done!==undefined&&entry.done!==true)
+     if(!validRecord(entry)||ended||!entry.readTime&&!(observedReadTime&&terminalWithoutReadTime(entry))||
+        entry.readTime&&timestamp(entry.readTime)!==timestamp(readTime))
       throw Error('SNAPSHOT_QUERY_RESPONSE_INVALID');
+     if(entry.readTime)observedReadTime=true;
      if(entry.document){
       const raw=entry.document,full=raw.name;
       if(typeof full!=='string'||!full.startsWith(prefix)||!full.slice(prefix.length)||full.slice(prefix.length).includes('/')||

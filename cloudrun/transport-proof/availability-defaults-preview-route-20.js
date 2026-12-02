@@ -8,11 +8,11 @@ const maxItems={availability:1999,roster:499,planning:2000,targets:2000};
 const jsonHeaders={'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'};
 function send(res,status,body){res.writeHead(status,jsonHeaders);res.end(JSON.stringify(body));}
 
-export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={},resolveIdentity,readAvailability,readRoster,readSheets,readPlanning,readTargets,now=()=>new Date()}={}){
+export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={},resolveIdentity,readAvailability,readRoster,readSheets,readFirestoreSnapshot,now=()=>new Date()}={}){
  const enabled=isDev===true&&projectId==='audit-management-system-dev'&&env.K_SERVICE==='ams-fase12-dev'&&
   env.AMS_DEV_AVAILABILITY_MIGRATION_PREVIEW_ENABLED==='true';
- const readers={availability:readAvailability,roster:readRoster,planning:readPlanning,targets:readTargets};
- if(enabled&&(typeof resolveIdentity!=='function'||typeof now!=='function'||typeof readPlanning!=='function'||typeof readTargets!=='function'||
+ const readers={availability:readAvailability,roster:readRoster};
+ if(enabled&&(typeof resolveIdentity!=='function'||typeof now!=='function'||typeof readFirestoreSnapshot!=='function'||
     (typeof readSheets!=='function'&&(typeof readAvailability!=='function'||typeof readRoster!=='function'))))
   throw Error('AVAILABILITY_PREVIEW_CONFIGURATION_INVALID');
  return async function(req,res){
@@ -22,12 +22,17 @@ export function createAvailabilityDefaultsPreviewRoute20({isDev,projectId,env={}
   const actor=await resolveIdentity(req);
   if(!actor||actor.role!=='manager'||!actor.auditorId){send(res,actor?403:401,{error:'MANAGER_SESSION_REQUIRED'});return;}
   const sheets=typeof readSheets==='function'?Promise.resolve().then(()=>readSheets()):null;
+  const firestore=Promise.resolve().then(()=>readFirestoreSnapshot());
   const captures=await Promise.all(names.map(async name=>{
    try{
-    const source=sheets&&(name==='availability'||name==='roster')?(await sheets)?.[name]:await readers[name]();
+    const isFirestore=name==='planning'||name==='targets';
+    const snapshot=isFirestore?await firestore:null;
+    const source=isFirestore?snapshot?.[name]:sheets?(await sheets)?.[name]:await readers[name]();
     const keys=['items','captureId','complete','stale','versionBefore','versionAfter','rowCount'];
     if(!source||typeof source!=='object'||Array.isArray(source)||Object.keys(source).length!==keys.length||
        keys.some(k=>!Object.hasOwn(source,k))||!Array.isArray(source.items)||
+       isFirestore&&(typeof snapshot.readTime!=='string'||!snapshot.readTime||
+        source.versionBefore!==snapshot.readTime||source.versionAfter!==snapshot.readTime)||
        source.items.length>maxItems[name]||Buffer.byteLength(JSON.stringify(source),'utf8')>2*1024*1024)
      return {invalid:true,source:name};
     return {source};

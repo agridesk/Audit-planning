@@ -221,6 +221,15 @@ export function createPlanningPreflightReferenceSource20(read){
  };
 }
 
+export function createManagerEnrichmentReferenceSource20(read){
+ if(typeof read!=='function')throw Error('MANAGER_ENRICHMENT_REFERENCE_READER_INVALID');
+ return async()=>{
+  const [scopes,companies,auditors]=await Promise.all(['config_scopes','companies','auditors'].map(read));
+  const ranges=['Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256'];
+  return [scopes,companies,auditors].map((table,i)=>({values:referenceRangeValues20(table,parseA1Range20(ranges[i]))}));
+ };
+}
+
 const authOf=headers=>headers instanceof Headers?headers.get('authorization'):(headers?.authorization||headers?.Authorization||'');
 const jsonResponse=(status,json)=>new Response(JSON.stringify(json),{status,headers:{'content-type':'application/json'}});
 const refusalResponse=code=>jsonResponse(409,{error:{code:409,status:'FAILED_PRECONDITION',message:code}});

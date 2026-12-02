@@ -26,3 +26,10 @@ export function setFirestorePlanningPreflightReferenceSource20(source){
  planningPreflightReferenceSource=source;
 }
 export const firestorePlanningPreflightReferenceSource20=()=>planningPreflightReferenceSource;
+
+let managerEnrichmentReferenceSource=null;
+export function setFirestoreManagerEnrichmentReferenceSource20(source){
+ if(source!==null&&typeof source!=='function')throw Error('MANAGER_ENRICHMENT_REFERENCE_SOURCE_INVALID');
+ managerEnrichmentReferenceSource=source;
+}
+export const firestoreManagerEnrichmentReferenceSource20=()=>managerEnrichmentReferenceSource;

@@ -15,6 +15,17 @@ afdwingbare fencing van alle oude GAS-, andere runtime- en menselijke writers;
 controleer afzonderlijk races tussen validatie en commit. De nog onbekende
 triggereigenaren en oude deploymentbindings zijn geen bewezen freeze.
 
+Aanvullende lokale brontranche: de beveiligde DEV-managerverrijking kan
+Auditors, Companies en Config_Scopes versiegevalideerd uit Firestore lezen via
+standaard-uit AMS_DEV_FIRESTORE_MANAGER_ENRICHMENT_REFERENCE_ENABLED. Ontbrekend
+of stale bewijs stopt de verrijking; er is geen Sheets-fallback voor die tabellen.
+Audit planning, obligations en visit links blijven Sheets-bronnen. Ook hier
+zijn bewezen pariteit en afdwingbare writer-fencing voorwaarden voor activatie.
+De enkele Firestore-auditsnapshot vervangt de planningpreflight nog niet: de
+volledige matrix wordt ook gebruikt voor gerelateerde audits en rotatie, terwijl
+de bestaande Grid-versiescan geen complete consistente momentopname garandeert;
+de commit-CAS dekt alleen de doelaudit, niet de overige gevalideerde rijen.
+
 Aanvulling notification-runtime (2026-12-01, uitsluitend lokale bron):
 AMS_DEV_NOTIFICATION_WRITE_AUTHORITY_20 ontbrekend/SHEETS houdt legacygedrag;
 FIRESTORE vereist DEV, ams-fase12-dev, atomic planning, afzonderlijke RESEND_API_KEY,

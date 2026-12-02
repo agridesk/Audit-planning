@@ -25,19 +25,39 @@ const sourceRoute=r4.slice(r4.indexOf("u.pathname==='/api/v1/internal/dev-manage
 for(const guard of ["AMS_RUNTIME_ENV!=='DEV'","K_SERVICE!=='ams-fase12-dev'","x-ams-internal-secret","sessionFromRequestValidated(req)","!=='manager'"])
  assert.ok(sourceRoute.includes(guard),'Internal source must enforce '+guard);
 const sourceFunction=r4.slice(r4.indexOf('async function managerEnrichmentSource20('),r4.indexOf('function actorAllowedActions('));
-let sourceReads=0,incomplete=false;
+let sourceReads=0,incomplete=false,lastRanges=[],referenceSource=null;
 const planningRows=Array.from({length:600},(_,i)=>['row-'+i]);
-const sourceReader=vm.runInNewContext('('+sourceFunction.trim()+')',{sheetsBatchGet:async ranges=>{
- sourceReads++;assert.equal(ranges.length,6);
- const results=[planningRows,[['scope']],[['company']],[['auditor']],[['obligation']],[['link']]].map(values=>({values}));
- return incomplete?results.slice(0,5):results;
-},managerOpenRead:async(email,loaded)=>({success:true,email,loadedCount:loaded.length})});
+const sourceContext={process:{env:{AMS_RUNTIME_ENV:'DEV',K_SERVICE:'ams-fase12-dev'}},
+ firestoreManagerEnrichmentReferenceSource20:()=>referenceSource,
+ sheetsBatchGet:async ranges=>{
+ sourceReads++;lastRanges=Array.from(ranges);
+ const results=(ranges.length===3?[planningRows,[['obligation']],[['link']]]:
+  [planningRows,[['scope']],[['company']],[['auditor']],[['obligation']],[['link']]]).map(values=>({values}));
+ return incomplete?results.slice(0,-1):results;
+ },managerOpenRead:async(email,loaded)=>({success:true,email,loadedCount:loaded.length,loaded})};
+const sourceReader=vm.runInNewContext('('+sourceFunction.trim()+')',sourceContext);
 const source=await sourceReader('manager@example.test');
 assert.equal(sourceReads,1);assert.equal(source.base.loadedCount,6);
 assert.equal(source.datasets[0].length,483);assert.equal(source.datasets[1][0][0],'scope');
 assert.equal(source.datasets[2][0][0],'auditor');assert.equal(source.datasets[3][0][0],'obligation');
 assert.equal(source.datasets[4][0][0],'link');
 incomplete=true;await assert.rejects(()=>sourceReader('manager@example.test'),/MANAGER_ENRICHMENT_SOURCE_INCOMPLETE/);
+incomplete=false;
+sourceContext.process.env.AMS_DEV_FIRESTORE_MANAGER_ENRICHMENT_REFERENCE_ENABLED='true';
+await assert.rejects(()=>sourceReader('manager@example.test'),/MANAGER_ENRICHMENT_FIRESTORE_REFERENCE_REQUIRED/);
+referenceSource=async()=>[{values:[['scope']]},{values:[['company']]},{values:[['auditor']]}];
+const firestore=await sourceReader('manager@example.test');
+assert.deepEqual(lastRanges,['Audit planning!A1:BW2000','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024']);
+assert.equal(JSON.stringify(firestore.datasets),JSON.stringify(source.datasets));
+assert.equal(JSON.stringify(firestore.base.loaded),JSON.stringify(source.base.loaded));
+referenceSource=async()=>{throw Error('REFERENCE_TABLE_STALE');};
+await assert.rejects(()=>sourceReader('manager@example.test'),/REFERENCE_TABLE_STALE/);
+referenceSource=async()=>[{values:[]},null,{values:[]}];
+await assert.rejects(()=>sourceReader('manager@example.test'),/MANAGER_ENRICHMENT_SOURCE_INCOMPLETE/);
+sourceContext.process.env.K_SERVICE='wrong-service';
+await sourceReader('manager@example.test');assert.equal(lastRanges.length,6);
+sourceContext.process.env.K_SERVICE='ams-fase12-dev';sourceContext.process.env.AMS_RUNTIME_ENV='PROD';
+await sourceReader('manager@example.test');assert.equal(lastRanges.length,6);
 const batchSource=r10.slice(r10.indexOf('async function sheetValuesBatch('),r10.indexOf('async function auditPlanningRows('));
 let calls=0,mode='ok';
 const batch=vm.runInNewContext('('+batchSource.trim()+')',{SID:'fixture',URL,accessToken:async()=> 'token',fetch:async(url)=>{

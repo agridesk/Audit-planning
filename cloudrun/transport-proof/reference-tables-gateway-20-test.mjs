@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {REFERENCE_TABLES_20,compareReferenceMatrix20,createReferenceTablesFirestoreStore20,createVersionedReferenceTableReader20,planReferenceTable20,referenceMatrix20} from './reference-tables-firestore-20.js';
-import {applyReferenceWrite20,createPlanningPreflightReferenceSource20,createReferenceTablesGateway20,parseA1Range20,planReferenceWrite20,referenceRangeValues20} from './reference-tables-gateway-20.js';
+import {applyReferenceWrite20,createPlanningPreflightReferenceSource20,createManagerEnrichmentReferenceSource20,createReferenceTablesGateway20,parseA1Range20,planReferenceWrite20,referenceRangeValues20} from './reference-tables-gateway-20.js';
 
 // --- pure A1 parsing -------------------------------------------------------
 assert.deepEqual(parseA1Range20('Companies!E84'),{sheet:'Companies',startRow:83,startCol:4,endRow:84,endCol:5});
@@ -62,6 +62,14 @@ const qualificationBounds=await preflightSource({firestoreQualifications:true});
 assert.equal(qualificationBounds[0].values[2].length,52);
 assert.deepEqual(qualificationBounds[0].values[256],['late']);
 await assert.rejects(createPlanningPreflightReferenceSource20(async()=>{throw Error('REFERENCE_TABLE_STALE');})(),/REFERENCE_TABLE_STALE/);
+const enrichmentSource=createManagerEnrichmentReferenceSource20(async name=>sourceTables[name]);
+const enrichment=await enrichmentSource();
+assert.deepEqual(enrichment[0].values,[['Scope'],[],['S1']]);
+assert.deepEqual(enrichment[1].values,[['Company'],[],['C1']]);
+assert.equal(enrichment[2].values[1].length,0);
+assert.equal(enrichment[2].values[2].length,26);
+assert.equal(enrichment[2].values.length,3);
+await assert.rejects(createManagerEnrichmentReferenceSource20(async()=>{throw Error('REFERENCE_TABLE_NOT_MIGRATED');})(),/REFERENCE_TABLE_NOT_MIGRATED/);
 
 // --- fakes ------------------------------------------------------------------
 const SID='SID1',BASE='https://sheets.googleapis.com/v4/spreadsheets/'+SID;

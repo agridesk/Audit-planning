@@ -1,6 +1,6 @@
 import {requiredTogetherScopePairs20} from './scope-dependency-policy-20.mjs';
 import {readNotificationCanonicalRanges20} from './notification-canonical-read-20.js';
-import {firestoreGridAuditSource20,firestoreGridReferenceSource20,firestorePlanningPreflightReferenceSource20,setManagerGridBuilder20} from './planning-grid-source-registry-20.js';
+import {firestoreGridAuditSource20,firestoreGridReferenceSource20,firestorePlanningPreflightReferenceSource20,firestoreManagerEnrichmentReferenceSource20,setManagerGridBuilder20} from './planning-grid-source-registry-20.js';
 import {buildPlanningValuesFromAudits20} from './planning-firestore-grid-projection-20.js';
 import http from 'node:http';
 import {validateTogetherCompositionPreflight20} from './visit-composition-together-r4-preflight-20.mjs';
@@ -994,9 +994,20 @@ async function managerGridSources20(loaded){
 }
 async function managerOpenRead(email,loaded,includePlanningSnapshot=false){const t=Date.now(),actorEmail=clean(email).toLowerCase(),{vr,gridSource,gridTimings}=await managerGridSources20(loaded),aud=vr[3]?.values||[],catalog=scopeCatalog(vr[1]?.values||[]);const out=managerOpen(vr[0]?.values||[],actorEmail,vr[1]?.values||[],vr[2]?.values||[],aud);const styles=gridScopeStyles20(vr[1]?.values||[]);for(const row of out.rows||[]){row.scopeStyles=styles;const months=extensionMonthsForScopes(catalog,row.scopes||[]);row.extensionMonths=months;row.extMonths=months;row.eligibleExtensionScopes=(row.scopes||[]).filter(name=>catalog.some(def=>[def.displayName,def.scopeCode,def.slotKey].some(k=>key(k)===key(name))&&Number(def.extensionMonths||0)>0));row.canExtend=null;}out.fastFirstPaint=true;out.gridSource=gridSource;out.gridTimings=gridTimings||null;out.actorDisplayName=directAuditorDisplayName(aud,actorEmail);out.build=BUILD;if(includePlanningSnapshot)out._r9PlanningRows20=managerR9PlanningSnapshot20(vr[0]?.values??[]);out.serverMs=Date.now()-t;return out;}
 async function managerEnrichmentSource20(email){
- const ranges=['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024'];
- const result=await sheetsBatchGet(ranges);
- if(!Array.isArray(result)||result.length!==ranges.length)throw Error('MANAGER_ENRICHMENT_SOURCE_INCOMPLETE');
+ const useFirestore=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev'&&process.env.AMS_DEV_FIRESTORE_MANAGER_ENRICHMENT_REFERENCE_ENABLED==='true';
+ let ranges,result;
+ if(useFirestore){
+  const source=firestoreManagerEnrichmentReferenceSource20();
+  if(!source)throw Error('MANAGER_ENRICHMENT_FIRESTORE_REFERENCE_REQUIRED');
+  ranges=['Audit planning!A1:BW2000','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024'];
+  const [sheets,references]=await Promise.all([sheetsBatchGet(ranges),source()]);
+  if(!Array.isArray(sheets)||sheets.length!==3||!Array.isArray(references)||references.length!==3||references.some(x=>!Array.isArray(x?.values)))throw Error('MANAGER_ENRICHMENT_SOURCE_INCOMPLETE');
+  result=[sheets[0],...references,sheets[1],sheets[2]];
+ }else{
+  ranges=['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024'];
+  result=await sheetsBatchGet(ranges);
+ }
+ if(!Array.isArray(result)||result.length!==6)throw Error('MANAGER_ENRICHMENT_SOURCE_INCOMPLETE');
  return {base:await managerOpenRead(email,result),datasets:[(result[0]?.values||[]).slice(0,483),result[1]?.values||[],result[3]?.values||[],result[4]?.values||[],result[5]?.values||[]]};
 }
 

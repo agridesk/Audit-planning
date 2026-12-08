@@ -47,7 +47,7 @@ export function normalizeGasPlanningRequest20(input){
  return {auditId,auditorUid,sourceRevision,blocks,composition:'SINGLE'};
 }
 
-export function assertGasPlanningPreview20(preview,body,{requireProjectionWrites=false}={}){
+export function assertGasPlanningPreview20(preview,body){
  const headers=preview?.canonicalSnapshot?.headers,row=preview?.canonicalSnapshot?.row;
  if(preview?.success!==true||preview.authorityPreflight!==true||preview.auditId!==body.auditId||
   preview.expectedSourceRevision!==body.sourceRevision||!Array.isArray(headers)||!Array.isArray(row))
@@ -55,20 +55,6 @@ export function assertGasPlanningPreview20(preview,body,{requireProjectionWrites
  const column=headers.findIndex(header=>clean(header).toLowerCase().replace(/[\s_-]+/g,'')==='auditoruid');
  if(column<0||clean(row[column])!==body.auditorUid)
   throw Error('PLANNING_GAS_BRIDGE_PROJECTION_UID_CONFLICT');
- if(requireProjectionWrites){
-  const sourceRow=preview.canonicalSnapshot.sourceRow;
-  const writes=Array.isArray(preview.projectionWrites)?preview.projectionWrites.filter(write=>
-   /^'?Audit planning'?!/i.test(String(write?.range||''))):[];
-  let lastColumn='';
-  for(let n=headers.length;n>0;n=Math.floor((n-1)/26))
-   lastColumn=String.fromCharCode(65+(n-1)%26)+lastColumn;
-  const expectedRange=new RegExp("^'?Audit planning'?!A"+sourceRow+":"+lastColumn+sourceRow+"$",'i');
-  if(!Number.isSafeInteger(sourceRow)||sourceRow<2||writes.length!==1||
-   !expectedRange.test(writes[0].range)||!Array.isArray(writes[0].values)||
-   writes[0].values.length!==1||!Array.isArray(writes[0].values[0])||
-   clean(writes[0].values[0][column])!==body.auditorUid)
-   throw Error('PLANNING_GAS_BRIDGE_PROJECTION_UID_CONFLICT');
- }
 }
 
 export function resolveGasPlanningTarget20(roster,auditorUid){

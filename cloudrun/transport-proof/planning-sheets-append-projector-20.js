@@ -49,38 +49,67 @@ function validate(intents){
  }
  return result;
 }
-export function createPlanningSheetsAppendProjector({spreadsheetId,getToken,fetchImpl=fetch,verifyFence}={}){
+export function createPlanningSheetsAppendProjector({spreadsheetId,getToken,fetchImpl=fetch,verifyFence,onWrite}={}){
  if(!spreadsheetId||typeof getToken!=='function'||typeof verifyFence!=='function')throw Error('APPEND_PROJECTOR_CONFIG_INVALID');
  const base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(spreadsheetId);
  async function request(url,method='GET',body){
   const token=await getToken();if(!token)throw Error('APPEND_PROJECTOR_TOKEN_REQUIRED');
   const r=await fetchImpl(url,{method,headers:{authorization:'Bearer '+token,...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
-  if(!r.ok)throw Error('APPEND_PROJECTOR_HTTP_'+r.status);
+  if(!r.ok){
+    const error=Error('APPEND_PROJECTOR_HTTP_'+r.status);
+    if(method==='POST'&&[400,401,403,404,429].includes(r.status))error.appendWriteRejected=true;
+    throw error;
+   }
   return r.json();
  }
  async function inspect(intents){
   const items=validate(intents);
   if(!items.length)return {state:'MATCH',missing:[],count:0};
-  const sheets=[...new Set(items.map(x=>x.sheet))],url=new URL(base+'/values:batchGet');
-  url.searchParams.set('valueRenderOption','UNFORMATTED_VALUE');
-  for(const sheet of sheets){
-   const width=items.find(x=>x.sheet===sheet).range.split(':')[1],range=sheet+'!A1:'+width+'5000';
-   url.searchParams.append('ranges',range);
+  const sheets=[...new Set(items.map(x=>x.sheet))];
+  async function readBounds(){
+   const data=await request(base+'?fields='+encodeURIComponent('sheets(properties(sheetId,title,gridProperties(rowCount)))'));
+   if(!Array.isArray(data?.sheets))throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
+   return new Map(sheets.map(sheet=>{
+    const matches=data.sheets.filter(x=>x.properties?.title===sheet),props=matches[0]?.properties;
+    if(matches.length!==1||!Number.isSafeInteger(props?.sheetId)||
+       !Number.isSafeInteger(props?.gridProperties?.rowCount)||props.gridProperties.rowCount<1)
+     throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
+    return [sheet,{sheetId:props.sheetId,rowCount:props.gridProperties.rowCount}];
+   }));
   }
-  const response=await request(url.toString()),results=response?.valueRanges;
-  if(!Array.isArray(results)||results.length!==sheets.length)throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
-  const sources=new Map();
-  for(const [index,sheet] of sheets.entries()){
-   const data=results[index];
-   if(!data||!Object.prototype.hasOwnProperty.call(data,'values'))throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
-   const rows=data.values;
-   if(!Array.isArray(rows)||rows.length>=5000)throw Error('APPEND_PROJECTION_SOURCE_TRUNCATED');
-   if(!rows.length||rows.some(row=>!Array.isArray(row)))throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
-   // A legacy values.append can leave an orphaned row starting in AG/BY.
-   // Never append again while such rows exist: they may contain this operation.
-   if(sheet==='Audit planning'&&rows.slice(1).some(row=>str(row[0])===''&&row.some(v=>str(v)!=='')))
-    throw Error('APPEND_PROJECTION_SHIFTED_ROW_PRESENT');
-   sources.set(sheet,rows);
+  const bounds=await readBounds(),sources=new Map(sheets.map(sheet=>[sheet,[]]));
+  const normalizeRange=range=>typeof range==='string'?range.replace(/^'([^']+)'!/,'$1!'):'';
+  // Empty/short pages are not an end marker: later allocated rows may contain a duplicate.
+  for(let start=1;start<=Math.max(...[...bounds.values()].map(x=>x.rowCount));start+=5000){
+   const pages=sheets.filter(sheet=>start<=bounds.get(sheet).rowCount).map(sheet=>{
+    const end=Math.min(start+4999,bounds.get(sheet).rowCount);
+    const width=items.find(x=>x.sheet===sheet).range.split(':')[1];
+    return {sheet,end,range:sheet+'!A'+start+':'+width+end};
+   });
+   const url=new URL(base+'/values:batchGet');
+   url.searchParams.set('valueRenderOption','UNFORMATTED_VALUE');
+   for(const page of pages)url.searchParams.append('ranges',page.range);
+   const results=(await request(url.toString()))?.valueRanges;
+   if(!Array.isArray(results)||results.length!==pages.length)throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
+   for(const [index,page] of pages.entries()){
+    const data=results[index],rows=data?.values===undefined?[]:data.values;
+    if(normalizeRange(data?.range)!==page.range)throw Error('APPEND_PROJECTION_SOURCE_TRUNCATED');
+    if(data.majorDimension!==undefined&&data.majorDimension!=='ROWS'||
+       !Array.isArray(rows)||rows.length>page.end-start+1||
+       rows.some(row=>!Array.isArray(row)))throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
+    if(start===1&&!rows.length)throw Error('APPEND_PROJECTION_SOURCE_MALFORMED');
+    // A legacy values.append can leave an orphaned row starting in AG/BY.
+    if(page.sheet==='Audit planning'&&(start===1?rows.slice(1):rows)
+       .some(row=>str(row[0])===''&&row.some(v=>str(v)!=='')))
+     throw Error('APPEND_PROJECTION_SHIFTED_ROW_PRESENT');
+    sources.get(page.sheet).push(...rows);
+   }
+  }
+  const after=await readBounds();
+  for(const sheet of sheets){
+   if(after.get(sheet).sheetId!==bounds.get(sheet).sheetId||
+      after.get(sheet).rowCount!==bounds.get(sheet).rowCount)
+    throw Error('APPEND_PROJECTION_SOURCE_CHANGED');
   }
   const missing=[];
   for(const item of items){
@@ -102,9 +131,10 @@ export function createPlanningSheetsAppendProjector({spreadsheetId,getToken,fetc
       // nonempty, different payloads remain a hard conflict.
       const storedReserved=str(existing[0][12]),expectedReserved=str(item.row[12]);
       const delivered=['SENT','SENT_DEV_REDIRECT','SENT_SIMULATED','SENT_SUPPRESSED'];
+      const held=['RESERVED','DELIVERY_UNCONFIRMED','RECEIPT_REPAIR_REQUIRED'];
       if(storedReserved!==expectedReserved&&
          !(storedReserved===''&&expectedReserved!==''&&delivered.includes(str(existing[0][1])))&&
-         !((str(existing[0][1])==='RESERVED'||delivered.includes(str(existing[0][1])))&&sameReservedPayload(storedReserved,expectedReserved)))
+         !((held.includes(str(existing[0][1]))||delivered.includes(str(existing[0][1])))&&sameReservedPayload(storedReserved,expectedReserved)))
        throw Error('APPEND_NOTIFICATION_HASH_CONFLICT');
       continue;
      }
@@ -127,17 +157,17 @@ export function createPlanningSheetsAppendProjector({spreadsheetId,getToken,fetc
   const metadata=before.state==='MATCH'?null:await request(base+'?fields=sheets(properties(sheetId,title))');
   return {before,metadata};
  }
- async function apply({operationId,gateToken,intents,prepared,freshInspection}){
+ async function apply({operationId,gateToken,intents,prepared}){
   const timing={};
   if(!operationId||!gateToken)throw Error('APPEND_PROJECTION_FENCE_REQUIRED');
   await verifyFence({operationId,gateToken});
-  const before=prepared?.before??freshInspection??await inspect(intents);
+  const before=prepared?.before??await inspect(intents);
   if(!prepared&&before.state==='MATCH'){await verifyFence({operationId,gateToken});return {operationId,confirmed:true,replayed:true,verification:before};}
   await verifyFence({operationId,gateToken});
   // Metadata is independent of the final identity scan.
   const [metadata,fresh]=await Promise.all([
    prepared?.metadata??(before.state==='MATCH'?null:request(base+'?fields=sheets(properties(sheetId,title))')),
-   freshInspection??inspect(intents)
+   inspect(intents)
   ]);
   if(fresh.state!=='MATCH'){
    const tabs=metadata??await request(base+'?fields=sheets(properties(sheetId,title))');
@@ -152,12 +182,13 @@ export function createPlanningSheetsAppendProjector({spreadsheetId,getToken,fetc
    const requests=[...groups].map(([sheetId,rows])=>({appendCells:{sheetId,rows,fields:'userEnteredValue'}}));
    await verifyFence({operationId,gateToken});
    const writeStarted=Date.now();
+   onWrite?.();
    try{await request(base+':batchUpdate','POST',{requests});}
    finally{timing.appendWriteMs=Date.now()-writeStarted;}
    await verifyFence({operationId,gateToken});
   }
   const verifyStarted=Date.now();
-  const after=freshInspection&&fresh.state==='MATCH'?fresh:await inspect(intents);
+  const after=await inspect(intents);
   timing.appendReadbackMs=Date.now()-verifyStarted;
   if(after.state!=='MATCH')throw Error('APPEND_PROJECTION_UNVERIFIED');
   await verifyFence({operationId,gateToken});

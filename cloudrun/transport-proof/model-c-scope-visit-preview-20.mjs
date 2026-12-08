@@ -73,3 +73,27 @@ export function previewModelCVisitComposition20({auditId,obligations,links,plann
 
  return {auditId:id,companyUid:rows[0]?.companyUid||'',scopeCount:rows.length,obligations:rows,compositionOptions:rows.length>1?['TOGETHER','SEPARATELY']:['SINGLE'],source,catalog,missingRequiredHours,sourceEvidenceReady,readOnly:true,canCommit:false,allocationStatus:'NOT_PROVIDED'};
 }
+
+export function firestoreModelCVisitInputs20(context,{auditId,companyUid,status}={}){
+ const fail=()=>{throw Error('MODEL_C_PREVIEW_FIRESTORE_CONTEXT_UNVERIFIED');};
+ const items=context?.obligations;
+ if(!auditId||!companyUid||!status||context?.auditId!==auditId||context.companyUid!==companyUid||
+    (context.pilotOnly&&!context.pilotEvidenceRef)||norm(context.lifecycleStatus)!==norm(status)||
+    !Array.isArray(items)||!items.length||items.length>100||
+    new Set(items.map(item=>item.obligationId)).size!==items.length)
+  fail();
+ const obligations=[['Obligation_ID','ScopeCode','Company_UID','Formal_Hours','Effective_Expiry_Date',
+  'Planning_Window_From','Planning_Window_To','Obligation_State']];
+ const links=[['Audit_ID','Obligation_ID','Link_State']];
+ for(const item of items){
+  if(item.auditId!==auditId||item.companyUid!==companyUid||!item.obligationId||!item.scopeCode||
+     item.linkState!=='ACTIVE'||!['OPEN','LINKED_TO_VISIT'].includes(item.obligationState)||item.pendingProjectionId||
+     !Number.isSafeInteger(item.revision)||item.revision<0||
+     !Number.isFinite(item.formalHours)||item.formalHours<=0)
+   fail();
+  obligations.push([item.obligationId,item.scopeCode,companyUid,item.formalHours,item.effectiveExpiry??'',
+   item.windowFrom??'',item.windowTo??'',item.obligationState]);
+  links.push([auditId,item.obligationId,'ACTIVE']);
+ }
+ return {obligations,links};
+}

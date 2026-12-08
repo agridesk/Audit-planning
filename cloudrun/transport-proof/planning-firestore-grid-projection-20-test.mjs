@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {buildPlanningValuesFromAudits20,comparePlanningGridSources20,compareManagerGridOutputs20,createVersionedPlanningAuditSource20,deriveTotalAuditHours20,listAllPlanningAudits20,scopeDefaultHours20} from './planning-firestore-grid-projection-20.js';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {buildPlanningValuesFromAudits20,comparePlanningGridSources20,compareManagerGridOutputs20,diagnoseCanonicalPlanningParity20,previewPlanningNumericRepresentation20,createVersionedPlanningAuditSource20,deriveTotalAuditHours20,listAllPlanningAudits20,scopeDefaultHours20} from './planning-firestore-grid-projection-20.js';
 
 const headers=['Audit ID','Company','Status','Planning JSON'];
 const audit=(auditId,sourceRow,row,extra={})=>({auditId,revision:0,snapshot:{auditId,sourceRow,headers,row},...extra});
@@ -40,6 +42,165 @@ assert.deepEqual(drift.mismatchColumns,{Status:1});
 assert.deepEqual(drift.missingStatuses,{'Pending Planning':1});
 assert.ok(drift.problems.every(p=>Object.keys(p).sort().join()==='reason,sourceRow'));
 assert.ok(!JSON.stringify(drift).includes('Co '),'parity report must not contain business data');
+
+// The lifecycle guard is stricter than Grid parity: a numeric cell and its
+// formatted string may compare equal in Grid while blocking the transaction.
+const strictHeaders=['Audit ID','Company','Hours'];
+const strictRows=[strictHeaders,['A','Example','4'],['B','Other','5']];
+const strictRecords=[
+ {auditId:'A',snapshot:{headers:strictHeaders,row:['A','Example',4]}},
+ {auditId:'B',snapshot:{headers:strictHeaders,row:['B','Other','5','']}}
+];
+assert.equal(comparePlanningGridSources20(strictRows,strictRecords).ready,true);
+const strict=diagnoseCanonicalPlanningParity20(strictRows,strictRecords);
+assert.deepEqual(strict,{readOnly:true,writeAuthorized:false,consistentSnapshot:false,checked:2,matched:1,
+ headerMismatch:0,rowMismatch:1,unsupported:0,duplicateSheetIds:0,duplicateFirestoreIds:0,
+ missingFirestore:0,removedInFirestore:0,missingSheet:0,mismatchColumns:{3:1},typeMismatchColumns:{3:1}});
+assert.doesNotMatch(JSON.stringify(strict),/Example|Other|"A"|"B"/);
+const extra=diagnoseCanonicalPlanningParity20(
+ [strictHeaders,['A','Example','4'],['A','duplicate','4'],['B','Other','5'],['C','Third','7'],['D','Fourth','8']],
+ [...strictRecords,{auditId:'B',snapshot:{headers:strictHeaders,row:['B','Other','5']}},
+  {auditId:'C',snapshot:{headers:['Other'],row:['C']}},{auditId:'D',snapshot:{status:'Approved'}}]);
+assert.equal(extra.duplicateSheetIds,1);
+assert.equal(extra.duplicateFirestoreIds,1);
+assert.equal(extra.headerMismatch,1);
+assert.equal(extra.unsupported,1);
+assert.equal(extra.checked,1);
+const missing=diagnoseCanonicalPlanningParity20(
+ [strictHeaders,['A','Example','4'],['E','Removed','1'],['F','Absent','2']],
+ [...strictRecords,{auditId:'E',removed:true}]);
+assert.equal(missing.removedInFirestore,1);
+assert.equal(missing.missingFirestore,1);
+assert.equal(missing.missingSheet,1);
+assert.throws(()=>diagnoseCanonicalPlanningParity20([],[]),/GRID_STRICT_PARITY_INPUT_INVALID/);
+
+// Classification is diagnostic only: equal numeric text is not proof of unchanged history.
+const threeWayHeaders=['Audit ID','Company','Hours','Extra'];
+const formatted=[threeWayHeaders,['A','private-a','4',''],['B','private-b','4.0',''],
+ ['C','private-c','7',''],['D','private-d','8',''],['D','duplicate','8',''],
+ ['E','private-e','9',''],['F','private-f','10','keep']];
+const raw=[threeWayHeaders,['A','private-a',4],['B','private-b',4],['C','private-c',7],
+ ['D','private-d',8],['E','private-e',9],['F','private-f',10,'changed']];
+const snapshots=[
+ {auditId:'A',snapshot:{headers:threeWayHeaders,row:['A','private-a','4']}},
+ {auditId:'B',snapshot:{headers:threeWayHeaders,row:['B','private-b','4.0']}},
+ {auditId:'C',snapshot:{headers:threeWayHeaders,row:['C','different','7']}},
+ {auditId:'D',snapshot:{headers:threeWayHeaders,row:['D','private-d','8']}},
+ {auditId:'E',snapshot:{headers:threeWayHeaders,row:['E','private-e','9']}},
+ {auditId:'F',snapshot:{headers:threeWayHeaders,row:['F','private-f','10','keep']}}
+];
+const classified=diagnoseCanonicalPlanningParity20(raw,snapshots,{formattedValues:formatted});
+assert.equal(classified.rowMismatch,6);
+assert.deepEqual(classified.representationComparison,{exactNumericTextOnly:2,equalDecimalValueOnly:1,otherDifferences:1,
+ formattedSnapshotMismatch:1,formattedRowUnavailable:1,typeTransitionsByColumn:{2:{other:1},3:{stringToNumber:6},4:{other:1}}});
+assert.equal(classified.writeAuthorized,false);assert.equal(classified.consistentSnapshot,false);
+assert.doesNotMatch(JSON.stringify(classified),/private|"duplicate"|"A"|"B"/);
+const noFormatted=diagnoseCanonicalPlanningParity20(raw,snapshots,{formattedValues:[threeWayHeaders]});
+assert.equal(noFormatted.representationComparison.formattedRowUnavailable,6);
+assert.throws(()=>diagnoseCanonicalPlanningParity20(raw,snapshots,{formattedValues:[['Wrong']]}),/GRID_PARITY_SHEET_SCHEMA_INVALID/);
+const decimalsHead=['Audit ID','Hours'];
+const decimalsFormatted=[decimalsHead,['P','4,50'],['Q','0.10000000000000001'],['R','0.00000010']];
+const decimalsRaw=[decimalsHead,['P',4.5],['Q',0.1],['R',1e-7]];
+const decimalRecords=decimalsFormatted.slice(1).map(row=>({auditId:row[0],snapshot:{headers:decimalsHead,row}}));
+const decimals=diagnoseCanonicalPlanningParity20(decimalsRaw,decimalRecords,{formattedValues:decimalsFormatted});
+assert.equal(decimals.representationComparison.equalDecimalValueOnly,1,'comma decimals and trailing zeros are classified without rounding');
+assert.equal(decimals.representationComparison.otherDifferences,2,'rounding and exponent notation remain unresolved');
+
+// In-memory what-if converts only explicit hours fields; non-hours and any
+// uncertain row are blocked. Input snapshots and source rows remain untouched.
+const whatHead=['Audit ID','Company','Duration SCOPE_01','Total audit time in hours'];
+const whatFormatted=[whatHead,['A','private-a','4,50','4,50'],['B','123','2,00','2,00'],['C','private-c','8,00','8,00']];
+const whatRaw=[whatHead,['A','private-a',4.5,4.5],['B',123,2,2],['C','changed',8,8]];
+const whatRecords=whatFormatted.slice(1).map(row=>({auditId:row[0],snapshot:{headers:whatHead,row:row.slice()}}));
+const oldRecords=structuredClone(whatRecords),oldRaw=structuredClone(whatRaw);
+const what=previewPlanningNumericRepresentation20(whatRaw,whatFormatted,whatRecords);
+assert.equal(what.eligible,1);assert.equal(what.blocked,2);assert.deepEqual(what.blockedFieldColumns,{2:2});
+assert.deepEqual(what.projectedRecords[0].snapshot.row,['A','private-a',4.5,4.5]);
+assert.deepEqual(what.projectedRecords[1],whatRecords[1]);
+assert.deepEqual(what.projectedRecords[2],whatRecords[2]);
+assert.deepEqual(whatRecords,oldRecords);assert.deepEqual(whatRaw,oldRaw);
+assert.equal(diagnoseCanonicalPlanningParity20(whatRaw,what.projectedRecords).matched,1);
+const duplicateWhat=previewPlanningNumericRepresentation20([whatHead,whatRaw[1],whatRaw[1]],whatFormatted,[whatRecords[0]]);
+assert.equal(duplicateWhat.eligible,0);assert.equal(duplicateWhat.blocked,1);
+const unsafeWhatCases=[
+ {raw:[whatHead,whatRaw[1]],formatted:[whatHead],records:[whatRecords[0]]},
+ {raw:[['Audit ID','Company','Different','Total audit time in hours'],whatRaw[1]],formatted:whatFormatted,records:[whatRecords[0]]},
+ {raw:[whatHead,whatRaw[1]],formatted:[whatHead,['A','changed','4,50','4,50']],records:[whatRecords[0]]},
+ {raw:[whatHead,whatRaw[1]],formatted:whatFormatted,records:[whatRecords[0],whatRecords[0]]},
+ {raw:[whatHead,['A','private-a',4.5000000001,4.5]],formatted:whatFormatted,records:[whatRecords[0]]}
+];
+for(const testCase of unsafeWhatCases){
+ const result=previewPlanningNumericRepresentation20(testCase.raw,testCase.formatted,testCase.records);
+ assert.equal(result.eligible,0);assert.ok(result.blocked>0);
+ assert.deepEqual(result.projectedRecords,testCase.records);
+}
+const tombstone={...whatRecords[0],removed:true};
+const removedWhat=previewPlanningNumericRepresentation20(whatRaw,whatFormatted,[tombstone]);
+assert.equal(removedWhat.eligible,0);assert.deepEqual(removedWhat.projectedRecords,[tombstone]);
+
+// Execute the actual DEV route with fake read-only dependencies.
+const server=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
+const readerStart=server.indexOf('async function readPlanningRows(');
+const readerEnd=server.indexOf('async function verifyUncertainPlanningLeaseInSheets(',readerStart);
+assert.ok(readerStart>=0&&readerEnd>readerStart);
+const requests=[];
+const reader=vm.runInNewContext('('+server.slice(readerStart,readerEnd).trim()+')',{
+ URL,spreadsheet:'synthetic',getToken:async()=> 'synthetic',fetch:async(url,options)=>{
+  requests.push({url:new URL(url),method:options.method||'GET'});
+  return {ok:true,json:async()=>({values:strictRows})};
+ }
+});
+await reader();await reader({unformatted:true});
+assert.equal(requests[0].method,'GET');
+assert.equal(requests[0].url.searchParams.has('valueRenderOption'),false);
+assert.equal(requests[1].method,'GET');
+assert.equal(requests[1].url.searchParams.get('valueRenderOption'),'UNFORMATTED_VALUE');
+assert.equal(requests[1].url.searchParams.get('dateTimeRenderOption'),'FORMATTED_STRING');
+const routeStart=server.indexOf("if(req.method==='GET'&&u.pathname==='/api/v1/planning/grid-firestore-parity')");
+const routeEnd=server.indexOf("// DEV one-off: legacy Model C snapshots",routeStart);
+assert.ok(routeStart>=0&&routeEnd>routeStart);
+let reads=[];
+const routeContext={
+ runtime:{isDev:true},planningAtomicStore:{},session:async req=>req.actor,spreadsheet:'synthetic',
+ getToken:async()=> 'synthetic',fetch:async(url,options)=>{
+  assert.equal(options.method,undefined);return {ok:true,json:async()=>({values:[[]]})};
+ },
+ readPlanningRows:async options=>{reads.push(options?.unformatted===true?'unformatted':'formatted');return strictRows;},
+ listAllPlanningAudits20:async()=>strictRecords,scopeDefaultHours20:()=>new Map(),
+ comparePlanningGridSources20,diagnoseCanonicalPlanningParity20,previewPlanningNumericRepresentation20,buildPlanningValuesFromAudits20,
+ managerGridBuilder20:()=>null,compareManagerGridOutputs20,gridFirestoreReadEnabled:false
+};
+const route=vm.runInNewContext('(async (req,res,u)=>{'+server.slice(routeStart,routeEnd)+'})',routeContext);
+const invoke=async(actor,query='')=>{
+ const res={writeHead(status){this.status=status;},end(body){this.body=body?JSON.parse(body):null;}};
+ await route({method:'GET',actor},res,new URL('https://example.test/api/v1/planning/grid-firestore-parity'+query));
+ return res;
+};
+assert.equal((await invoke(null,'?strict=1')).status,401);
+assert.equal((await invoke({role:'auditor'},'?strict=1')).status,403);
+assert.equal(reads.length,0);
+const regular=await invoke({role:'manager'});
+assert.equal(regular.status,200);assert.equal(regular.body.strictLifecycleParity,undefined);
+assert.deepEqual(reads,['formatted']);
+reads=[];
+const detailed=await invoke({role:'manager'},'?strict=1');
+assert.equal(detailed.status,200);
+assert.deepEqual(reads,['formatted','unformatted']);
+assert.deepEqual(detailed.body.strictLifecycleParity,diagnoseCanonicalPlanningParity20(strictRows,strictRecords,{formattedValues:strictRows}));
+assert.deepEqual(detailed.body.numericSnapshotWhatIf,{readOnly:true,writeAuthorized:false,cutoverAuthorized:false,consistentSnapshot:false,
+ eligible:0,blocked:1,blockedFieldColumns:{},strictChecked:2,strictMatched:1,strictRowMismatch:1,strictHeaderMismatch:0,managerGrid:{status:'NOT_CHECKED'}});
+assert.equal(detailed.body.ready,true,'strict diagnostics do not redefine existing parity');
+routeContext.readPlanningRows=async options=>options?.unformatted?whatRaw:whatFormatted;
+routeContext.listAllPlanningAudits20=async()=>whatRecords;
+routeContext.managerGridBuilder20=()=>values=>({rows:values.slice(1).map(row=>({auditId:row[0],hours:String(row[2])}))});
+const outputChange=await invoke({role:'manager'},'?strict=1');
+assert.equal(outputChange.body.numericSnapshotWhatIf.eligible,1);
+assert.deepEqual(outputChange.body.numericSnapshotWhatIf.blockedFieldColumns,{2:2});
+assert.equal(outputChange.body.numericSnapshotWhatIf.managerGrid.status,'CHECKED');
+assert.equal(outputChange.body.numericSnapshotWhatIf.managerGrid.ready,false,'what-if must surface changed manager output');
+assert.doesNotMatch(JSON.stringify(outputChange.body.numericSnapshotWhatIf),/private|"A"|"B"/);
+routeContext.runtime.isDev=false;
+assert.equal((await invoke({role:'manager'},'?strict=1')).status,404);
 
 // Pagination is bounded and fails closed when truncated.
 const pages={'':{audits:[records[0]],nextPageToken:'p2'},p2:{audits:[records[1]],nextPageToken:null}};

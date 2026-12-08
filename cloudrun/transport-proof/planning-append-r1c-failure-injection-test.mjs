@@ -16,9 +16,12 @@ const httpError=status=>({ok:false,status,json:async()=>({})});
 const fetchImpl=async(url,init={})=>{
  const u=new URL(url),path=decodeURIComponent(u.pathname);
  if(path.endsWith('/values:batchGet')){
-  return ok({valueRanges:u.searchParams.getAll('ranges').map(range=>({values:sheets[range.split('!')[0]]}))});
+  return ok({valueRanges:u.searchParams.getAll('ranges').map(range=>{
+   const [,start,end]=/!A(\d+):[A-Z]+(\d+)$/.exec(range);
+   return {range,values:sheets[range.split('!')[0]].slice(Number(start)-1,Number(end))};
+  })});
  }
- if(path.endsWith('/spreadsheets/dev-sheet'))return ok({sheets:Object.entries(ids).map(([title,sheetId])=>({properties:{title,sheetId}}))});
+ if(path.endsWith('/spreadsheets/dev-sheet'))return ok({sheets:Object.entries(ids).map(([title,sheetId])=>({properties:{title,sheetId,gridProperties:{rowCount:sheets[title].length}}}))});
  if(path.endsWith(':batchUpdate')){
   if(failStatus)return httpError(failStatus);
   for(const {appendCells:req} of JSON.parse(init.body).requests){
@@ -60,10 +63,10 @@ for(const status of [429,503]){
  assert.equal(writes,3);
  failStatus=0;
 }
-// R4: a full 5000-row scan is not proof of absence; fail closed.
+// A complete sheet of exactly 5000 rows is no longer mistaken for a truncated read.
 const originalQueue=sheets['Notification Queue'];
 sheets['Notification Queue']=[originalQueue[0],...Array.from({length:4999},(_,i)=>['ROW-'+i])];
-await assert.rejects(()=>projector.inspect([{range:'Notification Queue!A:M',values:[notification('PENDING','VIS-Z')]}]),/APPEND_PROJECTION_SOURCE_TRUNCATED/);
+assert.equal((await projector.inspect([{range:'Notification Queue!A:M',values:[notification('PENDING','VIS-Z')]}])).state,'MISSING');
 sheets['Notification Queue']=originalQueue;
 // Fence lost after a committed write: recovery may inspect, but must not replay blindly.
 let fenceChecks=0,injectFenceFailure=true;

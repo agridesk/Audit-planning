@@ -7,7 +7,7 @@ const start=source.indexOf('function renderAvailability()');
 const end=source.indexOf('function addDaysIso(',start);
 assert.ok(start>0&&end>start,'Planning calendar renderer required');
 const compiled=source.slice(start,end);
-function renderCase({from,to,valid=true,today='2026-11-14',minPlanningDate=''}) {
+function renderCase({from,to,valid=true,today='2026-11-14',minPlanningDate='',criticalReason=''}) {
  const elements={
   '#availability':{innerHTML:''},
   '#weekdays':{innerHTML:''},
@@ -22,7 +22,10 @@ function renderCase({from,to,valid=true,today='2026-11-14',minPlanningDate=''}) 
   model:{data:{audit:{minPlanningDate},overlays:{availability:{byAuditorEmail:{}},reservations:{byAuditorEmail:{}}}}},
   calendarAnchor:'',CALENDAR_WINDOW_DAYS:70,
   localToday:()=>today,
-  selectedVisitWindow:()=>({from,to,valid}),effectiveMinPlanningDate20:()=>minPlanningDate,
+  selectedVisitWindow:()=>({from,to,valid,criticalReason,criticalPeriodName:'Harvest period',criticalScopeCode:'MPS-GAP'}),
+  criticalPlanningMessage20:runInNewContext('('+source.slice(source.indexOf('function criticalPlanningMessage20('),
+   source.indexOf('function baseVisitWindow20(')).trim()+')'),
+  effectiveMinPlanningDate20:()=>minPlanningDate,
   addDaysIso:(date,days)=>{const x=new Date(date+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+days);return x.toISOString().slice(0,10)},
   escHtml:x=>String(x)
  };
@@ -40,4 +43,19 @@ assert.equal(infeasible['#nextWindow'].disabled,true);
 const disjoint=renderCase({from:'',to:'',valid:false});
 assert.match(disjoint['#availability'].innerHTML,/No planning days available: the selected scopes or audits have no valid overlapping planning window/);
 assert.match(disjoint['#windowLabel'].textContent,/No valid shared planning window/);
+const noHarvest=renderCase({from:'2027-01-01',to:'2027-06-30',valid:false,criticalReason:'PLANNING_CRITICAL_PERIOD_MISSING'});
+assert.match(noHarvest['#availability'].innerHTML,/MPS-GAP · Harvest period is required.*Companies → Planning/);
+assert.equal(noHarvest['#prevWindow'].disabled,true);
+assert.equal(noHarvest['#nextWindow'].disabled,true);
+const selectaBase={from:'2026-12-14',to:'2027-02-25',valid:true};
+const selectaRules=[
+ {scopeCode:'GRASP',periodName:'Period with most workers',required:true,windows:[{from:'2027-03-01',through:'2027-05-15'}]},
+ {scopeCode:'MPS-GAP',periodName:'Harvest period',required:false,windows:[{from:'2026-11-25',through:'2027-02-25'}]}
+];
+const visitWindowSource=source.slice(source.indexOf('function selectedVisitWindow(){'),source.indexOf('function criticalPlanningMessage20('));
+const selecta=runInNewContext(visitWindowSource+';selectedVisitWindow()',{
+ baseVisitWindow20:()=>selectaBase,criticalPeriodsForVisit20:()=>selectaRules
+});
+assert.equal(selecta.valid,false);
+assert.equal(selecta.criticalPeriodName,'GRASP · Period with most workers');
 console.log('Planning calendar hard constraints: expired window, interval beyond window, disjoint windows PASS');

@@ -8,6 +8,26 @@
 import {createHash} from 'node:crypto';
 
 export const REFERENCE_TABLES_20=Object.freeze({
+ scope_add_on_policy:Object.freeze({maxRows:1000,keyHeaders:['Rule_ID'],gateway:false}),
+ scope_critical_period_policy:Object.freeze({maxRows:1000,keyHeaders:['Rule_ID'],gateway:false}),
+ company_critical_periods:Object.freeze({maxRows:10000,keyHeaders:['Period_ID'],gateway:false}),
+ company_critical_months:Object.freeze({maxRows:10000,keyHeaders:['Period_ID'],gateway:false}),
+ company_certificate_evidence:Object.freeze({maxRows:10000,keyHeaders:['Evidence_ID'],gateway:false}),
+ realized_audit_history_coverage:Object.freeze({maxRows:10000,keyHeaders:['Coverage_ID'],gateway:false}),
+ realized_audit_source_dates:Object.freeze({maxRows:10000,keyHeaders:['Audit_ID'],gateway:false}),
+ audit_rejection_reasons:Object.freeze({maxRows:100,keyHeaders:['Reason_Code'],gateway:false}),
+ notification_config:Object.freeze({sheet:'Notification_Config',range:'Notification_Config!A1:AZ500',maxRows:500,keyHeaders:['EVENT_KEY'],gateway:false}),
+ notification_rules:Object.freeze({sheet:'Notification_Rules',range:'Notification_Rules!A1:AZ500',maxRows:500,keyHeaders:['RULE_KEY'],gateway:false}),
+ notification_templates:Object.freeze({sheet:'Notification_Templates',range:'Notification_Templates!A1:AZ200',maxRows:200,keyHeaders:['TEMPLATE_KEY'],gateway:false}),
+ notification_delivery_settings:Object.freeze({sheet:'System_Config',range:'System_Config!A1:B500',maxRows:500,keyHeaders:['KEY'],gateway:false,
+  allowedKeys:Object.freeze(['DEV_NOTIFICATION_MODE','DEV_TEST_EMAIL','SEND_NOTIFICATIONS','DEFAULT_FROM_EMAIL',
+   'DEFAULT_FROM_NAME','DEFAULT_REPLY_TO','TEST_MODE','TEST_RECIPIENT'])}),
+ certification_bodies:Object.freeze({sheet:'Certification_Bodies',range:'Certification_Bodies!A1:H200',maxRows:200,keyHeaders:['Certification_Body_ID']}),
+ scope_versions:Object.freeze({sheet:'ScopeVersions',range:'ScopeVersions!A1:I1000',maxRows:1000,keyHeaders:['ScopeVersionKey']}),
+ company_scope_hours:Object.freeze({sheet:'Company_Scope_Hours',range:'Company_Scope_Hours!A1:M2004',maxRows:2004,keyHeaders:['OverrideId']}),
+ company_scopes:Object.freeze({sheet:'Company_Scopes',range:'Company_Scopes!A1:M1005',maxRows:1005,keyHeaders:['Company_Scope_ID']}),
+ scope_dependencies:Object.freeze({sheet:'Config_Scope_Dependencies',range:'Config_Scope_Dependencies!A1:G1000',maxRows:1000,keyHeaders:['Dependency_ID']}),
+ auditor_identity_versions:Object.freeze({sheet:'Auditor_Identity_Versions',range:'Auditor_Identity_Versions!A1:P2000',maxRows:2000,keyHeaders:['Version_ID']}),
  auditors:Object.freeze({sheet:'Auditors',range:'Auditors!A1:AZ500',maxRows:500,keyHeaders:['Auditor UID','AuditorUID','Auditor_UID','UID','Auditor ID','AuditorID']}),
  companies:Object.freeze({sheet:'Companies',range:'Companies!A1:AZ1024',maxRows:1024,keyHeaders:['Company_UID','Company UID','CompanyUid','UID']}),
  config_scopes:Object.freeze({sheet:'Config_Scopes',range:'Config_Scopes!A1:AZ128',maxRows:128,keyHeaders:['SlotKey','Slot key','Slot']})
@@ -59,11 +79,15 @@ export function planReferenceTable20(table,values){
  if(!Array.isArray(values)||!values.length||blank(values[0]))throw Error('REFERENCE_SOURCE_HEADER_MISSING');
  if(values.length>=def.maxRows)throw Error('REFERENCE_SOURCE_TRUNCATED');
  const headers=trimRow(values[0]),keyIndex=referenceKeyIndex20(table,headers);
+ if(def.allowedKeys&&(headers.length!==2||headers[0]!=='KEY'||headers[1]!=='DEV'))
+  throw Error('REFERENCE_DEV_NOTIFICATION_SETTINGS_SCHEMA_INVALID');
  if(keyIndex<0)throw Error('REFERENCE_SOURCE_KEY_COLUMN_MISSING');
  const rows=[],seen=new Set();let blankRows=0,missingKey=0,invalidKey=0,duplicateKey=0;
  values.slice(1).forEach((row,i)=>{
   if(blank(row)){blankRows++;return;}
   const key=cellString(row[keyIndex]).trim();
+  if(def.allowedKeys&&!def.allowedKeys.includes(key))return;
+  if(def.allowedKeys&&trimRow(row).length>2)throw Error('REFERENCE_DEV_NOTIFICATION_SETTINGS_SCHEMA_INVALID');
   if(!key){missingKey++;return;}
   if(!validKey(key)){invalidKey++;return;}
   if(seen.has(key)){duplicateKey++;return;}
@@ -89,11 +113,14 @@ export function compareReferenceMatrix20(sheetValues,firestoreMatrix){
  return {sheetRows:a.length,firestoreRows:b.length,differing,equal:differing===0};
 }
 
-export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)'}={}){
+export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',productionReadOnly=false}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||'')||typeof getToken!=='function')throw Error('REFERENCE_FIRESTORE_CONFIG_INVALID');
+ if(productionReadOnly&&(projectId!=='audit-management-system-2-prod'||databaseId!=='(default)'))throw Error('REFERENCE_PROD_FIRESTORE_BINDING_INVALID');
+ const metaCollection=productionReadOnly?'ams_reference_20_prod_meta':META;
+ const tableCollection=productionReadOnly?table=>'ams_reference_20_prod_'+table:rowsCollection;
  const root='projects/'+projectId+'/databases/'+databaseId+'/documents';
  const base='https://firestore.googleapis.com/v1/'+root.split('/').map(encodeURIComponent).join('/');
- const metaUrl=table=>{tableDef(table);return base+'/'+META+'/'+encodeURIComponent(table);};
+ const metaUrl=table=>{tableDef(table);return base+'/'+metaCollection+'/'+encodeURIComponent(table);};
  const writeName=(collection,id)=>root+'/'+collection+'/'+id;
  async function request(url,method='GET',body){
   const token=await getToken();if(!token)throw Error('REFERENCE_FIRESTORE_TOKEN_REQUIRED');
@@ -108,7 +135,7 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
  async function listRows(table,limit){
   tableDef(table);const out=[];let pageToken='';
   do{
-   const r=await request(base+'/'+rowsCollection(table)+'?pageSize=300'+(pageToken?'&pageToken='+encodeURIComponent(pageToken):''));
+   const r=await request(base+'/'+tableCollection(table)+'?pageSize=300'+(pageToken?'&pageToken='+encodeURIComponent(pageToken):''));
    if(!r.ok)throw Error('REFERENCE_FIRESTORE_LIST_'+r.status);
    const json=await r.json();
    for(const raw of json.documents||[]){const p=payloadOf(raw),id=raw.name.slice(raw.name.lastIndexOf('/')+1);if(p.key!==id)throw Error('REFERENCE_FIRESTORE_KEY_MISMATCH');out.push(p);}
@@ -129,7 +156,7 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
  }
  /** Create-only backfill of a validated plan. Existing identical rows are skipped (resume);
   * any differing existing row or an existing meta document aborts without writes. */
- async function backfillTable(plan,{expectedManifest}={}){
+ async function backfillTable(plan,{expectedManifest,source='SHEETS_BACKFILL'}={}){
   if(!plan||plan.counts.blocked)throw Error('REFERENCE_BACKFILL_BLOCKED');
   if(plan.manifest!==expectedManifest)throw Error('REFERENCE_BACKFILL_MANIFEST_MISMATCH');
   if(await readMeta(plan.table))throw Error('REFERENCE_BACKFILL_ALREADY_MIGRATED');
@@ -145,12 +172,12 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
   for(let i=0;i<pending.length;i+=400)
    await commit(pending.slice(i,i+400).map(row=>({update:{name:writeName(collection,row.key),fields:{payload:encode(row)}},currentDocument:{exists:false}})));
   // Meta last: readers ignore the table until every row exists.
-  await commit([{update:{name:writeName(META,plan.table),fields:{payload:encode({table:plan.table,headers:plan.headers,rowCount:plan.rows.length,revision:1,manifest:plan.manifest,source:'SHEETS_BACKFILL'})}},currentDocument:{exists:false}}]);
+  await commit([{update:{name:writeName(META,plan.table),fields:{payload:encode({table:plan.table,headers:plan.headers,rowCount:plan.rows.length,revision:1,manifest:plan.manifest,source})}},currentDocument:{exists:false}}]);
   return {table:plan.table,written:pending.length,skipped:plan.rows.length-pending.length};
  }
  /** Atomic multi-table change: row puts/deletes plus a meta revision bump per table, each guarded
   * by that table's meta updateTime. Precondition failures surface as REFERENCE_FIRESTORE_CONFLICT. */
- async function commitChanges(changes){
+ async function commitChanges(changes,{auditEvent,readPreconditions=[],qualificationProvision=[]}={}){
   if(!Array.isArray(changes)||!changes.length)throw Error('REFERENCE_FIRESTORE_CHANGES_REQUIRED');
   const writes=[],metaAt=[];
   for(const c of changes){
@@ -165,6 +192,25 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
    const {updateTime,stale,staleReason,...meta}=c.meta;
    metaAt.push(writes.length);
    writes.push({update:{name:writeName(META,c.table),fields:{payload:encode({...meta,headers:c.headers,rowCount:c.rowCount,revision:meta.revision+1,lastWriter:String(c.writer||'UNKNOWN')})}},currentDocument:{updateTime}});
+  }
+  for(const {table,meta} of readPreconditions){
+   tableDef(table);
+   if(!meta?.updateTime||changes.some(change=>change.table===table))
+    throw Error('REFERENCE_FIRESTORE_META_PRECONDITION_REQUIRED');
+   writes.push({verify:writeName(META,table),currentDocument:{updateTime:meta.updateTime}});
+  }
+  if(qualificationProvision.length){
+   const prefix='projects/'+projectId+'/databases/(default)/documents/ams_scope20_auditor_qualifications_20_dev/';
+   if(qualificationProvision.length!==2||!changes.some(change=>change.table==='auditors')||
+      qualificationProvision.some(write=>!write.update?.name?.startsWith(prefix)||!write.currentDocument))
+    throw Error('REFERENCE_FIRESTORE_QUALIFICATION_PROVISION_INVALID');
+   writes.push(...qualificationProvision);
+  }
+  if(auditEvent){
+   if(!validKey(auditEvent.id)||!validKey(auditEvent.actorUid)||!validKey(auditEvent.entityUid))
+    throw Error('REFERENCE_FIRESTORE_AUDIT_EVENT_INVALID');
+   writes.push({update:{name:writeName('ams_reference_20_dev_change_log',auditEvent.id),
+    fields:{payload:encode(auditEvent)}},currentDocument:{exists:false}});
   }
   const r=await request(base+':commit','POST',{writes});
   if(!r.ok){
@@ -181,7 +227,7 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
   const r=await request(u,'PATCH',{fields:{payload:{mapValue:{fields:{stale:{booleanValue:true},staleReason:{stringValue:String(reason||'UNKNOWN').slice(0,80)}}}}}});
   if(!r.ok)throw Error('REFERENCE_FIRESTORE_STALE_MARK_'+r.status);
  }
- return Object.freeze({readMeta,readTable,backfillTable,commitChanges,markStale});
+ return Object.freeze(productionReadOnly?{readMeta,readTable}:{readMeta,readTable,backfillTable,commitChanges,markStale});
 }
 
 /** Revision-validated reader: one meta GET per call; rows reload only when the revision changes. */

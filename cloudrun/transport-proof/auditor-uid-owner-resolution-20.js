@@ -22,11 +22,12 @@ export function currentAuditorUid20(auditorValues,email,{required=false}={}){
 export function assignedUid20(auditHeader,auditRow,{required=false,assignedEmail=''}={}){
  if(!required)return '';
  if(!Array.isArray(auditHeader)||!Array.isArray(auditRow))throw Error('ASSIGNMENT_UID_SOURCE_MISSING');
- if(auditHeader.some((v,i)=>!key(v)||auditHeader.findIndex(x=>key(x)===key(v))!==i))throw Error('ASSIGNMENT_UID_SCHEMA_AMBIGUOUS');
- const u=idx(auditHeader,['Auditor_UID','Assigned_Auditor_UID']);
- if(u<0)throw Error('ASSIGNMENT_UID_SCHEMA_MISSING');
- const uid=str(auditRow[u]);
+ const canonical=idx(auditHeader,['Auditor_UID']);
  const alternate=idx(auditHeader,['Assigned_Auditor_UID']);
+ const u=canonical>=0?canonical:alternate;
+ if(u<0)throw Error('ASSIGNMENT_UID_SCHEMA_MISSING');
+ if(auditHeader.some((v,i)=>(key(v)==='auditor_uid'&&i!==canonical)||(key(v)==='assigned_auditor_uid'&&i!==alternate)))throw Error('ASSIGNMENT_UID_SCHEMA_AMBIGUOUS');
+ const uid=str(auditRow[u]);
  if(alternate>=0&&alternate!==u&&str(auditRow[alternate])&&str(auditRow[alternate])!==uid)throw Error('ASSIGNMENT_UID_ALIASES_CONFLICT');
  if(str(assignedEmail)&&!uid)throw Error('ASSIGNMENT_UID_MISSING');
  return uid;

@@ -142,7 +142,8 @@ function integratedCancel(useLegacyRows){
   calls.push({method,path:u.pathname});
   if(method==='GET'&&u.pathname.endsWith('/values:batchGet')){
    return ok({valueRanges:u.searchParams.getAll('ranges').map(range=>({
-    values:range==='Notification Queue!A1:M5000'?queue:
+    range,
+    values:range.startsWith('Notification Queue!')?queue:
      current.get(range)?.length?[current.get(range)]:[]
    }))});
   }
@@ -193,8 +194,8 @@ assert.deepEqual(newResult,oldResult);
 assert.deepEqual([...integratedNew.current],[...integratedOld.current]);
 assert.deepEqual(integratedNew.queue,integratedOld.queue);
 assert.deepEqual(integratedNew.proof(),integratedOld.proof());
-assert.equal(integratedOld.calls.filter(x=>x.method==='GET').length,10);
-assert.equal(integratedNew.calls.filter(x=>x.method==='GET').length,8,
+assert.equal(integratedOld.calls.filter(x=>x.method==='GET').length,18);
+assert.equal(integratedNew.calls.filter(x=>x.method==='GET').length,16,
  'A complete CANCEL keeps queue deduplication and final verification while saving two reads');
 console.log('PASS CANCEL saves two Sheets reads while preserving row checks, fences and final verification');
 

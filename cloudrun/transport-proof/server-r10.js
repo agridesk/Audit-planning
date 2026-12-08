@@ -210,6 +210,8 @@ http.createServer(async(req,res)=>{
     if(!identity)return sendJson(res,401,{success:false,error:'SESSION_REQUIRED',build:BUILD});
     if(clean(identity.role).toLowerCase()!=='manager')return sendJson(res,403,{success:false,error:'ROLE_FORBIDDEN',build:BUILD});
     let body={};try{body=JSON.parse(raw||'{}');}catch{return sendJson(res,400,{success:false,error:'BAD_JSON',build:BUILD});}
+    if(process.env.AMS_RUNTIME_ENV==='DEV')
+      return sendJson(res,410,{success:false,error:'LEGACY_PLANNING_HANDOFF_DISABLED',build:BUILD});
     try{return sendJson(res,200,{success:true,...buildPlanningSelectionHandoff(identity,body.auditIds,body.mode),build:BUILD});}
     catch(e){return sendJson(res,400,{success:false,error:clean(e?.message||e),build:BUILD});}
   }

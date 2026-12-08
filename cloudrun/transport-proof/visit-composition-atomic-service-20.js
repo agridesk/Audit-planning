@@ -193,7 +193,7 @@ function validate(preview,sourceAuditId,mode,requestedRevision){
  }
  return [...claimsByAuditor.values()].sort((a,b)=>a.auditorId.localeCompare(b.auditorId));
 }
-export function createVisitCompositionAtomicService20({store,gate,availabilityService,hardGate,preflight,projector,appendProjector}={}){
+export function createVisitCompositionAtomicService20({store,gate,availabilityService,hardGate,preflight,projector,appendProjector,modelCCompositionEnabled=false}={}){
  const functions=[[store,'readAudit'],[store,'readOutbox'],[store,'commitMulti'],[store,'markProjected'],
   [gate,'acquire'],[gate,'release'],[gate,'uncertain'],
   [availabilityService,'acquirePlanningLease'],[availabilityService,'releasePlanningLease'],[availabilityService,'markPlanningLeaseUncertain'],
@@ -213,7 +213,7 @@ export function createVisitCompositionAtomicService20({store,gate,availabilitySe
    throw Error('VISIT_COMPOSITION_RECOVERY_REQUIRED');
   }
   const leases=[],leaseActor={role:'manager',id:actor.auditorId};
-  let lock=null,attempted=false,committed=false,projected=false;
+  let lock=null,attempted=false,committed=false,projected=false,definitelyRejected=false;
   try{
    // Global gate must precede source preflight to eliminate read/write races.
    lock=await gate.acquire({operationId,actorId:actor.auditorId,kind:'VISIT_COMPOSITION_'+mode});
@@ -261,7 +261,11 @@ export function createVisitCompositionAtomicService20({store,gate,availabilitySe
     throw Error('VISIT_COMPOSITION_SHEETS_PRECONDITION_CONFLICT_BEFORE_COMMIT');
    attempted=true;
    const receipt=await store.commitMulti({operationId,actorId:actor.auditorId,
-    action:'VISIT_COMPOSITION_'+mode,entities,projectionPlan:plan});
+    action:'VISIT_COMPOSITION_'+mode,entities,projectionPlan:plan,
+    ...(modelCCompositionEnabled&&mode==='SEPARATELY'?{modelCComposition:{
+     sourceAuditId,visits:preview.visits.map(visit=>({auditId:visit.auditId,companyUid:visit.companyUid,obligationId:visit.obligationIds[0]})),
+     remainingObligationIds:preview.remainingObligationIds??[]
+    }}:{})}).catch(error=>{definitelyRejected=error?.writeOutcome==='NOT_COMMITTED';throw error;});
    committed=true;
    if(receipt.replayed)throw Error('VISIT_COMPOSITION_UNEXPECTED_REPLAY');
    await projector.apply({operationId,gateToken:lock.token,plan});
@@ -283,13 +287,13 @@ export function createVisitCompositionAtomicService20({store,gate,availabilitySe
    let leaseCleanupFailed=false;
    for(const lease of leases.filter(x=>!x.released)){
     try{
-     if(!attempted)await availabilityService.releasePlanningLease({actor:leaseActor,...lease});
+     if(!attempted||definitelyRejected)await availabilityService.releasePlanningLease({actor:leaseActor,...lease});
      else await availabilityService.markPlanningLeaseUncertain({actor:leaseActor,...lease,reason:'VISIT_COMPOSITION_WRITE_UNCERTAIN'});
     }catch{leaseCleanupFailed=true;/* Never release the gate with an unverified lease. */}
    }
    if(lock){
     if(!attempted&&leaseCleanupFailed)await gate.uncertain({token:lock.token,reason:'VISIT_COMPOSITION_PREFLIGHT_LEASE_CLEANUP_UNCERTAIN'});
-    else if(!attempted)await gate.release({token:lock.token,verified:true,proof:'VISIT_COMPOSITION_PREFLIGHT_REJECTED'});
+    else if(!attempted||definitelyRejected)await gate.release({token:lock.token,verified:true,proof:'VISIT_COMPOSITION_PREFLIGHT_REJECTED'});
     else if(projected)await gate.uncertain({token:lock.token,reason:'VISIT_COMPOSITION_PROJECTED_LEASE_RELEASE_UNCERTAIN'});
     else{
      if(committed&&typeof store.markUncertain==='function')

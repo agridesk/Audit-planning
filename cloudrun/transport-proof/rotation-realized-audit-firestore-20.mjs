@@ -6,6 +6,7 @@ const {scopeSlotsFromConfig20}=require('./rotation-config-scope-slots-20.cjs');
 const {strictAmsCompletedHistory20}=require('./rotation-ams-strict-source-20.cjs');
 const COLLECTION='ams_rotation_realized_audits_20_dev';
 const LIVE_COLLECTION='ams_rotation_realized_audit_events_20_dev';
+const BASELINE_COLLECTION='ams_realized_audits_20_dev';
 const MIGRATIONS='ams_rotation_realized_audit_migrations_20_dev';
 const clean=v=>String(v??'').trim();
 const normalize=v=>clean(v).toLowerCase().replace(/[\s_-]+/g,'');
@@ -21,6 +22,12 @@ const validRecord=record=>record&&typeof record==='object'&&!Array.isArray(recor
  validDate(record.completedAt)&&
  Number.isSafeInteger(record.year)&&record.year>=2000&&record.year<=new Date().getUTCFullYear()&&record.year===Number(record.completedAt.slice(0,4))&&
  Array.isArray(record.scopeSlots)&&record.scopeSlots.length>0&&new Set(record.scopeSlots).size===record.scopeSlots.length&&record.scopeSlots.every(slot=>/^SCOPE_(?:0[1-9]|1[0-9]|20)$/.test(slot));
+// Keep the schema-v1 manifest order independent of the order Firestore returns map fields.
+function recordManifest20(records){
+ const ordered=[...records].sort((a,b)=>a.auditId.localeCompare(b.auditId));
+ return hash(stable(ordered.map(({auditId,company,companyUid,auditorUid,status,completedAt,year,scopeSlots})=>
+  ({auditId,company,companyUid,auditorUid,status,completedAt,year,scopeSlots}))));
+}
 export const isValidRotationRealizedAudit20=record=>validRecord(record);
 export const rotationRealizedAuditDocumentId20=auditId=>hash(auditId);
 const encode=v=>{
@@ -89,7 +96,7 @@ export function prepareRotationRealizedAuditMigration20({scopeRows,completedRows
  const ordered=[...records.values()].map(record=>({...record,scopeSlots:record.scopeSlots.sort()})).sort((a,b)=>a.auditId.localeCompare(b.auditId));
  if(!ordered.length)throw Error('ROTATION_HISTORY_COMPLETED_ROWS_EMPTY');
  const sourceManifest=hash(JSON.stringify([scopeRows,completedRows]));
- return {sourceManifest,recordManifest:hash(stable(ordered)),records:ordered,stats:{completedAudits:ordered.length,scopeEvents:events.length}};
+ return {sourceManifest,recordManifest:recordManifest20(ordered),records:ordered,stats:{completedAudits:ordered.length,scopeEvents:events.length}};
 }
 export function rotationRealizedAuditRows20(records,scopeRows){
  if(!Array.isArray(records)||!Array.isArray(scopeRows))throw Error('ROTATION_HISTORY_READMODEL_INPUT_INVALID');
@@ -101,10 +108,21 @@ export function rotationRealizedAuditRows20(records,scopeRows){
   return [clean(record.company),clean(record.companyUid),clean(record.auditorUid),clean(record.status),record.year,clean(record.completedAt),...scopeHeaders.map(slot=>record.scopeSlots.includes(slot)?'X':'')];
  })];
 }
-export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,fetchImpl=fetch}={}){
+export function portalCompletedDate20(record,snapshot){
+ const timestamp=snapshot?.portalCompletedAt;
+ if(typeof timestamp==='string'&&Number.isFinite(Date.parse(timestamp))&&snapshot.portalCompletedByUid)
+  return new Date(timestamp).toISOString().slice(0,10);
+ return record?.live===true&&validDate(record.completedAt)?record.completedAt:'';
+}
+
+export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,fetchImpl=fetch,productionReadOnly=false}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||'')||typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('ROTATION_FIRESTORE_CONFIG_INVALID');
+ if(productionReadOnly&&projectId!=='audit-management-system-2-prod')throw Error('ROTATION_PROD_FIRESTORE_BINDING_INVALID');
  const root='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/(default)/documents';
- const collection=root+'/'+COLLECTION,migration=root+'/'+MIGRATIONS+'/active';
+ const activeCollection=productionReadOnly?'ams_rotation_realized_audits_20_prod':COLLECTION;
+ const liveCollection=productionReadOnly?'ams_rotation_realized_audit_events_20_prod':LIVE_COLLECTION;
+ const migrationCollection=productionReadOnly?'ams_rotation_realized_audit_migrations_20_prod':MIGRATIONS;
+ const collection=root+'/'+activeCollection,migration=root+'/'+migrationCollection+'/active';
  const resource=(name,id)=>'projects/'+name+'/databases/(default)/documents/'+id;
  const docId=rotationRealizedAuditDocumentId20;
  async function request(url,method='GET',body){
@@ -128,7 +146,7 @@ export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,
   if(!value||value.auditId!=='active'||value.schemaVersion!==1||!Number.isSafeInteger(value.recordCount)||!/^[0-9a-f]{64}$/.test(value.sourceManifest||'')||!/^[0-9a-f]{64}$/.test(value.recordManifest||''))throw Error('ROTATION_FIRESTORE_MIGRATION_CORRUPT');
   return value;
  }
- async function listCollectionRecords(name){
+ async function listCollectionRecords(name,decodeRecord=decodeDocument){
   const records=[];let pageToken='',pages=0;
   do{
    if(++pages>50)throw Error('ROTATION_FIRESTORE_SCAN_LIMIT');
@@ -136,17 +154,34 @@ export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,
    const response=await request(url.toString());
    if(!response.ok)throw Error('ROTATION_FIRESTORE_LIST_'+response.status);
    const page=await response.json();
-   for(const raw of page.documents||[])records.push(decodeDocument(raw));
+   for(const raw of page.documents||[])records.push(decodeRecord(raw));
    if(records.length>10000)throw Error('ROTATION_FIRESTORE_SCAN_LIMIT');
    pageToken=page.nextPageToken||'';
   }while(pageToken);
   return records;
  }
- const listRecords=()=>listCollectionRecords(COLLECTION);
- const listLiveRecords=()=>listCollectionRecords(LIVE_COLLECTION);
+ async function planFromRealizedAudits(){
+  const records=await listCollectionRecords(BASELINE_COLLECTION,raw=>{
+   if(!raw?.updateTime||!raw.fields?.payload)throw Error('ROTATION_FIRESTORE_DOCUMENT_CORRUPT');
+   const audit=decode(raw.fields.payload),completedAt=audit?.dateCompleted;
+   const record={auditId:audit?.auditId,auditorUid:audit?.auditorUid,company:audit?.company,
+    companyUid:audit?.companyUid,completedAt,scopeSlots:audit?.scopeSlotKeys,status:audit?.status,
+    year:validDate(completedAt)?Number(completedAt.slice(0,4)):null};
+   if(!validRecord(record))throw Error('ROTATION_FIRESTORE_BASELINE_INVALID');
+   return {...record,scopeSlots:[...record.scopeSlots].sort()};
+  });
+  if(!records.length||new Set(records.map(record=>record.auditId)).size!==records.length)
+   throw Error('ROTATION_FIRESTORE_BASELINE_INVALID');
+  records.sort((a,b)=>a.auditId.localeCompare(b.auditId));
+  return {records,sourceManifest:hash(stable([BASELINE_COLLECTION,records])),stats:{
+   completedAudits:records.length,scopeEvents:records.reduce((sum,record)=>sum+record.scopeSlots.length,0)
+  }};
+ }
+ const listRecords=()=>listCollectionRecords(activeCollection);
+ const listLiveRecords=()=>listCollectionRecords(liveCollection);
  async function preview({records,sourceManifest}={}){
   if(!Array.isArray(records)||!records.length||records.length>10000||records.some(record=>!validRecord(record))||! /^[0-9a-f]{64}$/.test(sourceManifest||''))throw Error('ROTATION_FIRESTORE_PLAN_INVALID');
-  const recordManifest=hash(stable([...records].sort((a,b)=>a.auditId.localeCompare(b.auditId))));
+  const recordManifest=recordManifest20(records);
   const [existing,migrationRecord]=await Promise.all([listRecords(),getMigration()]);
   if(migrationRecord&&(migrationRecord.sourceManifest!==sourceManifest||migrationRecord.recordManifest!==recordManifest||migrationRecord.recordCount!==records.length))throw Error('ROTATION_FIRESTORE_SOURCE_CHANGED');
   const expected=new Map(records.map(record=>[docId(record.auditId),record]));
@@ -185,22 +220,22 @@ export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,
   }
   return {applied:true,sourceManifest,recordCount:records.length,created:plan.createCount,replayed:plan.replayCount};
  }
- async function read(){
+ async function read({includeLiveOrigin=false}={}){
   const marker=await getMigration();
   if(!marker)throw Error('ROTATION_FIRESTORE_MIGRATION_NOT_READY');
   const [records,liveRecords]=await Promise.all([listRecords(),listLiveRecords()]);
   if(records.length!==marker.recordCount)throw Error('ROTATION_FIRESTORE_MIGRATION_PARITY_FAILED');
   if(records.some(record=>!validRecord(record)))throw Error('ROTATION_FIRESTORE_RECORD_INVALID');
   const ordered=records.sort((a,b)=>a.auditId.localeCompare(b.auditId));
-  if(hash(stable(ordered))!==marker.recordManifest)throw Error('ROTATION_FIRESTORE_MIGRATION_PARITY_FAILED');
+  if(recordManifest20(ordered)!==marker.recordManifest)throw Error('ROTATION_FIRESTORE_MIGRATION_PARITY_FAILED');
   const byAuditId=new Map(ordered.map(record=>[record.auditId,record]));
   for(const record of liveRecords){
    if(!validRecord(record))throw Error('ROTATION_FIRESTORE_RECORD_INVALID');
    const prior=byAuditId.get(record.auditId);
    if(prior&&stable(prior)!==stable(record))throw Error('ROTATION_FIRESTORE_LIVE_CONFLICT');
-   byAuditId.set(record.auditId,record);
+   byAuditId.set(record.auditId,includeLiveOrigin?{...record,live:true}:record);
   }
   return [...byAuditId.values()].sort((a,b)=>a.auditId.localeCompare(b.auditId));
  }
- return Object.freeze({preview,apply,read});
+ return Object.freeze(productionReadOnly?{read}:{planFromRealizedAudits,preview,apply,read});
 }

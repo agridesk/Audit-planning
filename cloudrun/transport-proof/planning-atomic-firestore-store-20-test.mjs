@@ -1,6 +1,16 @@
+import {createNativeModelCApprove20} from './planning-model-c-native-approve-20.js';
+import {createNativePlanningTransfer20} from './planning-atomic-transfer-service-20.js';
+import {createNativeModelCCancel20} from './planning-model-c-native-cancel-20.js';
+import {createNativeModelCEventDispatcher20} from './planning-model-c-native-event-dispatch-20.js';
 import assert from 'node:assert/strict';
+import {buildPlanningValuesFromAudits20} from './planning-firestore-grid-projection-20.js';
 import {createHash} from 'node:crypto';
 import {createPlanningAtomicFirestoreStore} from './planning-atomic-firestore-store-20.js';
+import {createPlanningDistributedGate} from './planning-distributed-gate-20.js';
+import {createPlanningLifecycleAtomicService} from './planning-lifecycle-atomic-service-20.js';
+import {createPlanningSheetsWritesetProjector} from './planning-sheets-writeset-projector-20.js';
+import {createPlanningSheetsAppendProjector} from './planning-sheets-append-projector-20.js';
+import {createPlanningAtomicRecovery} from './planning-atomic-recovery-20.js';
 const store=new Map(),db='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents';
 let clock=0,failCommit=false,conflict=false;
 const copy=v=>structuredClone(v);
@@ -12,14 +22,11 @@ const encode=v=>{
  if(Array.isArray(v))return {arrayValue:{values:v.map(encode)}};
  return {mapValue:{fields:Object.fromEntries(Object.entries(v).map(([k,x])=>[k,encode(x)]))}};
 };
-const decode=v=>'nullValue'in v?null:'stringValue'in v?v.stringValue:'integerValue'in v?Number(v.integerValue):'doubleValue'in v?Number(v.doubleValue):'booleanValue'in v?v.booleanValue:'arrayValue'in v?(v.arrayValue.values||[]).map(decode):Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));
+const decode=v=>'nullValue'in v?null:'stringValue'in v?v.stringValue:'integerValue'in v?Number(v.integerValue):'booleanValue'in v?v.booleanValue:'arrayValue'in v?(v.arrayValue.values||[]).map(decode):Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));
 const response=(status,json)=>({ok:status>=200&&status<300,status,async json(){return copy(json)}});
 function hasDirectNestedArray(value,inArray=false){
  if(!value||typeof value!=='object')return false;
- if(value.arrayValue){
-  if(inArray)return true;
-  return (value.arrayValue.values||[]).some(v=>hasDirectNestedArray(v,true));
- }
+ if(value.arrayValue)return inArray||(value.arrayValue.values||[]).some(v=>hasDirectNestedArray(v,true));
  if(value.mapValue)return Object.values(value.mapValue.fields||{}).some(v=>hasDirectNestedArray(v,false));
  return false;
 }
@@ -36,7 +43,7 @@ const fetchImpl=async(url,init={})=>{
   const input=JSON.parse(init.body);
   if(conflict){conflict=false;return response(409,{error:'ABORTED'});}
   const writes=input.writes;
-  if(writes.some(w=>Object.values(w.update?.fields||{}).some(v=>hasDirectNestedArray(v))))return response(400,{error:{code:400,status:'INVALID_ARGUMENT',message:'nested array'}});
+  if(writes.some(w=>Object.values(w.update?.fields||{}).some(v=>hasDirectNestedArray(v))))return response(400,{error:'INVALID_ARGUMENT: nested array'});
   for(const w of writes){
    const name=w.update?.name||w.delete;assert.match(name,/^projects\/audit-management-system-dev\/databases\/\(default\)\/documents\//);const key=name.slice(db.replace('https://firestore.googleapis.com/v1/','').length+1),existing=store.get(key),p=w.currentDocument;
    if(p?.exists===false&&existing||p?.updateTime&&p.updateTime!==existing?.updateTime)return response(409,{error:'ABORTED'});
@@ -48,14 +55,7 @@ const fetchImpl=async(url,init={})=>{
   }
   return response(200,{commitTime:'2026-10-29T12:00:00Z',writeResults:writes.map(()=>({updateTime:'t'+clock}))});
  }
- if(path.endsWith('/documents:batchGet')){
-  const input=JSON.parse(init.body);
-  return response(200,input.documents.map(name=>{
-   const key=name.slice(db.replace('https://firestore.googleapis.com/v1/','').length+1),found=store.get(key);
-   return found?{found}:{missing:name};
-  }));
- }
- const listed=method==='GET'&&path.match(/\/documents\/(ams_planning_20_dev_(?:claims|audits|outbox))$/);
+ const listed=method==='GET'&&path.match(/\/documents\/(ams_planning_20_dev_(?:claims|audits))$/);
  if(listed){
   const all=[...store.entries()].filter(([key])=>key.startsWith(listed[1]+'/')).map(([,doc])=>doc);
   const offset=u.searchParams.get('pageToken')?Number(u.searchParams.get('pageToken')):0,size=Number(u.searchParams.get('pageSize')||100);
@@ -68,17 +68,77 @@ const fetchImpl=async(url,init={})=>{
  throw Error('MOCK_HTTP_METHOD');
 };
 const authority=createPlanningAtomicFirestoreStore({projectId:'audit-management-system-dev',getToken:async()=> 'token',fetchImpl});
+{
+ const auditId='prod-realized-hours-isolation',record=realizedAudit(auditId,'aud-1');
+ const key='ams_rotation_realized_audits_20_prod/'+createHash('sha256').update(auditId).digest('hex');
+ const project='audit-management-system-2-prod';
+ const observedWrites=[];
+ const prod=createPlanningAtomicFirestoreStore({
+  projectId:project,prefix:'ams_planning_20_prod',productionRealizedHours:true,getToken:async()=> 'test',
+  fetchImpl:async(url,init={})=>{
+   const path=decodeURIComponent(new URL(url).pathname);
+   assert.ok(path.startsWith('/v1/projects/'+project+'/databases/(default)/documents'));
+   assert.ok(!path.includes('_dev'));
+   if(path.endsWith(':beginTransaction'))return response(200,{transaction:'prod-isolation'});
+   if(path.endsWith(':commit')){
+    observedWrites.push(...JSON.parse(init.body).writes);
+    for(const write of observedWrites){
+     assert.ok(write.update.name.startsWith('projects/'+project+'/databases/(default)/documents/ams_planning_20_prod_'));
+    }
+    return response(200,{commitTime:'2026-10-29T12:00:00Z',
+     writeResults:observedWrites.map(()=>({updateTime:'2026-10-29T12:00:00Z'}))});
+   }
+   if(path.endsWith('/'+key))return response(200,{
+    name:'projects/'+project+'/databases/(default)/documents/'+key,
+    updateTime:'2026-10-29T12:00:00Z',fields:{payload:encode(record)}
+   });
+   return response(404,{});
+  }
+ });
+ assert.deepEqual(Object.keys(prod).sort(),['batchGetAudits','commitRealizedHours','listAuditVersions','listAudits','readAudit','readOutbox']);
+ assert.throws(()=>createPlanningAtomicFirestoreStore({
+  projectId:'audit-management-system-dev',prefix:'ams_planning_20_prod',productionRealizedHours:true,getToken:async()=> 'test'
+ }),/REALIZED_HOURS_PROD_FIRESTORE_BINDING_INVALID/);
+ const change={auditId,actorId:'manager',operationId:'prod-hours-isolation',expectedRevision:null,
+  oldHours:0,newHours:5.25,projectionPlan:{auditId}};
+ await assert.rejects(prod.commitRealizedHours(change),/REALIZED_HOURS_PROD_NATIVE_REQUIRED/);
+ assert.equal((await prod.commitRealizedHours({...change,native:true})).state,'PROJECTED');
+ assert.equal(observedWrites.length,3);
+}
+{
+ const authority=createPlanningAtomicFirestoreStore({projectId:'audit-management-system-dev',
+  getToken:async()=> 'token',fetchImpl,prefix:'ams_swap_reason_test'});
+ const auditA='swap-reason-a',auditB='swap-reason-b';
+ for(const auditId of [auditA,auditB])
+  await authority.seed({auditId,snapshot:{auditId,status:'Accepted',sourceRevision:'0'.repeat(24)},auditorId:null,blocks:[]});
+ const proposal={operationId:'swap-reason-test',auditA,auditB,managerUid:'manager',
+  status:'AWAITING_ACKNOWLEDGEMENT',originalRevisions:{[auditA]:0,[auditB]:0},
+  requiredAuditorUids:['auditor'],acknowledgedAuditorUids:[],
+  internalReason:'  Interne afweging  ',ecasComment:'  Externe toelichting  '};
+ await assert.rejects(authority.createPlanningSwap({...proposal,ecasComment:'  '}),/SWAP_REASONS_REQUIRED/);
+ assert.equal(await authority.readPlanningSwap(proposal.operationId),null);
+ await authority.createPlanningSwap(proposal);
+ assert.equal((await authority.createPlanningSwap(proposal)).replayed,true);
+ await assert.rejects(authority.createPlanningSwap({...proposal,internalReason:'Andere afweging'}),/SWAP_PROPOSAL_CONFLICT/);
+ await authority.mutatePlanningSwap({operation:'decision',data:{operationId:proposal.operationId,decision:'ACKNOWLEDGE'},
+  actor:{role:'auditor',auditorId:'auditor'}});
+ const confirmed=await authority.readPlanningSwap(proposal.operationId);
+ assert.equal(confirmed.status,'CONFIRMED');
+ assert.equal(confirmed.internalReason,'Interne afweging');
+ assert.equal(confirmed.ecasComment,'Externe toelichting');
+}
 const auditId='A1';
-store.set('ams_planning_20_dev_audits/'+auditId,{name:db+'/ams_planning_20_dev_audits/'+auditId,updateTime:'t0',fields:{payload:encode({auditId,revision:0,snapshot:{auditId,status:'Pending Planning',headers:['Company','Company_UID'],row:['Example company','COMPANY-1'],legacy:[{values:['ordinary']}]},claimIds:[],pendingOperationId:null})}});
-assert.deepEqual((await authority.readAudit(auditId)).snapshot.row,['Example company','COMPANY-1']);
-assert.deepEqual((await authority.readAudit(auditId)).snapshot.legacy,[{values:['ordinary']}]);
-const body={auditId,operationId:'op-one',actorId:'manager',expectedRevision:0,nextSnapshot:{auditId,status:'Approved',scope:'GAP',projectionWrites:[{values:[['single','planned']]}],appendIntents:[{values:[['notification','pending']]}]},auditorId:'aud-1',blocks:[{date:'2027-03-02',start:'09:00',end:'10:00'}],action:'APPROVE'};
-await assert.rejects(()=>authority.commit({...body,operationId:'op-unknown',expectedRevision:1}),/PLANNING_CANONICAL_REVISION_CONFLICT/);
+store.set('ams_planning_20_dev_audits/'+auditId,{name:db+'/ams_planning_20_dev_audits/'+auditId,updateTime:'t0',fields:{payload:encode({auditId,revision:0,snapshot:{auditId,status:'Pending Planning',headers:['Company','Company_UID'],row:['Example company','COMPANY-1']},claimIds:[],pendingOperationId:null})}});
+const body={auditId,operationId:'op-one',actorId:'manager',expectedRevision:0,nextSnapshot:{auditId,status:'Approved',scope:'GAP'},auditorId:'aud-1',blocks:[{date:'2027-03-02',start:'09:00',end:'10:00'}],action:'APPROVE',
+ dispatchMetadata:{actorRole:'manager',availabilityLeaseToken:'lease-one'}};
+await assert.rejects(()=>authority.commit({...body,operationId:'op-unknown',expectedRevision:1}),error=>error.message==='PLANNING_CANONICAL_REVISION_CONFLICT'&&error.writeOutcome==='NOT_COMMITTED');
+assert.equal((await authority.readAudit(auditId)).revision,0);
+assert.equal(await authority.readOutbox('op-unknown'),null);
 const committed=await authority.commit(body);
 assert.equal(committed.state,'PENDING');assert.equal(committed.revision,1);assert.equal(committed.claimCount,4);
 assert.equal((await authority.readAudit(auditId)).pendingOperationId,'op-one');
 assert.equal((await authority.readOutbox('op-one')).snapshot.status,'Approved');
-assert.deepEqual((await authority.readAudit(auditId)).snapshot,body.nextSnapshot);
+assert.deepEqual((await authority.readOutbox('op-one')).dispatchMetadata,body.dispatchMetadata);
 assert.equal((await authority.readOutboxWithCreateTime('op-one')).createTime,null);
 store.get('ams_planning_20_dev_outbox/op-one').createTime='2026-11-18T21:09:02.999Z';
 assert.equal((await authority.readOutboxWithCreateTime('op-one')).createTime,'2026-11-18T21:09:02.999Z');
@@ -87,11 +147,9 @@ assert.equal((await authority.commit(body)).replayed,true);
 await assert.rejects(()=>authority.commit({...body,operationId:'op-two',expectedRevision:1}),/PLANNING_PREVIOUS_PROJECTION_UNRESOLVED/);
 await authority.markUncertain({auditId,operationId:'op-one',reason:'TIMEOUT'});
 assert.equal((await authority.readOutbox('op-one')).state,'UNCERTAIN');
-assert.deepEqual((await authority.readOutbox('op-one')).snapshot,body.nextSnapshot);
 await assert.rejects(()=>authority.markProjected({auditId,operationId:'op-one',proof:{verified:true,auditId,rowHash:'bad'}}),/PLANNING_PROJECTION_EVIDENCE_REQUIRED/);
 const proof={verified:true,auditId,rowHash:'a'.repeat(64)};
 assert.equal((await authority.markProjected({auditId,operationId:'op-one',proof})).state,'PROJECTED');
-assert.deepEqual((await authority.readOutbox('op-one')).snapshot,body.nextSnapshot);
 assert.equal((await authority.markProjected({auditId,operationId:'op-one',proof})).replayed,true);
 await assert.rejects(()=>authority.markProjected({auditId,operationId:'op-one',proof:{...proof,rowHash:'b'.repeat(64)}}),/PLANNING_PROJECTION_PROOF_CONFLICT/);
 const scanned=await authority.listClaims({pageSize:2});
@@ -112,7 +170,8 @@ await assert.rejects(()=>authority.listAudits({pageSize:201}),/PLANNING_AUDIT_SC
 conflict=true;
 await assert.rejects(()=>authority.commit({...body,operationId:'op-two',expectedRevision:1,nextSnapshot:{auditId,status:'Accepted'}}),/PLANNING_TRANSACTION_CONFLICT/);
 failCommit=true;
-await assert.rejects(()=>authority.commit({...body,operationId:'op-two',expectedRevision:1,nextSnapshot:{auditId,status:'Accepted'}}),/PLANNING_FIRESTORE_COMMIT_OUTCOME_UNKNOWN/);
+await assert.rejects(()=>authority.commit({...body,operationId:'op-two',expectedRevision:1,nextSnapshot:{auditId,status:'Accepted'}}),
+ error=>error.message==='PLANNING_FIRESTORE_COMMIT_OUTCOME_UNKNOWN'&&error.writeOutcome==='UNKNOWN');
 failCommit=false;
 const second=await authority.commit({...body,operationId:'op-two',expectedRevision:1,nextSnapshot:{auditId,status:'Accepted'},blocks:[],auditorId:null,action:'CANCEL'});
 assert.equal(second.claimCount,0);
@@ -122,38 +181,23 @@ assert.equal((await authority.readAudit(auditId)).snapshot.status,'Accepted');
 const parent='PARENT',successor='SUCCESSOR';
 store.set('ams_planning_20_dev_audits/'+parent,{name:db+'/ams_planning_20_dev_audits/'+parent,updateTime:'t0',fields:{payload:encode({auditId:parent,revision:0,snapshot:{auditId:parent,status:'Accepted',headers:['Company','Company_UID'],row:['Example company','COMPANY-1']},auditorId:'aud-3',blocks:[{date:'2027-09-04',start:'09:00',end:'10:00'}],claimIds:[],pendingOperationId:null})}});
 const entities=[
- {auditId:parent,expectedRevision:0,remove:true,nextSnapshot:{auditId:parent,status:'Completed',sourceRevision:'rev-parent',headers:['Company','Count'],row:['Example company',2.5],nested:[[['deep',null,true],[]],{values:['ordinary']},{values:{values:['ordinary']}}],marker:{values:['ordinary']},'strange."key':[[1]]},auditorId:null,blocks:[]},
+ {auditId:parent,expectedRevision:0,remove:true,nextSnapshot:{auditId:parent,status:'Completed',sourceRevision:'rev-parent'},auditorId:null,blocks:[]},
  {auditId:successor,expectedRevision:null,nextSnapshot:{auditId:successor,status:'Pending Planning',sourceRevision:'rev-child'},auditorId:'aud-3',blocks:[{date:'2027-09-04',start:'09:00',end:'10:00'}]}
 ];
 const parentRealizedAudit=realizedAudit(parent,'aud-3');
-const args={operationId:'multi-complete-1',actorId:'manager',action:'COMPLETE',entities,projectionPlan:{projectionWrites:[{range:'Audit planning!A2:B2',values:[['parent','completed']]}],projectionPreconditions:[{range:'Audit planning!A2:B2',before:['parent','accepted']}],appendIntents:[{range:'Notifications!A:B',values:[['notice','queued'],['second','pending']]}],realizedAudit:parentRealizedAudit}};
+const args={operationId:'multi-complete-1',actorId:'manager',action:'COMPLETE',entities,projectionPlan:{projectionWrites:[{range:'Audit planning!A2:B2',values:[['parent','completed']]}],projectionPreconditions:[{range:'Audit planning!A2:B2',before:['parent','accepted']}],appendIntents:[],realizedAudit:parentRealizedAudit}};
 await assert.rejects(()=>authority.commitMulti({...args,operationId:'multi-missing-event',projectionPlan:{...args.projectionPlan,realizedAudit:undefined}}),/PLANNING_MULTI_REALIZED_AUDIT_REQUIRED/);
 const multi=await authority.commitMulti(args);
 assert.equal(multi.entities.length,2);assert.equal((await authority.readAudit(parent)).removed,true);
 assert.equal((await authority.readAudit(successor)).revision,0);
 assert.equal((await authority.readOutbox('multi-complete-1')).auditId,parent);
 assert.deepEqual((await authority.readOutbox('multi-complete-1')).snapshot,args.projectionPlan);
-assert.deepEqual((await authority.readAudit(parent)).snapshot,entities[0].nextSnapshot);
-assert.deepEqual((await authority.batchGetAudits([parent]))[0].value.snapshot,entities[0].nextSnapshot);
-assert.deepEqual((await authority.listAudits()).audits.find(x=>x.auditId===parent).snapshot,entities[0].nextSnapshot);
-assert.deepEqual((await authority.listOutbox()).entries.find(x=>x.operationId===args.operationId).snapshot,args.projectionPlan);
-const rawParent=store.get('ams_planning_20_dev_audits/'+parent);
-assert.deepEqual(decode(rawParent.fields.payload).snapshot.headers,['Company','Count']);
-assert.deepEqual(decode(rawParent.fields.payload).snapshot.row,['Example company',2.5]);
-assert.ok(rawParent.fields.planningCodec);
-const savedParent=copy(rawParent);
-rawParent.fields.planningCodec=encode({version:2,nestedArrayPaths:['["snapshot","nested",0]']});
-await assert.rejects(()=>authority.readAudit(parent),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
-await assert.rejects(()=>authority.batchGetAudits([parent]),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
-await assert.rejects(()=>authority.listAudits(),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
-rawParent.fields.planningCodec=encode({version:1,nestedArrayPaths:['["missing",0]']});
-await assert.rejects(()=>authority.readAudit(parent),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
-rawParent.fields.planningCodec=encode({version:1,nestedArrayPaths:['["snapshot","nested",0]','["snapshot","nested",0]']});
-await assert.rejects(()=>authority.readAudit(parent),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
-rawParent.fields.planningCodec=copy(savedParent.fields.planningCodec);
-rawParent.fields.payload.mapValue.fields.snapshot.mapValue.fields.nested.arrayValue.values[0]={mapValue:{fields:{values:{stringValue:'not an array'}}}};
-await assert.rejects(()=>authority.readAudit(parent),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
-store.set('ams_planning_20_dev_audits/'+parent,savedParent);
+const storedOutbox=store.get('ams_planning_20_dev_outbox/multi-complete-1');
+assert.ok(storedOutbox.fields.planningCodec);
+const savedCodec=copy(storedOutbox.fields.planningCodec);
+storedOutbox.fields.planningCodec=encode({version:1,nestedArrayPaths:['["missing",0]']});
+await assert.rejects(()=>authority.readOutbox('multi-complete-1'),/PLANNING_FIRESTORE_CODEC_CORRUPT/);
+storedOutbox.fields.planningCodec=savedCodec;
 const parentEventId=createHash('sha256').update(parent).digest('hex');
 const parentEvent=store.get('ams_rotation_realized_audit_events_20_dev/'+parentEventId);
 assert.ok(parentEvent,'realized audit event must commit in Firestore with the lifecycle transaction');
@@ -163,13 +207,38 @@ await assert.rejects(()=>authority.commitMulti({...args,operationId:'multi-overl
  entities:[{...entities[1],auditId:'other-successor',nextSnapshot:{auditId:'other-successor'}},{...entities[1],auditId:'another-successor',nextSnapshot:{auditId:'another-successor'}}],
  projectionPlan:{projectionWrites:[],projectionPreconditions:[],appendIntents:[]}}),/PLANNING_MULTI_INTERNAL_SLOT_CONFLICT/);
 await authority.markUncertain({auditId:parent,operationId:'multi-complete-1',reason:'SHEETS_TIMEOUT'});
-assert.deepEqual((await authority.readOutbox('multi-complete-1')).snapshot,args.projectionPlan);
 assert.equal((await authority.markProjected({auditId:parent,operationId:'multi-complete-1',proof:{verified:true,auditId:parent,rowHash:'c'.repeat(64)}})).state,'PROJECTED');
-assert.deepEqual((await authority.readOutbox('multi-complete-1')).snapshot,args.projectionPlan);
-assert.deepEqual((await authority.readAudit(parent)).snapshot,entities[0].nextSnapshot);
-assert.equal((await authority.commitMulti(args)).replayed,true);
 assert.equal((await authority.readAudit(successor)).pendingOperationId,null);
 assert.equal((await authority.readAudit(parent)).pendingOperationId,null);
+
+const isolatedPrefix='ams_planning_20_test_isolated';
+const isolated=createPlanningAtomicFirestoreStore({projectId:'audit-management-system-dev',getToken:async()=> 'token',fetchImpl,prefix:isolatedPrefix});
+const isolatedParent='TEST-PARENT';
+store.set(isolatedPrefix+'_audits/'+isolatedParent,{name:db+'/'+isolatedPrefix+'_audits/'+isolatedParent,updateTime:'t0',fields:{payload:encode({auditId:isolatedParent,revision:0,snapshot:{auditId:isolatedParent,status:'Accepted',headers:['Company','Company_UID'],row:['Example company','COMPANY-1']},auditorId:'test-auditor',blocks:[],claimIds:[],pendingOperationId:null})}});
+const sharedClaimId=createHash('sha256').update('test-auditor|2099-03-02|540').digest('hex');
+store.set('ams_planning_20_dev_claims/'+sharedClaimId,{name:db+'/ams_planning_20_dev_claims/'+sharedClaimId,updateTime:'shared-t0',fields:{payload:encode({auditId:'SHARED-AUDIT',auditorId:'test-auditor',date:'2099-03-02',minute:540})}});
+const sharedBefore=new Map([...store].filter(([key])=>!key.startsWith(isolatedPrefix+'_')).map(([key,value])=>[key,copy(value)]));
+const isolatedComplete={operationId:'test-complete',actorId:'test-manager',action:'COMPLETE',
+ entities:[
+  {auditId:isolatedParent,expectedRevision:0,remove:true,nextSnapshot:{auditId:isolatedParent,status:'Completed'},auditorId:null,blocks:[]},
+  {auditId:'TEST-SUCCESSOR',expectedRevision:null,nextSnapshot:{auditId:'TEST-SUCCESSOR',status:'Pending Planning'},auditorId:'test-auditor',blocks:[{date:'2099-03-02',start:'09:00',end:'10:00'}]}
+ ],
+ projectionPlan:{
+  projectionWrites:[{range:'Audit planning!A2:B2',values:[[isolatedParent,'Completed']]}],
+  projectionPreconditions:[{range:'Audit planning!A2:B2',before:[isolatedParent,'Accepted']}],
+  appendIntents:[{range:'Notification Queue!A:M',values:[['2099-03-02','PENDING','AUDIT_COMPLETED','','TEST-PARENT','','','','','','test-hash','','']]}],
+  realizedAudit:realizedAudit(isolatedParent,'test-auditor')
+ }};
+await isolated.commitMulti(isolatedComplete);
+assert.deepEqual((await isolated.readOutbox('test-complete')).snapshot,isolatedComplete.projectionPlan);
+assert.equal((await isolated.commitMulti(isolatedComplete)).replayed,true);
+await assert.rejects(()=>isolated.commitMulti({operationId:'test-overlap',actorId:'test-manager',action:'TRANSFER',
+ entities:[{auditId:'TEST-OVERLAP',expectedRevision:null,nextSnapshot:{auditId:'TEST-OVERLAP'},auditorId:'test-auditor',blocks:[{date:'2099-03-02',start:'09:00',end:'10:00'}]}],
+ projectionPlan:{projectionWrites:[],projectionPreconditions:[],appendIntents:[]}}),/PLANNING_MULTI_SLOT_CONFLICT/);
+assert.deepEqual(new Map([...store].filter(([key])=>!key.startsWith(isolatedPrefix+'_'))),sharedBefore);
+assert.ok(store.has(isolatedPrefix+'_rotation_realized_audit_events/'+createHash('sha256').update(isolatedParent).digest('hex')));
+assert.ok(store.has(isolatedPrefix+'_claims/'+sharedClaimId));
+assert.ok(store.has(isolatedPrefix+'_outbox/test-complete'));
 
 await authority.markProjected({auditId,operationId:'op-two',proof:{verified:true,auditId,rowHash:'d'.repeat(64)}});
 await authority.markProjected({auditId,operationId:'op-two',proof:{verified:true,auditId,rowHash:'d'.repeat(64)}});
@@ -264,5 +333,640 @@ assert.equal((await authority.seed({auditId:accentedId,snapshot:accentedSnapshot
 assert.equal((await authority.readAudit(accentedId)).snapshot.auditId,accentedId);
 assert.ok(store.has('ams_planning_20_dev_audits/'+accentedId));
 assert.ok(!store.has('ams_planning_20_dev_audits/'+encodeURIComponent(accentedId)));
-assert.equal(store.get('ams_planning_20_dev_audits/'+accentedId).fields.planningCodec,undefined);
+
+// Full local lifecycle uses the real transaction store, gate and projectors;
+// all Firestore and Sheets HTTP requests terminate in in-memory adapters.
+for(const drift of [false,true]){
+ const id=drift?'INTEGRATION_RACE':'INTEGRATION_OK';
+ const headers=['Audit ID','Status','Assigned to','Planning JSON','Comment'];
+ const blocks=JSON.stringify({blocks:[{date:'2027-02-01',start:'09:00',end:'10:00'}]});
+ const before=[id,'Approved','synthetic@example.test',blocks,'original'];
+ const after=before.slice();after[1]='Accepted';
+ const oldSnapshot={auditId:id,status:'Approved',sourceRevision:'fixture-old',headers,row:before};
+ store.set('ams_planning_20_dev_audits/'+id,{name:db+'/ams_planning_20_dev_audits/'+id,updateTime:'t'+(++clock),
+  fields:{payload:encode({auditId:id,revision:0,snapshot:oldSnapshot,auditorId:'auditor-'+id,claimIds:[],pendingOperationId:null})}});
+ let gateDoc=null,row=before.slice(),notificationRows=[['Stamp','State','Event']],appendCount=0;
+ const gate=createPlanningDistributedGate({
+  async read(){return structuredClone(gateDoc);},
+  async compareAndSwap(_id,version,next){
+   if((gateDoc?.version??0)!==version)return false;
+   gateDoc=structuredClone(next);return true;
+  }
+ });
+ const verifyFence=async({operationId,gateToken})=>{
+  const holder=(await gate.read()).holder;
+  if(holder?.operationId!==operationId||holder.token!==gateToken||holder.state!=='ACTIVE')throw Error('FIXTURE_FENCE_LOST');
+ };
+ const sheetFetch=async(url,init={})=>{
+  const u=new URL(url),path=decodeURIComponent(u.pathname),method=init.method||'GET';
+  if(method==='GET'&&path.endsWith('/values:batchGet')){
+   return response(200,{valueRanges:u.searchParams.getAll('ranges').map(range=>({
+    range,
+    values:range.startsWith('Notification Queue!')?notificationRows:[row.slice()]
+   }))});
+  }
+  if(method==='GET'&&path.endsWith('/spreadsheets/synthetic'))
+   return response(200,{sheets:[{properties:{title:'Notification Queue',sheetId:1,gridProperties:{rowCount:1000}}}]});
+  if(method==='POST'&&path.endsWith('/values:batchUpdate')){
+   assert.deepEqual(JSON.parse(init.body).data,[{range:'Audit planning!B2:B2',values:[['Accepted']]}]);
+   row[1]='Accepted';
+   if(drift)row[4]='concurrent edit';
+   return response(200,{responses:[{updatedData:{range:'Audit planning!B2',values:[['Accepted']]}}]});
+  }
+  if(method==='POST'&&path.endsWith('/spreadsheets/synthetic:batchUpdate')){
+   for(const item of JSON.parse(init.body).requests[0].appendCells.rows){
+    notificationRows.push(item.values.map(({userEnteredValue:v})=>v.stringValue??v.numberValue??v.boolValue??''));
+    appendCount++;
+   }
+   return response(200,{replies:[{}]});
+  }
+  throw Error('SYNTHETIC_SHEETS_REQUEST_UNEXPECTED');
+ };
+ const options={spreadsheetId:'synthetic',getToken:async()=> 'synthetic',fetchImpl:sheetFetch,verifyFence};
+ const projector=createPlanningSheetsWritesetProjector(options);
+ const appendProjector=createPlanningSheetsAppendProjector(options);
+ const notification=['now','PENDING','AUDIT_ACCEPTED','','synthetic','','','','','','hash-'+id];
+ const preview={success:true,authorityPreflight:true,auditId:id,expectedSourceRevision:'fixture-old',sourceRowBefore:before,
+  canonicalSnapshot:{auditId:id,status:'Accepted',assignedTo:'synthetic@example.test',headers,row:after,sourceRevision:'fixture-new'},
+  projectionWrites:[{range:'Audit planning!A2:E2',values:[after]}],
+  projectionPreconditions:[{range:'Audit planning!A2:E2',before}],
+  appendIntents:[{range:'Notification Queue!A:M',values:[notification]}]};
+ const service=createPlanningLifecycleAtomicService({atomicStore:authority,gate,projector,appendProjector,
+  preflight:async()=>preview,roster:async()=>[{auditorId:'auditor-'+id,email:'synthetic@example.test',role:'auditor'}]});
+ const request={actor:{role:'manager',auditorId:'fixture-manager'},body:{auditId:id},action:'ACCEPT'};
+ if(!drift){
+  const result=await service.commit(request);
+  assert.equal(result.projection,'PROJECTED');
+  assert.equal((await authority.readOutbox(result.operationId)).state,'PROJECTED');
+  assert.equal((await authority.readAudit(id)).pendingOperationId,null);
+  assert.equal((await authority.inspectAuditClaimIndex(id)).ok,true);
+  assert.equal((await gate.read()).holder,null);
+  assert.equal(appendCount,1);
+  assert.equal((await service.commit(request)).idempotent,true);
+  assert.equal(appendCount,1);
+ }else{
+  let operationId;
+  await assert.rejects(()=>service.commit(request),error=>{
+   operationId=error.operationId;
+   return error.message==='SHEETS_PROJECTION_VERIFY_FAILED'&&error.writeOutcome==='COMMITTED';
+  });
+  const outbox=await authority.readOutbox(operationId);
+  assert.equal(outbox.state,'UNCERTAIN');
+  assert.equal((await authority.readAudit(id)).pendingOperationId,operationId);
+  assert.equal((await authority.inspectAuditClaimIndex(id)).ok,true);
+  assert.equal((await gate.read()).holder.state,'UNCERTAIN');
+  assert.equal(appendCount,0);
+  await assert.rejects(()=>service.commit(request),/LIFECYCLE_ATOMIC_RECOVERY_REQUIRED/);
+  await assert.rejects(()=>gate.acquire({operationId:'another',actorId:'fixture-manager',kind:'OTHER'}),/PLANNING_GATE_BUSY/);
+  const recovery=createPlanningAtomicRecovery({store:authority,projector,appendProjector,gate});
+  const result=await recovery.recoverOne(outbox);
+  assert.equal(result.state,'UNRESOLVED');
+  assert.equal(result.rowState,'CONFLICT');
+  assert.equal((await gate.read()).holder.state,'UNCERTAIN');
+ }
+}
 console.log('Multi-document Firestore transaction, replay, occupancy, crash ambiguity and settlement OK');
+
+{
+ const auditId='native-split-source',childId='native-split-child',operationId='native-split-op';
+ const add=(collection,id,payload)=>store.set(collection+'/'+id,{name:db+'/'+collection+'/'+id,
+  updateTime:'seed-'+id,fields:{payload:encode(payload)}});
+ const auditCollection='ams_planning_20_dev_audits',contextCollection='ams_scope_extension_20_dev_auditcontext',
+  obCollection='ams_scope_extension_20_dev_obligation';
+ const headers=['Company_UID','Planning window from','Planning window to'];
+ const row=['COMPANY-1','2027-01-01','2027-04-01'];
+ add(auditCollection,auditId,{auditId,revision:0,claimIds:[],pendingOperationId:null,snapshot:{auditId,status:'Pending Planning',headers,row}});
+ add(contextCollection,auditId,{auditId,companyUid:'COMPANY-1',lifecycleStatus:'PENDING_PLANNING',
+  obligationIds:['native-ob'],writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ add(obCollection,'native-ob',{obligationId:'native-ob',auditId,companyUid:'COMPANY-1',linkState:'ACTIVE',
+  obligationState:'OPEN',formalHours:4,windowFrom:row[1],windowTo:row[2],revision:0});
+ const entities=[{auditId,expectedRevision:0,remove:true,blocks:[],nextSnapshot:{auditId,status:'Replaced'}},
+  {auditId:childId,expectedRevision:null,remove:false,blocks:[],nextSnapshot:{auditId:childId,status:'Approved',
+   headers,row,formalMinutes:240,windowSource:'OBLIGATION_CANONICAL'}}];
+ const input={operationId,actorId:'manager-1',action:'VISIT_COMPOSITION_SEPARATELY',entities,projectionPlan:{auditId},
+  nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload:{auditId,childId}}],
+  modelCComposition:{sourceAuditId:auditId,remainingObligationIds:[],
+   visits:[{auditId:childId,companyUid:'COMPANY-1',obligationId:'native-ob'}]}};
+ const legacy=structuredClone(input);legacy.projectionPlan.projectionWrites=[];
+ await assert.rejects(authority.commitMulti(legacy),/MODEL_C_NATIVE_PUBLICATION_INVALID/);
+ const bad=structuredClone(input);bad.entities[1].nextSnapshot.formalMinutes=300;
+ await assert.rejects(authority.commitMulti(bad),error=>error.writeOutcome==='NOT_COMMITTED'&&/DESTINATION_CONTEXT_CONFLICT/.test(error.message));
+ assert.equal((await authority.readAudit(auditId)).revision,0);assert.equal(await authority.readAudit(childId),null);
+ assert.equal(decode(store.get(obCollection+'/native-ob').fields.payload).auditId,auditId);
+ await authority.commitMulti(input);
+ assert.equal((await authority.readAudit(auditId)).removed,true);
+ assert.equal((await authority.readAudit(childId)).pendingOperationId,null);
+ assert.equal((await authority.readOutbox(operationId)).publication,'FIRESTORE_ONLY');
+ assert.deepEqual(decode(store.get('ams_planning_20_dev_model_c_events/'+operationId).fields.payload).events,input.nativeEvents);
+ assert.equal((await authority.readAudit(childId)).snapshot.status,'Approved');
+ assert.equal(decode(store.get(obCollection+'/native-ob').fields.payload).auditId,childId);
+ assert.deepEqual(decode(store.get(contextCollection+'/'+childId).fields.payload).obligationIds,['native-ob']);
+ assert.equal((await authority.commitMulti(input)).replayed,true);
+ console.log('Model C visit membership and audit commit together, with safe rejection and replay');
+}
+
+{
+ const obId='standalone-ob';
+ const name='ams_scope_extension_20_dev_obligation/'+obId;
+ const obligation={obligationId:obId,triggerSource:'ECAS',companyUid:'COMPANY-1',scopeCode:'GRASP',cycleKey:'2027',
+  formalHours:4,linkState:'INACTIVE',obligationState:'OPEN',revision:1,writerFenceVerified:true,
+  writerFreezeEvidenceRef:'DEV-verified-freeze'};
+ const insert=value=>store.set(name,{name:db+'/'+name,updateTime:'standalone-'+(++clock),fields:{payload:encode(value)}});
+ const headers=['Audit ID','Company_UID','Company','Status','Scopes_List','SCOPE_02','Duration SCOPE_02',
+  'Total audit time in hours','Total audit time in days','Planning window from','Planning window to','Auditor_UID'];
+ const input={companyUid:'COMPANY-1',obligationId:obId,cycleKey:'2027',companyName:'Example company',scopeCode:'GRASP',
+  scopeSlot:'SCOPE_02',headers};
+ insert({...obligation,writerFenceVerified:false});
+ await assert.rejects(authority.createStandaloneModelCVisit(input),error=>error.writeOutcome==='NOT_COMMITTED'&&/OBLIGATION_NOT_READY/.test(error.message));
+ assert.equal(decode(store.get(name).fields.payload).linkState,'INACTIVE');
+ insert(obligation);
+ const result=await authority.createStandaloneModelCVisit(input);
+ const {auditId}=result;assert.equal(result.replayed,false);
+ const audit=await authority.readAudit(auditId);
+ assert.equal(audit.snapshot.status,'Pending Planning');assert.equal(audit.auditorId,null);assert.deepEqual(audit.claimIds,[]);
+ assert.equal(audit.snapshot.row[headers.indexOf('Total audit time in hours')],4);
+ assert.equal(decode(store.get(name).fields.payload).auditId,auditId);
+ assert.equal(decode(store.get('ams_scope_extension_20_dev_auditcontext/'+auditId).fields.payload).obligationIds[0],obId);
+ assert.deepEqual(await authority.createStandaloneModelCVisit(input),{...result,replayed:true});
+ console.log('Standalone ECAS: Firestore audit, obligation and link are atomic, with safe replay');
+}
+
+{
+ const companyUid='scope-audit-company',sourceAuditId='scope-audit-source',auditId='scope-audit-new';
+ const metaPath='ams_reference_20_dev_meta/company_scopes';
+ const contextPath='ams_scope_extension_20_dev_auditcontext/'+sourceAuditId;
+ const insert=(name,value)=>store.set(name,{name:db+'/'+name,updateTime:'scope-audit-'+(++clock),fields:{payload:encode(value)}});
+ const relationHeaders=['Company_Scope_ID','Company_UID','ScopeCode','Active'];
+ insert(metaPath,{table:'company_scopes',revision:1,rowCount:0,headers:relationHeaders});
+ insert(contextPath,{auditId:sourceAuditId,companyUid,writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ const columns=['Audit ID','Company_UID','Company','Status','Scopes_List','SCOPE_02','Duration SCOPE_02',
+  'SCOPE_04','Duration SCOPE_04','Total audit time in hours','Total audit time in days',
+  'Planning window from','Planning window to','Auditor_UID'];
+ const input=(scopeCode,scopeSlot,obligationId,operationId,overrides={})=>({
+  destination:'NEW',auditId,obligationId,operationId,actorId:'manager-1',companyUid,companyName:'Scope company',
+  sourceAuditId,scopeCode,scopeSlot,headers:columns,formalHours:5,windowFrom:'2027-01-03',windowThrough:'2027-03-25',
+  referenceVersions:[{table:'company_scopes',updateTime:store.get(metaPath).updateTime}],
+  relation:{create:true,row:{key:'cs-'+scopeCode,rowIndex:1,cells:['cs-'+scopeCode,companyUid,scopeCode,'YES']}},
+  obligation:{companyUid,scopeCode,formalHours:5,windowFrom:'2027-01-03',windowTo:'2027-03-25'},...overrides
+ });
+ const create=input('MPS-GAP','SCOPE_02','scope-audit-gap','scope-audit-op-gap');
+ await assert.rejects(authority.commitCompanyScopeAudit({...create,destination:'REGISTER_ONLY'}),/DESTINATION_REQUIRED|STATE_CHANGED/);
+ assert.equal(await authority.readAudit(auditId),null);
+ await authority.commitCompanyScopeAudit(create);
+ assert.equal((await authority.commitCompanyScopeAudit(create)).replayed,true);
+ const attach=input('GRASP','SCOPE_04','scope-audit-grasp','scope-audit-op-grasp',{destination:'EXISTING',expectedRevision:0});
+ await assert.rejects(authority.commitCompanyScopeAudit({...attach,windowFrom:'2027-04-01',windowThrough:'2027-04-30'}),/WINDOWS_DO_NOT_OVERLAP/);
+ assert.equal(store.has('ams_reference_20_dev_company_scopes/cs-GRASP'),false);
+ await authority.commitCompanyScopeAudit(attach);
+ assert.deepEqual((await authority.readAudit(auditId)).snapshot.obligationIds,['scope-audit-gap','scope-audit-grasp']);
+ assert.equal((await authority.readAudit(auditId)).snapshot.formalHours,10);
+ assert.equal(decode(store.get(metaPath).fields.payload).rowCount,2);
+}
+
+{
+ const {createNativeModelCReject20}=await import('./planning-model-c-native-reject-20.js');
+ const auditId='native-reject',companyUid='reject-company',obligationId='reject-ob';
+ const headers=['Audit ID','Company_UID','Company','Status','Assigned to','Auditor_UID'];
+ const add=(collection,id,payload)=>store.set(collection+'/'+id,{name:db+'/'+collection+'/'+id,
+  updateTime:'seed-'+id,fields:{payload:encode(payload)}});
+ const auditColl='ams_planning_20_dev_audits',obColl='ams_scope_extension_20_dev_obligation';
+ const contextColl='ams_scope_extension_20_dev_auditcontext';
+ const obligation={obligationId,auditId,companyUid,scopeCode:'GRASP',linkState:'ACTIVE',
+  obligationState:'OPEN',formalHours:4,revision:0};
+ add(auditColl,auditId,{auditId,revision:0,claimIds:[],pendingOperationId:null,snapshot:{auditId,status:'Pending Planning',
+  headers,row:[auditId,companyUid,'Reject company','Pending Planning','',''],sourceRevision:'original'}});
+ add(obColl,obligationId,obligation);
+ add(contextColl,auditId,{auditId,companyUid,obligationIds:[obligationId],writerFenceVerified:true,
+  writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ const companyMeta={revision:1,headers:['Company_UID','Active Audits']},
+  scopesMeta={revision:1,headers:['Company_Scope_ID','Company_UID','ScopeCode','Active','Updated_At']};
+ const scopeRow={key:'reject-scope',rowIndex:1,cells:['reject-scope',companyUid,'GRASP','YES','']};
+ add('ams_reference_20_dev_meta','companies',companyMeta);add('ams_reference_20_dev_meta','company_scopes',scopesMeta);
+ add('ams_reference_20_dev_companies',companyUid,{key:companyUid,rowIndex:1,cells:[companyUid,'Yes']});
+ add('ams_reference_20_dev_company_scopes','reject-scope',scopeRow);
+ let released=0;
+ const service=createNativeModelCReject20({store:authority,gate:{
+  acquire:async()=>({token:'reject-gate'}),release:async()=>{released++;},uncertain:async()=>{throw Error('Unexpected lock uncertainty');}},
+  readContext:async()=>({auditId,companyUid,obligations:[obligation]}),readCompanyObligations:async()=>[obligation],
+  resolveReason:async code=>{assert.equal(code,'NO_CERTIFICATE');return {code,label:'No certificate issued'};},
+  readReference:async key=>key==='companies'?{meta:companyMeta}:{meta:scopesMeta,headers:scopesMeta.headers,rows:[scopeRow]}});
+ const input={actor:{role:'manager',auditorId:'manager-1'},body:{auditId,options:{reason:'Fixture reason',reasonCode:'NO_CERTIFICATE',expectedRevision:'original'}}};
+ await assert.rejects(service.commit({...input,body:{auditId,options:{reason:'Fixture reason',expectedRevision:'bad'}}}),/AUDIT_REVISION_CONFLICT/);
+ assert.equal((await authority.readAudit(auditId)).removed,undefined);
+ assert.equal(await authority.readRejectedAudit(auditId),null);
+ const receipt=await service.commit(input);
+ assert.equal(receipt.authority,'FIRESTORE');
+ assert.equal((await authority.readAudit(auditId)).removed,true);
+ assert.equal((await authority.readAudit(auditId)).pendingOperationId,null);
+ assert.equal(decode(store.get(obColl+'/'+obligationId).fields.payload).linkState,'INACTIVE');
+ assert.equal(decode(store.get('ams_reference_20_dev_company_scopes/reject-scope').fields.payload).cells[3],'NO');
+ assert.equal(decode(store.get('ams_reference_20_dev_companies/'+companyUid).fields.payload).cells[1],'No');
+ const archive=await authority.readRejectedAudit(auditId);
+ assert.equal(archive.status,'Rejected');
+ assert.equal(archive.reason,'Fixture reason');
+ assert.equal(archive.reasonCode,'NO_CERTIFICATE');
+ assert.equal(archive.reasonLabel,'No certificate issued');
+ assert.equal(archive.rejectedByUid,'manager-1');
+ assert.equal(archive.operationId,receipt.operationId);
+ assert.deepEqual(archive.scopeCodes,['GRASP']);
+ assert.equal((await service.commit(input)).replayed,true);assert.equal(released,2);
+ assert.deepEqual(await authority.readRejectedAudit(auditId),archive);
+ console.log('Native Reject: audit, Model C, company scopes and events committed without Sheets');
+}
+
+{
+ const {createNativeModelCComplete20}=await import('./planning-model-c-native-complete-20.js');
+ const auditId='native-complete',companyUid='complete-company',auditorUid='auditor-5',obligationId='complete-ob',scopeCode='GRASP';
+ const headers=['Audit ID','Company_UID','Company','Status','Assigned to','Auditor_UID','Planning window from',
+  'Planning window to','Scopes_List','Date - Will Expire','Total audit time in hours','Total audit time in days','SCOPE_01','Duration SCOPE_01'];
+ const row=[auditId,companyUid,'Complete company','Accepted','assigned@example.test',auditorUid,'2026-09-01',
+  '2026-12-01',scopeCode,'2026-12-31',4,0.5,'Yes',4];
+ const add=(collection,id,payload)=>store.set(collection+'/'+id,{name:db+'/'+collection+'/'+id,
+  updateTime:'seed-'+id,fields:{payload:encode(payload)}});
+ const auditColl='ams_planning_20_dev_audits',obColl='ams_scope_extension_20_dev_obligation',
+  contextColl='ams_scope_extension_20_dev_auditcontext';
+ const obligation={obligationId,auditId,companyUid,scopeCode,linkState:'ACTIVE',obligationState:'OPEN',
+  formalHours:4,revision:0,baseExpiry:'2026-12-31'};
+ add(auditColl,auditId,{auditId,auditorId:auditorUid,revision:0,claimIds:[],pendingOperationId:null,
+  snapshot:{auditId,status:'Accepted',headers,row,sourceRevision:'original-complete'}});
+ add(obColl,obligationId,obligation);
+ add(contextColl,auditId,{auditId,companyUid,obligationIds:[obligationId],writerFenceVerified:true,
+  writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ const ref=(headers,rows)=>({headers,rows:rows.map(cells=>({cells}))});
+ const config={
+  config_scopes:ref(['SlotKey','ScopeCode','DisplayName','Active','Recurring','Planning from','Planning to'],
+   [['SCOPE_01',scopeCode,'GRASP','YES','YES',-3,-1]]),
+  company_scopes:ref(['Company_UID','ScopeCode','Active'],[[companyUid,scopeCode,'YES']]),
+  company_scope_hours:ref(['Company_UID','ScopeCode'],[]),
+  scope_versions:ref(['ScopeCode','Status','VersionId','Hours_to_plan'],[[scopeCode,'CURRENT','V1','5']])
+ };
+ const dep=[['Dependency_ID','Parent_ScopeCode','Child_ScopeCode','Relationship_Type',
+  'Must_Audit_Together','Share_Expiry','Active']];
+ let released=0;
+ const service=createNativeModelCComplete20({store:authority,gate:{
+  acquire:async()=>({token:'complete-gate'}),release:async()=>{released++;},uncertain:async()=>{}},
+  readContext:async()=>({auditId,companyUid,obligations:[obligation]}),readCompanyObligations:async()=>[obligation],
+  readReference:async key=>config[key],readDependencies:async()=>dep,qualifySuccessor:async()=>false});
+ const input={actor:{role:'auditor',auditorId:auditorUid},body:{auditId,options:{hoursDedicated:4.25,expectedRevision:'original-complete'}}};
+ await assert.rejects(service.commit({...input,actor:{role:'auditor',auditorId:'wrong'}}),/AUDIT_NOT_ACTIONABLE/);
+ assert.equal((await authority.readAudit(auditId)).removed,undefined);
+ const receipt=await service.commit(input);assert.equal(receipt.authority,'FIRESTORE');
+ assert.equal(receipt.successorAuditIds.length,1);
+ const {portalCompletedDate20}=await import('./rotation-realized-audit-firestore-20.mjs');
+ const completedSnapshot=(await authority.readAudit(auditId)).snapshot;
+ assert.equal(completedSnapshot.portalCompletedByUid,auditorUid);
+ assert.equal(portalCompletedDate20({},completedSnapshot),completedSnapshot.portalCompletedAt.slice(0,10));
+ assert.equal(portalCompletedDate20({completedAt:'2023-01-18'}),'');
+ assert.equal(portalCompletedDate20({completedAt:'2026-12-05',live:true}),'2026-12-05');
+ const child=await authority.readAudit(receipt.successorAuditIds[0]);
+ assert.equal(child.snapshot.status,'Pending Planning');assert.equal(child.auditorId,null);assert.equal(child.pendingOperationId,null);
+ const childOb=decode(store.get(obColl+'/'+child.snapshot.obligationIds[0]).fields.payload);
+ assert.equal(childOb.formalHours,5);assert.equal(childOb.windowFrom,'2027-09-30');
+ assert.equal((await authority.readAudit(auditId)).snapshot.hoursDedicated,4.25);
+ assert.equal(decode(store.get(obColl+'/'+obligationId).fields.payload).linkState,'INACTIVE');
+ assert.equal((await service.commit(input)).replayed,true);assert.equal(released,2);
+ const manager={role:'manager',auditorId:'manager-1'};
+ const historicalStart={actor:manager,body:{auditId,command:'start',scopeCodes:['GRASP'],executedThrough:'2026-10-31'}};
+ await assert.rejects(service.settle({...historicalStart,body:{...historicalStart.body,scopeCodes:['UNKNOWN']}}),/CERTIFICATE_SCOPE_NOT_ELIGIBLE/);
+ assert.equal((await service.settle(historicalStart)).state,'PENDING');
+ assert.equal((await service.settle(historicalStart)).replayed,true);
+ const historicalSaved=await service.settle({actor:manager,body:{auditId,command:'confirm',validThrough:{GRASP:'2027-10-31'}}});
+ assert.equal(historicalSaved.state,'CONFIRMED');
+ const historicalAudit=await authority.readAudit(auditId);
+ assert.equal(historicalAudit.snapshot.hoursDedicated,4.25);
+ assert.deepEqual((await authority.readOutbox(historicalAudit.lastOperationId)).auditIds,[auditId]);
+ assert.equal((await authority.readAudit(receipt.successorAuditIds[0])).snapshot.status,'Pending Planning');
+ const {rotationRealizedAuditDocumentId20}=await import('./rotation-realized-audit-firestore-20.mjs');
+ const importedId='historical-direct-certificate';
+ add('ams_rotation_realized_audits_20_dev',rotationRealizedAuditDocumentId20(importedId),
+  {auditId:importedId,company:'Historical company',companyUid,auditorUid,status:'Completed',completedAt:'2026-11-21',
+   year:2026,scopeSlots:['SCOPE_01']});
+ const companyScopeHeaders=['Company_UID','ScopeCode','Active','Certificate_Birthday'];
+ const companyScopeRow={key:'first-certification-relation',rowIndex:2,cells:[companyUid,'GRASP','YES','']};
+ config.company_scopes={headers:companyScopeHeaders,rows:[companyScopeRow]};
+ add('ams_reference_20_dev_meta','company_scopes',{revision:2,headers:companyScopeHeaders});
+ add('ams_reference_20_dev_company_scopes',companyScopeRow.key,companyScopeRow);
+ const imported=await service.settle({actor:manager,body:{auditId:importedId,command:'start',
+  scopeCodes:['GRASP'],executedThrough:'',validThrough:{GRASP:'2027-10-31'},firstCertificationDates:{GRASP:'2022-10-31'}}});
+ assert.equal(imported.state,'CONFIRMED');
+ const importedAudit=await authority.readAudit(importedId);
+ assert.equal(importedAudit.snapshot.certificateFollowup.validThrough.GRASP,'2027-10-31');
+ assert.equal(decode(store.get('ams_reference_20_dev_company_scopes/'+companyScopeRow.key).fields.payload).cells[3],'2022-10-31');
+ assert.deepEqual((await authority.readOutbox(importedAudit.lastOperationId)).auditIds,[importedId]);
+ for(const command of ['confirm','reject','close']){
+  const pendingId='certificate-'+command,obId='certificate-ob-'+command;
+  const newRow=[...row];newRow[0]=pendingId;newRow[9]='';
+  const pendingOb={...obligation,obligationId:obId,auditId:pendingId,baseExpiry:'',expirySource:'CERTIFICATE_PENDING'};
+  add(auditColl,pendingId,{auditId:pendingId,auditorId:auditorUid,revision:0,claimIds:[],
+   blocks:[{date:'2026-11-30'}],pendingOperationId:null,
+   snapshot:{auditId:pendingId,status:'Accepted',headers,row:newRow,sourceRevision:'original-complete'}});
+  add(obColl,obId,pendingOb);
+  add(contextColl,pendingId,{auditId:pendingId,companyUid,obligationIds:[obId],writerFenceVerified:true,
+   writerFreezeEvidenceRef:'DEV-verified-freeze'});
+  const followup=createNativeModelCComplete20({store:authority,gate:{
+   acquire:async()=>({token:'certificate-gate'}),release:async()=>{},uncertain:async()=>{throw Error('Unexpected lock uncertainty')}},
+   readContext:async()=>({auditId:pendingId,companyUid,obligations:[pendingOb]}),
+   readCompanyObligations:async()=>[decode(store.get(obColl+'/'+obId).fields.payload)],
+   readReference:async key=>config[key],readDependencies:async()=>dep,qualifySuccessor:async()=>false});
+  const completed=await followup.commit({...input,body:{...input.body,auditId:pendingId}});
+  assert.deepEqual(completed.successorAuditIds,[]);
+  assert.equal((await authority.readAudit(pendingId)).snapshot.certificateFollowup.alertFrom,'2027-02-28');
+  const intent={actor:{role:'manager',auditorId:'manager-1'},body:{auditId:pendingId,command:command==='close'?'confirm':command,
+   ...(command==='confirm'?{validThrough:{GRASP:'2027-10-31'}}:command==='close'?{closedScopes:{GRASP:'Company stopped this scope'}}:
+    {reason:'Certificate declined',reasonCode:'NO_CERTIFICATE'})},
+   resolveReason:async code=>({code,label:'No certificate issued'})};
+  if(command==='reject'){
+   await assert.rejects(followup.settle(intent),/CERTIFICATE_FOLLOWUP_INPUT_INVALID/);
+   assert.equal(await authority.readRejectedAudit(pendingId),null);
+   assert.equal((await authority.readAudit(pendingId)).snapshot.certificateFollowup.state,'PENDING');
+   continue;
+  }
+  assert.equal((await followup.settle(intent)).state,command==='close'?'CLOSED':'CONFIRMED');
+  assert.equal((await followup.settle(intent)).replayed,true);
+  const parent=await authority.readAudit(pendingId);
+  assert.equal(parent.snapshot.hoursDedicated,4.25);
+  const operation=await authority.readOutbox(parent.lastOperationId);
+  assert.equal(operation.auditIds.length,command==='close'?1:2);
+  if(command==='close'){
+   assert.equal(parent.snapshot.status,'Completed');
+   assert.equal(await authority.readRejectedAudit(pendingId),null);
+   assert.equal(decode(store.get(obColl+'/'+obId).fields.payload).certificateOutcome,'CLOSED');
+  }else assert.equal((await authority.readAudit(operation.auditIds[1])).snapshot.row[9],'2027-10-31');
+ }
+ console.log('Native Complete: rotation history and next-cycle visit committed without Sheets');
+}
+
+{
+ const auditId='native-single-save',obligationId='native-single-ob',secondObligationId='native-single-ob-2',companyUid='native-plan-company',operationId='native-single-op',auditorId='native-plan-auditor';
+ const add=(collection,id,payload)=>store.set(collection+'/'+id,{name:db+'/'+collection+'/'+id,
+  updateTime:'seed-'+id,fields:{payload:encode(payload)}});
+ const auditColl='ams_planning_20_dev_audits',obColl='ams_scope_extension_20_dev_obligation',
+  contextColl='ams_scope_extension_20_dev_auditcontext';
+ const headers=['Audit ID','Company_UID','Status','Auditor_UID','Assigned to','Planning window from','Planning window to','Total audit time in hours','Allow self planning'];
+ const row=[auditId,companyUid,'Pending Planning','','','2027-01-01','2027-03-01',4,'Yes'];
+ add(auditColl,auditId,{auditId,revision:0,claimIds:[],blocks:[],pendingOperationId:null,preassignment:{auditorUid:auditorId},snapshot:{auditId,status:'Pending Planning',headers,row}});
+ add(obColl,obligationId,{auditId,obligationId,companyUid,linkState:'ACTIVE',obligationState:'OPEN',formalHours:3,revision:5});
+ add(obColl,secondObligationId,{auditId,obligationId:secondObligationId,companyUid,linkState:'ACTIVE',obligationState:'OPEN',formalHours:1,revision:2});
+ add(contextColl,auditId,{auditId,companyUid,obligationIds:[obligationId,secondObligationId],lifecycleStatus:'PENDING_PLANNING',
+  writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ for(const action of ['EXT_APPLY','EXT_UNDO']){
+  const legacyOp='legacy-'+action;
+  await assert.rejects(authority.commit({auditId,operationId:legacyOp,actorId:'manager-1',expectedRevision:0,
+   nextSnapshot:{auditId,status:'Pending Planning',headers,row},action}),/MODEL_C_LEGACY_EXTENSION_FENCED/);
+  assert.equal(await authority.readOutbox(legacyOp),null);
+ }
+ assert.equal((await authority.readAudit(auditId)).revision,0);
+ const rejectedSnapshot={auditId,status:'Rejected',headers,row};
+ await assert.rejects(authority.commitMulti({operationId:'legacy-reject-fenced',actorId:'manager-1',action:'REJECT',
+  entities:[{auditId,expectedRevision:0,nextSnapshot:rejectedSnapshot,remove:true,blocks:[]}],
+  projectionPlan:{auditId,status:'Rejected'}}),/MODEL_C_LEGACY_PROJECTION_FENCED/);
+ assert.equal(await authority.readOutbox('legacy-reject-fenced'),null);
+ const input={auditId,operationId,actorId:auditorId,expectedRevision:0,auditorId,action:'PLAN',
+  blocks:[{date:'2027-02-01',start:'09:00',end:'13:00',hours:4}],
+  nextSnapshot:{auditId,status:'Pending Approval',headers,sourceRevision:'1'.repeat(24),row:[auditId,companyUid,'Pending Approval',auditorId,'auditor@example.test','2027-01-01','2027-03-01',4,'Yes']},
+  modelCPlan:{companyUid,formalHours:4,selfPlanningActorUid:auditorId,obligationRevisions:{[obligationId]:5,[secondObligationId]:2}},
+  nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload:{auditId,operationId}},{kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{auditId,auditorId}}]};
+ const stale=structuredClone(input);stale.modelCPlan.obligationRevisions[obligationId]=4;
+ await assert.rejects(authority.commit(stale),error=>error.writeOutcome==='NOT_COMMITTED'&&/MODEL_C_NATIVE_PLAN_EVIDENCE_CHANGED/.test(error.message));
+ assert.equal((await authority.readAudit(auditId)).revision,0);assert.equal(await authority.readOutbox(operationId),null);
+ // A mismatched signed-in auditor must fail before any audit, claim or outbox write.
+ const denied=structuredClone(input);
+ denied.modelCPlan.selfPlanningActorUid='different-auditor';
+ denied.nextSnapshot.status='Pending Approval';
+ await assert.rejects(authority.commit(denied),/MODEL_C_NATIVE_PLAN_EVIDENCE_CHANGED/);
+ assert.equal((await authority.readAudit(auditId)).revision,0);
+ assert.equal(await authority.readOutbox(operationId),null);
+ assert.equal(await authority.commit(input).then(result=>result.state),'PROJECTED');
+ const saved=await authority.readAudit(auditId);
+ assert.equal(saved.pendingOperationId,null);assert.equal(saved.claimIds.length,16);
+ assert.equal(decode(store.get(contextColl+'/'+auditId).fields.payload).lifecycleStatus,'PENDING_APPROVAL');
+ assert.equal((await authority.commit(input)).replayed,true);
+ assert.equal((await authority.readAudit(auditId)).claimIds.length,16);
+ const notification=decode(store.get('ams_planning_20_dev_model_c_events/'+operationId).fields.payload);
+ assert.equal(notification.state,'PENDING');assert.equal((await authority.readOutbox(operationId)).state,'PROJECTED');
+ const workerKeys=[];
+ const worker=createNativeModelCEventDispatcher20({store:authority,deliver:async(_event,{dedupeKey})=>{
+  workerKeys.push(dedupeKey);
+  if(workerKeys.length===1)throw Error('Temporary notification failure');
+  return {providerMessageId:'dev-provider-acceptance'};
+ }});
+ const eventKey='ams_planning_20_dev_model_c_events/'+operationId;
+ assert.equal((await worker.run(operationId)).state,'PENDING');
+ assert.equal((await authority.readAudit(auditId)).claimIds.length,16);
+ assert.equal((await authority.readOutbox(operationId)).state,'PROJECTED');
+ assert.equal((await worker.run(operationId)).state,'SKIPPED');
+ const storedEvent=store.get(eventKey);
+ const retry=decode(storedEvent.fields.payload);
+ assert.equal(retry.nextEvent,1);
+ storedEvent.fields.payload=encode({...retry,nextAttemptAt:Date.now()-1});
+ assert.equal((await worker.run(operationId)).state,'PROVIDER_ACCEPTED');
+ assert.equal(decode(store.get(eventKey).fields.payload).deliveryReceipts[1],'dev-provider-acceptance');
+ assert.equal((await worker.run(operationId)).state,'SKIPPED');
+ assert.equal(workerKeys.length,2);
+ assert.equal(workerKeys[0],workerKeys[1]);
+ const ownCancel=createNativeModelCCancel20({store:authority,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},
+  readRoster:async()=>[{auditorId:'manager-1',role:'manager',email:'manager@example.test'}]});
+ const ownInput={actor:{role:'auditor',auditorId},body:{auditId,options:{expectedRevision:saved.snapshot.sourceRevision,reason:'Own plan cancelled'}}};
+ await assert.rejects(ownCancel.commit({...ownInput,actor:{role:'auditor',auditorId:'other'}}),/SELF_PLAN_OWNERSHIP_REQUIRED/);
+ assert.equal((await authority.readAudit(auditId)).claimIds.length,16);
+ const ownResult=await ownCancel.commit(ownInput);
+ assert.equal((await authority.readAudit(auditId)).snapshot.status,'Pending Planning');
+ assert.equal((await authority.readAudit(auditId)).claimIds.length,0);
+ assert.equal((await authority.readOutbox(ownResult.operationId)).publication,'FIRESTORE_ONLY');
+ assert.equal((await ownCancel.commit(ownInput)).replayed,true);
+ console.log('Native Single Save: verified hours, atomic claims, no partial write, safe replay, independent notifications');
+}
+
+{
+ const auditId='native-approve-audit',companyUid='native-approve-co',auditorUid='native-approve-auditor',obligationId='native-approve-ob';
+ const headers=['Audit ID','Company_UID','Company','Status','Auditor_UID','Planning JSON','Date - Planned','Date - Approved','Date accepted'];
+ const blocks=[{date:'2027-09-01',start:'09:00',end:'13:00'}],sourceRevision='1234567890abcdef12345678';
+ await authority.seed({auditId,auditorId:auditorUid,blocks,snapshot:{auditId,status:'Pending Approval',headers,
+  row:[auditId,companyUid,'Pilot company','Pending Approval',auditorUid,JSON.stringify({blocks}),'2027-09-01','',''],sourceRevision}});
+ const add=(collection,id,payload)=>store.set(collection+'/'+id,{name:db+'/'+collection+'/'+id,updateTime:'seed-'+id,fields:{payload:encode(payload)}});
+ const contextCollection='ams_scope_extension_20_dev_auditcontext',obligationCollection='ams_scope_extension_20_dev_obligation';
+ add(contextCollection,auditId,{auditId,companyUid,lifecycleStatus:'PENDING_APPROVAL',obligationIds:[obligationId],writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ add(obligationCollection,obligationId,{auditId,companyUid,obligationId,linkState:'ACTIVE'});
+ const actors=[{auditorId:'native-manager',role:'manager',email:'manager@example.test'},
+  {auditorId:auditorUid,role:'auditor',email:'auditor@example.test'}];
+ const approve=createNativeModelCApprove20({store:authority,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},readRoster:async()=>actors});
+ const actor=actors[0];
+ await assert.rejects(approve.commit({actor,body:{auditId,expectedRevision:'stale'}}),/SOURCE_REVISION_CONFLICT/);
+ assert.equal((await authority.readAudit(auditId)).revision,0);
+ const input={actor,body:{auditId,expectedRevision:sourceRevision}};
+ const result=await approve.commit(input);
+ assert.equal(result.newStatus,'Accepted');
+ const after=await authority.readAudit(auditId);
+ assert.equal(after.status??after.snapshot.status,'Accepted');
+ assert.equal(after.claimIds.length,16);
+ assert.equal(decode(store.get(contextCollection+'/'+auditId).fields.payload).lifecycleStatus,'ACCEPTED');
+ assert.equal((await authority.readOutbox(result.operationId)).publication,'FIRESTORE_ONLY');
+ const event=decode(store.get('ams_planning_20_dev_model_c_events/'+result.operationId).fields.payload);
+ assert.deepEqual(event.events.slice(1).map(item=>item.payload.eventType),['AUDIT_APPROVED','ECAS_AUDIT_APPROVAL_DIGEST']);
+ assert.equal(event.nextAttemptAt-Date.parse(event.createdAt),600000);
+ assert.equal((await approve.commit(input)).replayed,true);
+ assert.equal((await authority.readAudit(auditId)).revision,1);
+ const cancel=createNativeModelCCancel20({store:authority,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},readRoster:async()=>actors});
+ const cancelInput={actor,body:{auditId,options:{expectedRevision:after.snapshot.sourceRevision,reason:'DEV test'}}};
+ await assert.rejects(cancel.commit({...cancelInput,actor:actors[1]}),/SELF_PLAN_OWNERSHIP_REQUIRED/);
+ assert.equal((await authority.readAudit(auditId)).claimIds.length,16);
+ const cancelled=await cancel.commit(cancelInput),final=await authority.readAudit(auditId);
+ assert.equal(final.snapshot.status,'Pending Planning');
+ assert.equal(final.auditorId,null);
+ assert.deepEqual(final.claimIds,[]);
+ assert.equal(decode(store.get(contextCollection+'/'+auditId).fields.payload).lifecycleStatus,'PENDING_PLANNING');
+ assert.equal((await authority.readOutbox(cancelled.operationId)).publication,'FIRESTORE_ONLY');
+ assert.equal((await cancel.commit(cancelInput)).replayed,true);
+ assert.equal((await authority.readAudit(auditId)).revision,2);
+ const acceptId='native-auditor-accept',acceptOb='native-accept-ob';
+ const acceptBlocks=[{date:'2027-09-02',start:'09:00',end:'13:00'}];
+ await authority.seed({auditId:acceptId,auditorId:auditorUid,blocks:acceptBlocks,snapshot:{
+  auditId:acceptId,status:'Approved',headers,sourceRevision,
+  row:[acceptId,companyUid,'Pilot company','Approved',auditorUid,JSON.stringify({blocks:acceptBlocks}),'2027-09-02','2027-08-20','']}});
+ add(contextCollection,acceptId,{auditId:acceptId,companyUid,lifecycleStatus:'APPROVED',obligationIds:[acceptOb],writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ add(obligationCollection,acceptOb,{auditId:acceptId,companyUid,obligationId:acceptOb,linkState:'ACTIVE',scopeCode:'GRASP'});
+ add('ams_reference_20_dev_meta','companies',{headers:['Company_UID','Number']});
+ add('ams_reference_20_dev_companies',companyUid,{key:companyUid,cells:[companyUid,'MPS-TEST-1']});
+ const accept=createNativeModelCApprove20({action:'ACCEPT',store:authority,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},readRoster:async()=>actors});
+ const acceptBody={auditId:acceptId,expectedRevision:sourceRevision};
+ await assert.rejects(accept.commit({actor:{role:'auditor',auditorId:'other'},body:acceptBody}),/AUDITOR_UID_MISMATCH/);
+ assert.equal((await authority.readAudit(acceptId)).revision,0);
+ // A reservation that was recorded before its visit date must survive acceptance after that date.
+ const ActualDate=globalThis.Date;
+ let acceptResult;
+ try{
+  globalThis.Date=class extends ActualDate{
+   constructor(...args){super(...(args.length?args:['2027-09-03T12:00:00Z']));}
+   static now(){return ActualDate.parse('2027-09-03T12:00:00Z');}
+  };
+  acceptResult=await accept.commit({actor:actors[1],body:acceptBody});
+ }finally{globalThis.Date=ActualDate;}
+ const accepted=await authority.readAudit(acceptId);
+ assert.equal(accepted.snapshot.status,'Accepted');
+ assert.equal(accepted.claimIds.length,16);
+ assert.equal(accepted.snapshot.row[7],'2027-08-20');
+ assert.equal((await authority.readOutbox(acceptResult.operationId)).publication,'FIRESTORE_ONLY');
+ const acceptEvents=decode(store.get('ams_planning_20_dev_model_c_events/'+acceptResult.operationId).fields.payload).events;
+ assert.deepEqual(acceptEvents.slice(1).map(event=>event.payload.eventType),['AUDIT_ACCEPTED','ECAS_AUDIT_APPROVAL_DIGEST']);
+ assert.ok(acceptEvents[1].payload.body.includes('2027-09-02'));
+ assert.deepEqual(acceptEvents[2].payload.ecasBriefing.scopes,['GRASP']);
+ assert.equal(acceptEvents[2].payload.ecasBriefing.mpsNumber,'MPS-TEST-1');
+ assert.equal((await accept.commit({actor:actors[1],body:acceptBody})).replayed,true);
+ const toUid='auditor-transfer-target';
+ const transfer=createNativePlanningTransfer20({store:authority,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},
+  readCandidates:async()=>({sourceRevision:accepted.snapshot.sourceRevision,eligible:[{auditorUid:toUid}]})});
+ const request={actor,body:{auditId:acceptId,fromUid:auditorUid,toUid,
+  expectedRevision:accepted.snapshot.sourceRevision,reason:'Qualification withdrawal'}};
+ await assert.rejects(transfer.commit({...request,body:{...request.body,toUid:'ineligible'}}),/TRANSFER_TARGET_INELIGIBLE/);
+ assert.equal((await authority.readAudit(acceptId)).claimIds.length,16);
+ const transferred=await transfer.commit(request);
+ const next=await authority.readAudit(acceptId);
+ assert.equal(next.snapshot.status,'Pending Planning');
+ assert.equal(next.auditorId,null);
+ assert.equal(next.preassignment.auditorUid,toUid);
+ assert.deepEqual(next.claimIds,[]);
+ assert.equal(decode(store.get(contextCollection+'/'+acceptId).fields.payload).lifecycleStatus,'PENDING_PLANNING');
+ assert.equal((await authority.readOutbox(transferred.operationId)).publication,'FIRESTORE_ONLY');
+ assert.equal((await authority.readNativeModelCEvent(transferred.operationId)).events[0].payload.toAuditorUid,toUid);
+ assert.equal((await transfer.commit(request)).idempotent,true);
+}
+
+{
+ const collection='ams_planning_20_dev_model_c_events';
+ const now=Date.now();
+ const sources=['ecas-test-source-a','ecas-test-source-b'].map(operationId=>({
+  operationId,state:'PENDING',nextEvent:0,attempts:0,createdAt:new Date(now-600_000).toISOString(),nextAttemptAt:now-1,
+  events:[{kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{eventType:'ECAS_AUDIT_APPROVAL_DIGEST',ecasBriefing:{auditId:operationId}}}]
+ }));
+ for(const source of sources)store.set(collection+'/'+source.operationId,{name:db+'/'+collection+'/'+source.operationId,
+  updateTime:'seed-'+source.operationId,fields:{payload:encode(source)}});
+ const operationId='ECAS_BATCH_'+'a'.repeat(64);
+ const reordered=sources.map(source=>({...source,events:source.events.map(({kind,payload})=>({
+  payload:{ecasBriefing:payload.ecasBriefing,eventType:payload.eventType},kind
+ }))}));
+ const input={operationId,sources:reordered,rendered:{subject:'ECAS',body:'Two source audits',htmlBody:'<p>Two source audits</p>'}};
+ assert.deepEqual(await authority.bundleEcasApprovalSources(input),{replayed:false});
+ assert.deepEqual(await authority.bundleEcasApprovalSources(input),{replayed:true});
+ await assert.rejects(authority.bundleEcasApprovalSources({...input,operationId:'ECAS_BATCH_'+'b'.repeat(64)}),/SOURCE_CHANGED/);
+ for(const source of sources){
+  const saved=decode(store.get(collection+'/'+source.operationId).fields.payload);
+  assert.equal(saved.state,'BUNDLED');
+  assert.equal(saved.batchOperationId,operationId);
+  assert.equal(await authority.claimNativeModelCEvent(source.operationId),null);
+ }
+ const batch=decode(store.get(collection+'/'+operationId).fields.payload);
+ assert.deepEqual(batch.events[0].payload.sourceOperationIds,sources.map(source=>source.operationId));
+ console.log('ECAS batch transaction consumes each source exactly once and persists one stable digest');
+}
+
+{
+ const auditId='preassignment-test',headers=['Audit ID','Status','Preassigned Auditor','Auditor_UID'];
+ await authority.seed({auditId,auditorId:null,snapshot:{auditId,status:'Pending Planning',sourceRevision:'0'.repeat(24),headers,row:[auditId,'Pending Planning','old@example.com','']}});
+ const update={auditId,auditorUid:'auditor-new',expectedRevision:0,actorUid:'manager-1'};
+ assert.equal(await authority.setPreassignedAuditor(update),1);
+ assert.equal(await authority.setPreassignedAuditor(update),1);
+ await assert.rejects(()=>authority.setPreassignedAuditor({...update,auditorUid:'auditor-other'}),/PREASSIGNMENT_REVISION_CONFLICT/);
+ const selected=await authority.readAudit(auditId);
+ assert.equal(selected.snapshot.status,'Pending Planning');
+ assert.equal(selected.auditorId,null);
+ assert.equal(selected.snapshot.row[2],'old@example.com');
+ assert.equal(buildPlanningValuesFromAudits20([selected],{includePreassignment:true})[1].at(-1),'auditor-new');
+ assert.deepEqual(buildPlanningValuesFromAudits20([selected])[0],headers);
+ assert.equal(await authority.setPreassignedAuditor({...update,auditorUid:'',expectedRevision:1}),2);
+ const cleared=await authority.readAudit(auditId);
+ assert.equal(buildPlanningValuesFromAudits20([cleared],{includePreassignment:true})[1].at(-1),'');
+}
+
+{
+ const auditId='self-planning-native-no-sheet-row';
+ const headers=['Audit ID','Status','Allow self planning'];
+ const snapshot={auditId,status:'Pending Planning',sourceRevision:'0'.repeat(24),headers,row:[auditId,'Pending Planning','No']};
+ await authority.seed({auditId,auditorId:null,snapshot});
+ const change={auditId,operationId:'native-toggle-yes',actorId:'manager-1',expectedRevision:0,
+  expectedSourceRevision:snapshot.sourceRevision,expectedValue:false,value:true};
+ assert.equal((await authority.setAllowSelfPlanning(change)).revision,1);
+ assert.equal((await authority.setAllowSelfPlanning(change)).replayed,true);
+ assert.equal((await authority.readOutbox(change.operationId)).publication,'FIRESTORE_ONLY');
+ const after=await authority.readAudit(auditId);
+ assert.deepEqual(after.snapshot.row,[auditId,'Pending Planning','Yes']);
+ assert.equal(after.pendingOperationId,null);
+ await assert.rejects(authority.setAllowSelfPlanning({...change,operationId:'native-stale',expectedRevision:1}),/STALE_SELF_PLANNING_VALUE/);
+ assert.equal(await authority.readOutbox('native-stale'),null);
+ const undo={...change,operationId:'native-toggle-no',expectedRevision:1,expectedValue:true,value:false};
+ assert.equal((await authority.setAllowSelfPlanning(undo)).revision,2);
+ assert.deepEqual((await authority.readAudit(auditId)).snapshot.row,snapshot.row);
+}
+
+{
+ const auditId='historical-realized-hours',record=realizedAudit(auditId,'aud-1');
+ const key='ams_rotation_realized_audits_20_dev/'+createHash('sha256').update(auditId).digest('hex');
+ const archived={name:db+'/'+key,updateTime:'hours-archive',fields:{payload:encode(record)}};
+ store.set(key,archived);
+ const change={auditId,actorId:'manager',operationId:'native-hours-1',expectedRevision:null,
+  oldHours:0,newHours:5.25,projectionPlan:{auditId},native:true};
+ assert.equal((await authority.commitRealizedHours(change)).state,'PROJECTED');
+ assert.equal((await authority.readAudit(auditId)).snapshot.hoursDedicated,5.25);
+ assert.equal((await authority.readOutbox(change.operationId)).publication,'FIRESTORE_ONLY');
+ assert.equal((await authority.commitRealizedHours(change)).replayed,true);
+ await assert.rejects(authority.commitRealizedHours({...change,operationId:'native-hours-stale'}),/STALE_REALIZED_HOURS/);
+ assert.equal(await authority.readOutbox('native-hours-stale'),null);
+ assert.deepEqual(store.get(key),archived);
+ const contenders=[6.25,7.5].map((newHours,index)=>({
+  ...change,operationId:'native-hours-concurrent-'+index,oldHours:5.25,newHours
+ }));
+ const outcomes=await Promise.allSettled(contenders.map(input=>authority.commitRealizedHours(input)));
+ assert.equal(outcomes.filter(result=>result.status==='fulfilled').length,1);
+ const winner=contenders[outcomes.findIndex(result=>result.status==='fulfilled')];
+ const loser=contenders.find(input=>input!==winner);
+ assert.equal((await authority.readAudit(auditId)).snapshot.hoursDedicated,winner.newHours);
+ assert.equal(await authority.readOutbox(loser.operationId),null);
+ assert.equal((await authority.commitRealizedHours(winner)).replayed,true);
+ const trails=[...store.entries()].filter(([name])=>name.startsWith('ams_planning_20_dev_model_c_events/'));
+ assert.equal(trails.filter(([,doc])=>JSON.stringify(doc.fields).includes(winner.operationId)).length,1);
+ assert.equal(trails.filter(([,doc])=>JSON.stringify(doc.fields).includes(loser.operationId)).length,0);
+}

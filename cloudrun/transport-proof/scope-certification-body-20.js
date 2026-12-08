@@ -3,7 +3,7 @@
  * Refuses any company-scope, obligation, planning or historical-audit association.
  * Preserve the existing CB's identity in all historical records.
  */
-export async function updateScopeCertificationBody20({body,actor,SID,sheetsBatchGet,accessToken,clean}){
+export async function updateScopeCertificationBody20({body,actor,SID,sheetsBatchGet,accessToken,clean,commitReference}){
  const code=clean(body?.scopeCode),expected=clean(body?.expected).toUpperCase(),next=clean(body?.certificationBodyId).toUpperCase();
  if(!code||!next||!expected||body?.confirmation!=='CHANGE_UNUSED_SCOPE_CB')throw Error('SCOPE_CB_CHANGE_INVALID');
  const ranges=[
@@ -46,6 +46,10 @@ export async function updateScopeCertificationBody20({body,actor,SID,sheetsBatch
  };
  if(slotAssigned(planning))throw Error('SCOPE_CB_IN_USE_AUDIT_PLANNING');
  if(slotAssigned(realized))throw Error('SCOPE_CB_IN_USE_REALIZED_AUDITS');
+ if(commitReference){
+  await commitReference({action:'SCOPE_CB_REASSIGNED_UNUSED',scopeCode:code,updates:{Certification_Body_ID:next}});
+  return{ok:true,scopeCode:code,previous:before,certificationBodyId:next};
+ }
  const token=await accessToken(),base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID);
  const meta=await fetch(base+'?fields=sheets.properties(title,sheetId)',{headers:{authorization:'Bearer '+token}});
  if(!meta.ok)throw Error('SCOPE_CB_METADATA_UNAVAILABLE');

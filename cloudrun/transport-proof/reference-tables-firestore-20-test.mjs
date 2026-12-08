@@ -94,3 +94,21 @@ const [scopes,companies,auditors]=await grid();
 assert.equal(scopes.values[1][0],'config_scopes');assert.equal(companies.values[1][0],'companies');assert.equal(auditors.values[1][0],'auditors');
 assert.equal(scopes.values[0].length,26);assert.equal(companies.values[0].length,52);assert.equal(auditors.values[0].length,26);
 console.log('reference-tables-firestore-20-test: ok');
+
+let profileWrites;
+const profileStore=createReferenceTablesFirestoreStore20({
+ projectId:'audit-management-system-dev',getToken:async()=>'t',
+ fetchImpl:async(_url,{body})=>{
+  profileWrites=JSON.parse(body).writes;
+  return {ok:true,json:async()=>({writeResults:profileWrites.map(()=>({updateTime:'new-time'}))})};
+ }
+});
+await profileStore.commitChanges([{table:'auditors',meta:{revision:1,updateTime:'old-time'},
+ headers:['Auditor UID','Blocked weekdays'],rowCount:1,
+ puts:[{row:{key:'U1',rowIndex:1,cells:['U1','Tu']},create:false}],writer:'MANAGER_PROFILE'}],
+ {auditEvent:{id:'event-one',entityUid:'U1',actorUid:'manager-one',changes:[{field:'Blocked weekdays',newValue:'Tu'}]}});
+assert.equal(profileWrites.length,3);
+assert.match(profileWrites[0].update.name,/auditors\/U1$/);
+assert.equal(profileWrites[1].currentDocument.updateTime,'old-time');
+assert.match(profileWrites[2].update.name,/change_log\/event-one$/);
+assert.equal(profileWrites[2].currentDocument.exists,false);

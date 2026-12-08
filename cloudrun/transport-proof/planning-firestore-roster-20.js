@@ -12,7 +12,8 @@ function column(headers,...names){
 /** Read the Firestore-backed Auditors reference table as the planning UID roster. */
 export function createPlanningFirestoreRoster20(readReferenceTable){
  if(typeof readReferenceTable!=='function')throw Error('PLANNING_FIRESTORE_ROSTER_READER_INVALID');
- async function readRoster(authTargetUid){
+ return Object.freeze({
+  async list(){
    const table=await readReferenceTable('auditors');
    if(!Array.isArray(table?.headers)||!Array.isArray(table?.rows))
     throw Error('PLANNING_FIRESTORE_ROSTER_SNAPSHOT_INVALID');
@@ -28,24 +29,14 @@ export function createPlanningFirestoreRoster20(readReferenceTable){
     const auditorId=String(cells[uidColumn]??'').trim(),
      email=String(cells[emailColumn]??'').trim().toLowerCase(),
      role=String(cells[roleColumn]??'').trim().toLowerCase();
-    const allowedMissingEmail=!email&&authTargetUid===auditorId&&role==='auditor';
-    if(!auditorId||!role||String(key??'').trim()!==auditorId||
-     (!allowedMissingEmail&&!/^[^\s@]+@[^\s@]+$/.test(email)))
+    if(!auditorId||!email||!role||String(key??'').trim()!==auditorId)
      throw Error('PLANNING_FIRESTORE_ROSTER_IDENTITY_INVALID');
     return {auditorId,email,displayName:String((nameColumn>=0?cells[nameColumn]:null)||cells[emailColumn]||'').trim(),
      role,active:activeColumn<0||activeValue(cells[activeColumn])};
    });
-   const emails=all.map(x=>x.email).filter(Boolean);
-   if(new Set(all.map(x=>x.auditorId)).size!==all.length||new Set(emails).size!==emails.length)
+   if(new Set(all.map(x=>x.auditorId)).size!==all.length||new Set(all.map(x=>x.email)).size!==all.length)
     throw Error('PLANNING_FIRESTORE_ROSTER_DUPLICATE_IDENTITY');
    return all.filter(x=>x.active);
- }
- return Object.freeze({
-  list(){return readRoster(null);},
-  listForManagerAuth(targetUid){
-   const uid=String(targetUid??'').trim();
-   if(!uid)throw Error('PLANNING_FIRESTORE_ROSTER_TARGET_UID_REQUIRED');
-   return readRoster(uid);
   }
  });
 }

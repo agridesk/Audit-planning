@@ -4,7 +4,12 @@ const e={auditId:'a1',operationId:'op1',revision:1,state:'UNCERTAIN',auditorId:'
 let matched=true,gateState='UNCERTAIN',settled=0,released=0,leaseReleased=0;
 const store={async listOutbox(){return {entries:[e],nextPageToken:null}},async readAudit(){return {revision:1,pendingOperationId:'op1'}},async markProjected(){settled++;}};
 const projector={async inspect(){return {state:matched?'MATCH':'READY',detail:[{target:matched}]}}},appendProjector={async inspect(){return {state:'MATCH',count:1}}};
-const gate={async read(){return {holder:gateState?{token:'t1',operationId:'op1',state:gateState,acquiredAt:new Date(Date.now()-(gateState==='ACTIVE'?5:31)*60*1000).toISOString(),uncertainAt:new Date(Date.now()-31*60*1000).toISOString()}:null}},async release(){released++;gateState=null;}};
+const gate={async read(){return {holder:gateState?{token:'t1',operationId:'op1',state:gateState,
+ acquiredAt:new Date(Date.now()-(gateState==='ACTIVE'?5:31)*60*1000).toISOString(),
+ uncertainAt:new Date(Date.now()-31*60*1000).toISOString(),
+ ...(gateState==='UNCERTAIN'?{reason:'MANUALLY_VERIFIED_TERMINATED_WRITER',
+  operatorAttestation:{actorId:'manager-a',evidenceRef:'Cloud Run termination traceID-123456',at:new Date().toISOString()}}:{})}:null}},
+ async release(){released++;gateState=null;}};
 const availabilityService={async read(){return {planningLease:{token:'lease1',state:'UNCERTAIN',auditId:'a1',uncertainAt:new Date(Date.now()-31*60*1000).toISOString()}}},async reconcilePlanningLease(){leaseReleased++}};
 const recovery=createPlanningAtomicRecovery({store,projector,appendProjector,gate,availabilityService});
 matched=false;
@@ -18,6 +23,17 @@ const veryOldActive=createPlanningAtomicRecovery({
 });
 assert.equal((await veryOldActive.scan()).errors,1);
 assert.equal(settled,0);
+let ageOnlyReleased=0,ageOnlySettled=0;
+const ageOnly=createPlanningAtomicRecovery({
+ store:{...store,async markProjected(){ageOnlySettled++;}},
+ projector,appendProjector,
+ gate:{async read(){return {holder:{token:'age-only',operationId:'op1',state:'UNCERTAIN',
+  acquiredAt:new Date(Date.now()-86400000).toISOString(),
+  uncertainAt:new Date(Date.now()-3600000).toISOString()}};},
+  async release(){ageOnlyReleased++;}}
+});
+assert.equal((await ageOnly.scan()).errors,1,'age and matching Sheets projection are not termination proof');
+assert.equal(ageOnlyReleased,0);assert.equal(ageOnlySettled,0);
 gateState='UNCERTAIN';
 const gateFresh={state:'UNCERTAIN',uncertainAt:new Date().toISOString()};
 const freshRecovery=createPlanningAtomicRecovery({
@@ -34,7 +50,8 @@ await assert.rejects(()=>recovery.scan({limit:0}),/ATOMIC_RECOVERY_LIMIT_INVALID
 // later writes, nor should it mutate an already settled receipt again.
 let postAckRelease=0,postAckSettle=0;
 const projected={...e,state:'PROJECTED'};
-let projectedGate={token:'settled-gate',operationId:'op1',state:'UNCERTAIN',uncertainAt:new Date(Date.now()-3600000).toISOString(),acquiredAt:new Date(Date.now()-3600000).toISOString()};
+let projectedGate={token:'settled-gate',operationId:'op1',state:'UNCERTAIN',uncertainAt:new Date(Date.now()-3600000).toISOString(),acquiredAt:new Date(Date.now()-3600000).toISOString(),
+ reason:'MANUALLY_VERIFIED_TERMINATED_WRITER',operatorAttestation:{actorId:'manager-a',evidenceRef:'Cloud Run termination traceID-123456',at:new Date().toISOString()}};
 const settledRecovery=createPlanningAtomicRecovery({
  store:{
   async listOutbox(){return {entries:[projected],nextPageToken:null};},
@@ -124,7 +141,8 @@ const multiRecovery=createPlanningAtomicRecovery({
   async markProjected(){twoSettled++;}},
  projector,appendProjector,
  gate:{async read(){return {holder:twoFence?{token:'tg',operationId:'op1',state:'UNCERTAIN',
-  acquiredAt:old,uncertainAt:old}:null};},
+  acquiredAt:old,uncertainAt:old,reason:'MANUALLY_VERIFIED_TERMINATED_WRITER',
+  operatorAttestation:{actorId:'manager-a',evidenceRef:'Cloud Run termination traceID-123456',at:new Date().toISOString()}}:null};},
   async release(){twoFence=false;}},
  availabilityService:{
   async read(actor,id){return {planningLease:{token:id, auditId:'a1',state:'UNCERTAIN',
@@ -144,7 +162,8 @@ const missingRoster=createPlanningAtomicRecovery({
  store:{...store,async listOutbox(){return {entries:[{...twoAuditors,snapshot:e.snapshot}],nextPageToken:null};}},
  projector,appendProjector,
  gate:{async read(){return {holder:{token:'t',operationId:'op1',state:'UNCERTAIN',
-  acquiredAt:old,uncertainAt:old}};}},
+  acquiredAt:old,uncertainAt:old,reason:'MANUALLY_VERIFIED_TERMINATED_WRITER',
+  operatorAttestation:{actorId:'manager-a',evidenceRef:'Cloud Run termination traceID-123456',at:new Date().toISOString()}}};}},
  availabilityService
 });
 assert.equal((await missingRoster.scan()).errors,1);
@@ -162,7 +181,9 @@ const leaseConflictRecovery=createPlanningAtomicRecovery({
  gate:{
   async read(){return {holder:{token:'guard',operationId:'op1',state:'UNCERTAIN',
    acquiredAt:new Date(Date.now()-3600000).toISOString(),
-   uncertainAt:new Date(Date.now()-3600000).toISOString()}};},
+   uncertainAt:new Date(Date.now()-3600000).toISOString(),
+   reason:'MANUALLY_VERIFIED_TERMINATED_WRITER',
+   operatorAttestation:{actorId:'manager-a',evidenceRef:'Cloud Run termination traceID-123456',at:new Date().toISOString()}}};},
   async release(){blockedRelease++;}
  },
  availabilityService:{

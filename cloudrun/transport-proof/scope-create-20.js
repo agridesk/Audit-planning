@@ -1,4 +1,4 @@
-export async function createScope20({body,actor,SID,sheetsBatchGet,accessToken,clean}){
+export async function createScope20({body,actor,SID,sheetsBatchGet,accessToken,clean,commitReference}){
  const code=clean(body?.scopeCode).toUpperCase(),name=clean(body?.displayName),reason=clean(body?.reason),certificationBodyId=clean(body?.certificationBodyId).toUpperCase();
  if(!/^[A-Z][A-Z0-9_-]{1,39}$/.test(code)||!name||name.length>100||!reason||reason.length>500||!certificationBodyId||body?.confirmation!=='CREATE_INACTIVE_SCOPE')throw Error('INVALID_SCOPE_CREATE');
  const vr=await sheetsBatchGet(['Config_Scopes!A1:Z128','Certification_Bodies!A1:H200']),rows=vr[0]?.values||[],headers=(rows[0]||[]).map(clean);
@@ -26,6 +26,10 @@ export async function createScope20({body,actor,SID,sheetsBatchGet,accessToken,c
  set('SlotKey',free);set('ScopeCode',code);set('DisplayName',name);set('Color','#64748B');set('TextColor','#FFFFFF');
  set('Active',false);set('Archived',false);set('Max number audits',3);set('SortOrder',String(Math.max(0,...rows.slice(1).map(r=>Number(r[headers.indexOf('SortOrder')])||0))+1));
  set('Recurring','NO');set('Rotation_Normal_Maximum',3);set('Rotation_Applies',true);set('Rotation_Plus_One_Permitted',false);set('Certification_Body_ID',certificationBodyId);
+ if(commitReference){
+  await commitReference({action:'SCOPE_CREATED_INACTIVE',scopeCode:code,reason,append:newRow});
+  return{ok:true,scopeCode:code,slotKey:free,certificationBodyId,active:false,requiresConfiguration:true};
+ }
  const token=await accessToken(),base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID);
  const meta=await fetch(base+'?fields=sheets.properties(title,sheetId)',{headers:{authorization:'Bearer '+token}});
  if(!meta.ok)throw Error('SCOPE_METADATA_UNAVAILABLE');

@@ -1,4 +1,4 @@
-export async function activateScopeHoursVersion20({body,actor,SID,sheetsBatchGet,accessToken,clean}){
+export async function activateScopeHoursVersion20({body,actor,SID,sheetsBatchGet,accessToken,clean,commitReference}){
  const scopeCode=clean(body?.scopeCode),reason=clean(body?.reason),expected=clean(body?.expectedVersion),raw=String(body?.hours??'').trim();
  if(body?.impactConfirmed!==true)throw Error('IMPACT_CONFIRMATION_REQUIRED');
  if(!scopeCode||!reason||reason.length>500||!(/^(?:V[1-9][0-9]*|UNINITIALIZED)$/.test(expected))||!/^\d+(?:[.,]\d{1,2})?$/.test(raw))throw Error('INVALID_VERSION_CHANGE');
@@ -12,6 +12,10 @@ export async function activateScopeHoursVersion20({body,actor,SID,sheetsBatchGet
  if(match.length!==1||current.length>1)throw Error('SCOPE_OR_CURRENT_VERSION_AMBIGUOUS');
  if(expected==='UNINITIALIZED'){
   if(current.length||versions.slice(1).some(r=>clean(r[vh.indexOf('ScopeCode')])===scopeCode)||String(match[0].r[hi]??'').trim())throw Error('SCOPE_ALREADY_CONFIGURED');
+  if(commitReference){
+   await commitReference({action:'SCOPE_HOURS_VERSION',scopeCode,reason,updates:{Default_hours:hours},version:{id:'V1',hours}});
+   return{ok:true,scopeCode,versionId:'V1',hours,initialized:true};
+  }
   const token=await accessToken(),base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID);
   const meta=await fetch(base+'?fields=sheets.properties(title,sheetId)',{headers:{authorization:'Bearer '+token}});
   if(!meta.ok)throw Error('SHEET_METADATA_UNAVAILABLE');
@@ -34,6 +38,11 @@ export async function activateScopeHoursVersion20({body,actor,SID,sheetsBatchGet
  const next='V'+(Math.max(0,...versions.slice(1).filter(r=>clean(r[vh.indexOf('ScopeCode')])===scopeCode).map(r=>Number(String(r[vh.indexOf('VersionId')]||'').replace(/^V/,''))).filter(Number.isFinite))+1);
  if(versions.slice(1).some(r=>clean(r[vh.indexOf('ScopeCode')])===scopeCode&&clean(r[vh.indexOf('VersionId')])===next))throw Error('VERSION_ALREADY_EXISTS');
  if(versions.length>=1000)throw Error('VERSION_STORAGE_FULL');
+ if(commitReference){
+  await commitReference({action:'SCOPE_HOURS_VERSION',scopeCode,reason,updates:{Default_hours:hours},
+   version:{id:next,hours,previous:oldId}});
+  return{ok:true,scopeCode,versionId:next,hours,previousVersion:oldId};
+ }
  const token=await accessToken(),url='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+':batchUpdate';
  const now=new Date().toISOString(),by=clean(actor.email||actor.sub||'Manager');
  const cell=v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:String(v)}});

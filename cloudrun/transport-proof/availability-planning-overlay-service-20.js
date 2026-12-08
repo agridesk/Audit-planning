@@ -40,9 +40,15 @@ function validateReadRange(fromDate,toDate){
  const parse=s=>{if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||new Date(s+'T00:00:00Z').toISOString().slice(0,10)!==s)throw Error('INVALID_DATE');return Date.parse(s+'T00:00:00Z')/86400000;};
  const from=parse(fromDate),to=parse(toDate);if(to<from||to-from>92)throw Error('QUERY_RANGE_OUT_OF_BOUNDS');
 }
-export function createPlanningOverlayService({service,readPlanningRows,listCanonicalAuditors,readScopeNames,readCanonicalSwaps,readInactiveSwapEvidence}={}){
+export function createPlanningOverlayService({service,readPlanningRows,listCanonicalAuditors,readScopeNames,readCanonicalSwaps,readInactiveSwapEvidence,readCanonicalSlots}={}){
  if(!service||typeof service.read!=='function'||typeof service.mutate!=='function'||typeof readPlanningRows!=='function'||typeof listCanonicalAuditors!=='function')throw Error('INVALID_OVERLAY_CONFIGURATION');
  async function slotsFor(fromDate,toDate,{fresh=false,incompleteAuditDiagnostics,canonicalAuditors}={}){
+  if(readCanonicalSlots){
+   const [slots,auditors]=await Promise.all([readCanonicalSlots({fromDate,toDate,incompleteAuditDiagnostics}),
+    canonicalAuditors===undefined?listCanonicalAuditors({fresh}):canonicalAuditors]);
+   if(!Array.isArray(slots)||!Array.isArray(auditors))throw Error('CANONICAL_PLANNING_UNAVAILABLE');
+   return {slots,auditors};
+  }
   if(canonicalAuditors!==undefined&&!Array.isArray(canonicalAuditors))throw Error('CANONICAL_PLANNING_UNAVAILABLE');
   const [rows,auditors,scopeNamesBySlot]=await Promise.all([readPlanningRows({fresh}),canonicalAuditors===undefined?listCanonicalAuditors({fresh}):canonicalAuditors,readScopeNames?readScopeNames():{}]);
   if(!Array.isArray(rows)||!Array.isArray(auditors))throw Error('CANONICAL_PLANNING_UNAVAILABLE');

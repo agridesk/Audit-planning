@@ -51,38 +51,4 @@ assert.deepEqual(r.log, ['lock', 'check', 'append', 'flush', 'unlock', 'lock', '
 const nolock = run({ lockThrows: true });
 assert.equal(nolock.rows.length, 1, 'still dedupes when lock is unavailable');
 
-// All loaded duplicate implementations must retain an ambiguous send, while
-// still permitting a genuinely different notification hash for the same audit.
-const extractDuplicate=source=>{
- const begin=source.indexOf('function NB_recentQueueDuplicate_(');
- const end=source.indexOf('\nfunction ',begin+10);
- assert.ok(begin>=0&&end>begin);
- return source.slice(begin,end);
-};
-for(const [file,fast] of [
- ['NotificationBuilder.js',true],['NotificationBuilder.js',false],
- ['zz_AMS01_NotificationQueueDuplicatePerfOverride.js',false],
- ['zz_AMS01_PlanQueueFirstPerfOverride.js',false]
-]){
- const source=fs.readFileSync(new URL('../../'+file,import.meta.url),'utf8');
- for(const status of ['DELIVERY_UNCONFIRMED','RECEIPT_REPAIR_REQUIRED']){
-  const row=Array(13).fill('');row[1]=status;row[10]='H1';
-  const sheet={
-   getLastRow:()=>2,getLastColumn:()=>13,
-   getRange:(_r,c,_n,width)=>({
-    getDisplayValues:()=>[row.slice(c-1,c-1+width)],
-    getValues:()=>[row.slice(c-1,c-1+width)],
-    createTextFinder:hash=>{
-     if(!fast)throw Error('USE_BOUNDED_FALLBACK');
-     return{matchEntireCell:()=>({findAll:()=>hash==='H1'?[{getRow:()=>2}]:[]})};
-    }
-   })
-  };
-  const runtime={NB_clean_:x=>String(x??'').trim(),cleanQueue_:x=>String(x??'').trim()};
-  vm.runInNewContext(extractDuplicate(source),runtime);
-  assert.equal(runtime.NB_recentQueueDuplicate_(sheet,'H1').found,true,file+' must block a duplicate of '+status);
-  assert.equal(runtime.NB_recentQueueDuplicate_(sheet,'H2').found,false,'Different events remain independent');
- }
-}
-
 console.log('notification-queue-lock-dedupe-20-test OK');

@@ -42,7 +42,7 @@ export function resolveAmsRuntimeConfig(env, projectId) {
 /** A Cloud Run revision tag is never a second functional AMS DEV environment.
  * Only the fixed public DEV hostname may serve interactive traffic.
  */
-export function canonicalDevEntry20({isDev,service,host,method,url,taggedPreflightReadOnly=false}={}){
+export function canonicalDevEntry20({isDev,service,host,method,url,taggedPreflightReadOnly=false,auditorEmailTestEnabled=false}={}){
  if(isDev!==true||service!=='ams-fase12-dev')return {action:'PASS'};
  const requestHost=String(host||'').toLowerCase().replace(/:443$/,'');
  const canonical=DEV_PORTAL_HOST;
@@ -52,20 +52,19 @@ export function canonicalDevEntry20({isDev,service,host,method,url,taggedPreflig
  const path=String(url||'/');
  if(!path.startsWith('/')||path.startsWith('//'))
   return {action:'REJECT',status:400};
- if(requestHost==='notification-overview-20261201---'+canonical){
-  const route=path.split('?')[0];
-  const reads=new Set(['/','/notifications-manager-20',
-   '/api/v1/notifications-manager-20/overview','/api/v1/manager/runtime-readiness',
-   '/api/v1/planning/atomic-write-health']);
-  if((verb==='GET'&&reads.has(route))||(verb==='POST'&&route==='/auth/dev-login'))return {action:'PASS'};
-  return {action:'REJECT',status:421};
- }
- // The exact preflight tag can serve a read-only browser acceptance session,
- // but only on an explicitly opted-in revision. This is never a second
- // writable DEV environment and does not change canonical writer authority.
- if(taggedPreflightReadOnly===true&&requestHost==='preflight---'+canonical){
+ if(auditorEmailTestEnabled&&requestHost==='auditor-email-test---'+canonical){
   if(['GET','HEAD'].includes(verb))return {action:'PASS'};
-  const authPosts=new Set(['/auth/otp/request','/auth/otp/verify','/auth/dev-login','/auth/logout']);
+  const allowed=['/auth/dev-login','/auth/logout','/api/v1/manager/auditor-management/identity/save'];
+  return verb==='POST'&&allowed.includes(path.split('?')[0])?{action:'PASS'}:{action:'REJECT',status:421};
+ }
+ // Only exact, opted-in tags may serve a read-only browser acceptance session.
+ // Neither tag becomes a writable DEV environment.
+ const preflightReadOnlyHost=requestHost==='preflight---'+canonical;
+ const noMailReadOnlyHost=requestHost==='savep0-a4327095-nomail---'+canonical;
+ if(taggedPreflightReadOnly===true&&(preflightReadOnlyHost||noMailReadOnlyHost)){
+  if(['GET','HEAD'].includes(verb))return {action:'PASS'};
+  const authPosts=new Set(['/auth/otp/request','/auth/otp/verify','/auth/logout']);
+  if(preflightReadOnlyHost)authPosts.add('/auth/dev-login');
   // These exact POST endpoints are authenticated, same-origin Firestore
   // read models. The manager and auditor handlers perform no mutation.
   // All SWAP proposals, commits, responses and other writes stay closed.

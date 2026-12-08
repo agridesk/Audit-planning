@@ -51,14 +51,28 @@ export function canonicalAuditSlotsFromPlanningRows({rows,auditors,fromDate,toDa
   let parsed;try{parsed=JSON.parse(raw);}catch{throw Error('AUDIT_PLANNING_JSON_INVALID');}
   const email=assigned<0?'':norm(row[assigned]).toLowerCase(),explicitUid=assignedUid<0?'':norm(row[assignedUid]);
   const payloadEmail=Array.isArray(parsed)?'':norm(parsed?.auditorEmail).toLowerCase();
-  if(explicitUid&&!uidLookup.has(explicitUid))throw Error('AUDIT_PLANNING_AUDITOR_UID_UNKNOWN');
+  const identityError=assignedUid<0?'AUDIT_PLANNING_AUDITOR_UID_HEADER_MISSING':
+   !explicitUid?'AUDIT_PLANNING_AUDITOR_UID_REQUIRED':
+   !uidLookup.has(explicitUid)?'AUDIT_PLANNING_AUDITOR_UID_UNKNOWN':'';
+  if(identityError){
+   if(Array.isArray(incompleteAuditDiagnostics)){
+    incompleteAuditDiagnostics.push({
+     auditId,status:norm(row[status]),code:identityError,
+     company:companyColumn<0?'':norm(row[companyColumn]),
+     unplannedTransfer:state==='PENDINGAPPROVAL'&&decisionColumn>=0&&key(row[decisionColumn])==='transfer'&&!(plannedDateColumn>=0&&norm(row[plannedDateColumn]))&&!(assigned>=0&&norm(row[assigned]))&&!explicitUid,
+     plannedDate:plannedDateColumn<0?'':norm(row[plannedDateColumn]),
+     assignedEmail:email,auditorUid:explicitUid
+    });
+    continue;
+   }
+   throw Error(identityError);
+  }
   const canonicalFromEmail=email?lookup.get(email):undefined;
   const canonicalFromPayload=payloadEmail?lookup.get(payloadEmail):undefined;
-  if(explicitUid&&canonicalFromEmail&&canonicalFromEmail!==explicitUid)throw Error('AUDIT_PLANNING_AUDITOR_IDENTITY_CONFLICT');
-  if(explicitUid&&canonicalFromPayload&&canonicalFromPayload!==explicitUid)throw Error('AUDIT_PLANNING_AUDITOR_IDENTITY_CONFLICT');
+  if(canonicalFromEmail&&canonicalFromEmail!==explicitUid)throw Error('AUDIT_PLANNING_AUDITOR_IDENTITY_CONFLICT');
+  if(canonicalFromPayload&&canonicalFromPayload!==explicitUid)throw Error('AUDIT_PLANNING_AUDITOR_IDENTITY_CONFLICT');
   if(canonicalFromEmail&&canonicalFromPayload&&canonicalFromEmail!==canonicalFromPayload)throw Error('AUDIT_PLANNING_AUDITOR_IDENTITY_CONFLICT');
-  const auditorId=explicitUid||canonicalFromEmail||canonicalFromPayload;
-  if(!auditorId)throw Error('AUDIT_PLANNING_AUDITOR_IDENTITY_UNRESOLVED');
+  const auditorId=explicitUid;
   const blocks=Array.isArray(parsed)?parsed:parsed?.blocks;
   if(!Array.isArray(blocks))throw Error('AUDIT_PLANNING_COMMITTED_BLOCKS_INVALID');
   if(!blocks.length)throw Error('AUDIT_PLANNING_COMMITTED_BLOCKS_EMPTY');

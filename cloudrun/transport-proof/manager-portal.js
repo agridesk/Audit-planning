@@ -38,6 +38,7 @@ function swap20DiagnoseSelection20(chosen){
  fetch("/api/v1/manager/swap20/diagnose",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(pair)})
  .then(function(r){return r.json().then(function(v){if(!r.ok||v.ok!==true)throw Error(String(v.code||"SWAP_DIAGNOSIS_FAILED"));return v;})})
  .then(function(result){
+  if(result.reason){swap20PairDiagnosis20.status=String(result.reason);return;}
   function label(value,kind){if(value&&value.state==="MISSING")return kind+" missing: "+(value.auditIds||[]).map(function(id){var row=chosen.find(function(x){return String(x.auditId)===id;});return row?String(row.company||id):id;}).join(", ");return value&&value.state==="PRESENT"?"":kind+" unverified ("+String(value&&value.code||"UNKNOWN")+")";}
   var issues=[label(result.audits,"Audit"),label(result.availability,"Reservation")].filter(Boolean);
   if(result.index&&result.index.state==="VALID"){var missingIndex=(result.index.auditIds||[]).filter(function(item){return item.present!==true;}).map(function(item){var row=chosen.find(function(x){return String(x.auditId)===item.auditId;});return row?String(row.company||item.auditId):item.auditId;});if(missingIndex.length)issues.push("Index missing: "+missingIndex.join(", "));}
@@ -56,6 +57,198 @@ function swap20WarmPreview(rows){
  swap20PreviewPrefetch={key:key,at:Date.now(),promise:request};
  request.catch(function(){/* Preview button can retry the canonical read on demand. */});
 }
+var devPlanningPortal20=location.hostname==="ams-fase12-dev-zwtcar7xpa-ew.a.run.app";
+if(devPlanningPortal20)document.getElementById("selectionConcept").hidden=true;
+if(devPlanningPortal20)document.querySelector('[data-scope-tab="constraints"]').hidden=false;
+function scopeConstraintEditor20(kind,entity){
+  const editor=document.createElement('section');
+  editor.className='scope-config';
+  const make=(tag,label)=>{const node=document.createElement(tag);if(label)node.textContent=label;return node};
+  const stages={INITIAL:'First audit',FOLLOW_UP:'Follow-up audits',ALL:'First and follow-up audits'};
+  const monthNames=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const titles={policy:'Add-on planning rules',certificate:'Parent certificates',history:'Realized audit history coverage',
+   criticalPolicy:'Critical period rule',criticalPeriod:'One-time critical periods',criticalMonths:'Annual critical months'};
+  const title=make('h3',titles[kind]),status=make('p','Loading…'),form=make('form');
+  const list=make('div'),heading=make('div'),add=make('button',{
+   policy:'Add rule',certificate:'Add certificate',history:'Add history record',criticalPolicy:'Add rule',criticalPeriod:'Add period',criticalMonths:'Add months'
+  }[kind]);
+  heading.className='scope-config-head';
+  add.type='button';add.className='scope-config-action';add.disabled=true;
+  heading.append(title,add);
+  form.hidden=true;form.className='scope-config-form';
+  status.setAttribute('role','status');
+  editor.append(heading,list,status,form);
+  const endpoint='/api/v1/manager/scope-constraints?'+new URLSearchParams({kind,entity});
+  const fields={
+   policy:[['parents','Eligible parent scopes','text','Parent_ScopeCodes_JSON'],['from','Effective from','date','Effective_From'],
+    ['through','Effective through (optional)','date','Effective_Through'],['allowSeparate','Allow first assessment separately with a valid parent certificate','checkbox','Allow_Initial_Separate'],
+    ['active','Active rule','checkbox','Active']],
+   certificate:[['scope','Certificate scope','scope','ScopeCode'],
+    ['through','Confirmed certificate expiry','date','Valid_Through'],['companyWide','Covers the whole company','checkbox','Company_Wide'],
+    ['locations','Location codes, separated by commas','text','Location_Codes_JSON'],['status','Certificate status','status','Status']],
+   history:[['scope','Scope','scope','ScopeCode'],['through','History complete through','date','Complete_Through'],
+    ['verified','Historical coverage verified','checkbox','Verified']],
+   criticalPolicy:[['stage','Applies to','stage','Audit_Stage'],['active','Active rule','checkbox','Active'],
+    ['periodName','Period name (optional)','text','Period_Name']],
+   criticalMonths:[['scope','Scope','scope','ScopeCode']],
+   criticalPeriod:[['scope','Scope','scope','ScopeCode'],['from','From','date','Period_From'],
+    ['through','Through','date','Period_Through']]
+  }[kind].concat(['policy','history'].includes(kind)?[['reference',{policy:'Scheme rule reference',history:'Source of historical coverage'}[kind],'text','Source_Reference']]:[]);
+  function draw(data){
+   form.replaceChildren();list.replaceChildren();form.hidden=true;add.disabled=kind==='criticalPolicy'&&data.rows.length>0;
+   let recordId='';
+   const idKey={policy:'Rule_ID',certificate:'Evidence_ID',history:'Coverage_ID',criticalPolicy:'Rule_ID',criticalPeriod:'Period_ID',criticalMonths:'Period_ID'}[kind];
+   const name=code=>data.scopes.find(scope=>scope.code===code)?.name||code;
+   const periodScopeLabel=code=>{
+    const scope=data.scopes.find(item=>item.code===code);
+    return [scope?.name||code,scope?.periodName].filter(Boolean).join(' · ');
+   };
+   const listValue=value=>JSON.parse(value||'[]');
+   const displayDate=value=>value?value.split('-').reverse().join('–'):'';
+   if(!data.rows.length)list.append(make('p',{policy:'No add-on rules configured.',certificate:'No parent certificates recorded.',history:'No historical coverage recorded.',
+    criticalPolicy:'No critical period rule configured.',criticalPeriod:'No one-time periods recorded.',criticalMonths:'No annual months recorded.'}[kind]));
+   for(const row of data.rows){
+    const item=make('div'),description=make('div'),edit=make('button','Edit');
+    item.className='scope-config-record';edit.type='button';edit.className='scope-config-action';
+    const label=kind==='policy'?listValue(row.Parent_ScopeCodes_JSON).map(name).join(' / '):name(row.ScopeCode);
+    const detail=kind==='policy'?[row.Active==='YES'?'Active':'Inactive',
+     row.Allow_Initial_Separate==='YES'?'First assessment may be separate':'Always plan together',
+     [displayDate(row.Effective_From),displayDate(row.Effective_Through)||'Open-ended'].join(' to ')]:
+     kind==='certificate'?[row.Status==='VALID'?'Valid':'Revoked',
+      [displayDate(row.Valid_From),displayDate(row.Valid_Through)].join(' to '),
+      row.Company_Wide==='YES'?'Whole company':listValue(row.Location_Codes_JSON).join(', ')]:
+      kind==='criticalPolicy'?[row.Period_Name,stages[row.Audit_Stage],row.Active==='YES'?'Active':'Inactive'].filter(Boolean):
+      kind==='criticalPeriod'?[row.Period_From+' → '+row.Period_Through]:
+      kind==='criticalMonths'?[String(row.Months||'').split(',').map(value=>monthNames[Number(value)-1]).filter(Boolean).join(', ')||'No months selected']:
+      [row.Verified==='YES'?'Verified':'Unverified','Through '+displayDate(row.Complete_Through)];
+    const periodName=['criticalMonths','criticalPeriod'].includes(kind)?
+     data.scopes.find(scope=>scope.code===row.ScopeCode)?.periodName:'';
+    const recordTitle=make('div');
+    recordTitle.style.cssText='display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px';
+    recordTitle.append(make('strong',label));
+    if(periodName)recordTitle.append(make('span',periodName));
+    description.append(recordTitle,make('p',detail.join(' · ')));
+    if(row.Source_Reference&&kind!=='certificate')description.append(make('small',row.Source_Reference));
+    edit.onclick=()=>open(row);
+    item.append(description,edit);list.append(item);
+   }
+   const formTitle=make('h4'),grid=make('div'),actions=make('div');
+   grid.className='scope-config-fields';actions.className='scope-config-actions';
+   form.append(formTitle,grid,actions);
+   const inputs={};
+   for(const [key,label,type] of fields){
+    const line=make('div'),caption=make('label',label);
+    line.className=type==='checkbox'?'scope-config-check':'scope-config-field';
+    if(['reference','parents'].includes(key))line.classList.add('scope-config-wide');
+    const input=make(['scope','status','stage'].includes(type)?'select':'input');
+    input.name=key;
+    if(key==='periodName'){input.maxLength=80;input.placeholder='e.g. Harvest period';}
+    if(type==='scope'){
+     input.add(new Option('Select scope',''));input.required=true;
+     data.scopes.forEach(scope=>input.add(new Option(periodScopeLabel(scope.code),scope.code)));
+    }
+    else if(type==='status')for(const option of ['VALID','REVOKED'])input.add(new Option(option,option));
+    else if(type==='stage')for(const [value,label] of Object.entries(stages))input.add(new Option(label,value));
+    else input.type=type;
+    if(key==='reference'||key==='from'||key==='through'&&kind!=='policy')input.required=true;
+    if(type==='checkbox')caption.prepend(input);else caption.append(input);
+    line.append(caption);grid.append(line);
+    inputs[key]=input;
+   }
+   if(kind==='policy'){
+    const choices=make('div');choices.className='scope-config-options';
+    data.scopes.filter(scope=>scope.code!==entity).forEach(scope=>{
+     const option=make('label',scope.name||scope.code),box=make('input');
+     box.type='checkbox';box.value=scope.code;option.prepend(box);choices.append(option);
+    });
+    inputs.parents.replaceWith(choices);
+    inputs.parents=choices;
+   }
+   let monthBoxes=[];
+   if(kind==='criticalMonths'){
+    const monthBox=make('fieldset'),choices=make('div');
+    choices.style.cssText='display:grid;grid-template-columns:repeat(6,minmax(55px,1fr));gap:7px;max-width:550px';
+    monthBoxes=monthNames.map(month=>{
+     const label=make('label',month),box=make('input');
+     box.type='checkbox';label.prepend(box);choices.append(label);return box;
+    });
+    monthBox.className='scope-config-wide';
+    monthBox.append(make('legend','Repeats every year'),choices);
+    grid.append(monthBox);
+   }
+   const save=make('button',{policy:'Save rule',certificate:'Save certificate',history:'Save history coverage',
+    criticalPolicy:'Save rule',criticalPeriod:'Save period',criticalMonths:'Save months'}[kind]);
+   const cancel=make('button','Cancel');cancel.type='button';save.type='submit';save.className='scope-config-primary';
+   cancel.className='scope-config-action';actions.append(save,cancel);
+   function showLocations(){
+    if(kind!=='certificate')return;
+    inputs.locations.closest('.scope-config-field').hidden=inputs.companyWide.checked;
+    inputs.locations.required=!inputs.companyWide.checked;
+   }
+   if(kind==='certificate')inputs.companyWide.onchange=showLocations;
+   function open(row){
+    recordId=row?.[idKey]||'';
+    status.textContent='';form.hidden=false;formTitle.textContent=row?'Edit record':add.textContent;
+    for(const [key,,type,column] of fields){
+     const value=row?.[column]??'',input=inputs[key];
+     if(type==='checkbox')input.checked=value==='YES'||!row&&kind==='criticalPolicy'&&key==='active';
+     else if(key==='parents'){
+      const selected=new Set(JSON.parse(value||'[]'));
+      for(const option of input.querySelectorAll('input'))option.checked=selected.has(option.value);
+     }else if(column.endsWith('_JSON'))input.value=JSON.parse(value||'[]').join(', ');
+     else input.value=value||(type==='status'?'VALID':type==='stage'?'INITIAL':'');
+    }
+    showLocations();
+    if(kind==='criticalMonths'){
+     const selected=new Set(String(row?.Months||'').split(',').map(Number));
+     monthBoxes.forEach((box,index)=>{box.checked=selected.has(index+1)});
+    }
+    form.scrollIntoView({block:'nearest'});
+   }
+   add.onclick=()=>open();
+   cancel.onclick=()=>{form.hidden=true;status.textContent='';};
+   form.onsubmit=async event=>{
+    event.preventDefault();save.disabled=true;status.textContent='Saving…';
+    const payload={id:recordId,revision:data.revision};
+    for(const [key,,type] of fields)
+     payload[key]=key==='parents'?Array.from(inputs.parents.querySelectorAll('input:checked'),option=>option.value).join(','):
+      type==='checkbox'?inputs[key].checked:inputs[key].value;
+    if(kind==='certificate'&&payload.companyWide)payload.locations='';
+    if(kind==='criticalMonths')payload.months=monthBoxes.flatMap((box,index)=>box.checked?[index+1]:[]);
+    try{
+     const response=await fetch(endpoint,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+     const result=await response.json();
+     if(!response.ok||!result.ok)throw Error(result.error||'Save failed');
+     draw(result);status.textContent='Saved in Firestore';
+    }catch(error){
+     status.textContent=({
+      DEV_CUTOVER_WRITES_FROZEN:'Saving is blocked on this DEV version. Open the regular DEV link and try again.',
+      CERTIFICATE_EVIDENCE_INVALID:'Check the confirmed expiry date and the selected locations.',
+      SCOPE_CONSTRAINT_STALE_REVISION:'Another change was saved. Reopen this panel before trying again.',
+      ADD_ON_POLICY_DATES_OVERLAP:'An active rule already covers these dates.',
+      ADD_ON_POLICY_INVALID:'Select at least one parent scope and check the effective dates.'
+     })[error.message]||error.message;
+    }finally{save.disabled=false;}
+   };
+  }
+  fetch(endpoint,{credentials:'same-origin',cache:'no-store'}).then(async response=>{
+   const data=await response.json();
+   if(!response.ok||!data.ok)throw Error(data.error||'Read failed');
+   status.textContent='';draw(data);
+  }).catch(error=>{status.textContent=error.message;});
+  return editor;
+}
+function transferCandidatesUrl20(auditId,auditor){
+  var source=devPlanningPortal20?{fromUid:auditor.auditorUid||""}:{fromEmail:auditor.email};
+  return "/api/v1/manager/auditor-management/audit/transfer-candidates?"+new URLSearchParams(Object.assign({auditId:auditId},source));
+}
+function transferRequest20(item,auditor,choice,candidates,reason){
+  var body={auditId:item.auditId,expectedStatus:item.status,acknowledgeDateRestriction:true,reason:reason};
+  if(!devPlanningPortal20)return Object.assign(body,{fromEmail:auditor.email,toEmail:choice});
+  var target=candidates?.eligible?.find(function(entry){return entry.email===choice;});
+  if(!auditor.auditorUid||!target?.auditorUid||!candidates.sourceRevision)throw Error("TRANSFER_UID_OR_REVISION_MISSING");
+  return Object.assign(body,{fromUid:auditor.auditorUid,toUid:target.auditorUid,expectedRevision:candidates.sourceRevision});
+}
 function updateSelectionUi(){
   gridVisibleIds=Array.from(document.querySelectorAll('#rows tr[data-audit-id]')).map(function(tr){return String(tr.getAttribute('data-audit-id')||'')}).filter(Boolean);
   document.querySelectorAll(".grid-select-row").forEach(function(cb){cb.checked=gridSelected.has(String(cb.getAttribute("data-audit-id")||""))});
@@ -67,7 +260,7 @@ function updateSelectionUi(){
   var auditorSwap=document.getElementById("auditorSwapInbox20");if(auditorSwap)auditorSwap.hidden=!auditorMode;
   var managerSwap=document.getElementById("managerSwapInbox20");if(managerSwap)managerSwap.hidden=auditorMode;
   if(batch)batch.style.display=currentView==="open"&&!auditorMode?"":"none";
-  if(concept)concept.style.display=currentView==="open"&&!auditorMode?"":"none";
+  if(concept)concept.style.display=currentView==="open"&&!auditorMode&&!devPlanningPortal20?"":"none";
   var swap=document.getElementById("selectionSwap20");
   if(swap){
     var chosen=selectionRows(),accepted=chosen.length===2&&chosen.every(function(r){return String(r.statusKey||"").toUpperCase()==="ACCEPTED"});
@@ -116,7 +309,7 @@ async function acceptSelectedAudits20(){
  document.getElementById("status").textContent="Bulk ACCEPT: "+ok+" accepted, "+fail+" failed · "+Math.round(performance.now()-started)+" ms"+(firstError?" · First error: "+firstError:"");
 }
 function exportTargetRows20(){if(gridSelected.size)return selectionRows();var by=new Map(all.map(function(r){return [String(r.auditId||''),r]}));return gridVisibleIds.map(function(id){return by.get(String(id))}).filter(Boolean)}
-function selectionExportHeaders(){return currentView==="completed"?["Company","Region","Scopes","Audit date","Auditor","Hours planned","Hours dedicated","Completed date","Status"]:["Company","Locations","Region","GPS / Map","Scopes","Status","Expiration date","Planning window","Self planning","Date planned","To be planned","Hours planned","Auditor","Alert"]}
+function selectionExportHeaders(){return currentView==="completed"?["Company","Region","Scopes","Audit date","Auditor","Hours planned","Hours dedicated","Completed date","Status"]:["Company","Locations","Region","GPS / Map","Scopes","Status","Valid until","Planning window","Self planning","Date planned","To be planned","Hours planned","Auditor","Alert"]}
 function selectionExportRows(){return exportTargetRows20().map(function(r){if(currentView==="completed")return[r.company,r.region,r.scopesText,r.executedOn,r.auditorDisplayName||r.auditorName||r.auditor,r.hoursPlanned,r.hoursDedicated,r.completedDate,r.status||"Completed"];var windowText=r.planningWindowText||([r.planningWindowFrom,r.planningWindowTo].filter(Boolean).join(" → "));return[r.company,locationText(r),r.region,(function(){var g=gpsValue(r);return g?(/^https?:\/\//i.test(g)?g:"https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(g)):""})(),r.scopesText,displayStatus(r.status),compactDate(effectiveExpiry(r)),windowText,r.allowSelfPlanning===true||/^(true|yes|1)$/i.test(String(r.allowSelfPlanning||""))?"Yes":"No",compactDate(r.datePlanned),r.requiredHours,r.hoursPlanned,r.assignedToDisplayName||r.auditorDisplayName||r.assignedTo||r.auditor,r.preassignmentConflict?eligibilityConflictText(r):(r.latestComment?((r.latestCommentTimestamp?String(r.latestCommentTimestamp)+" · ":"")+latestCommentText(r)):"")]})}
 function selectionExcelSafeCell(v){var s=String(v==null?"":v);return /^[\s\u0000-\u001f]*[=+@]/.test(s)||/^[\s\u0000-\u001f]*-[^0-9.]/.test(s)?"\u0027"+s:s}
 function selectionExportMeta(){var label=document.getElementById("identity"),actor=label?String(label.textContent||"").trim():"";return {title:currentView==="completed"?"Completed audits":"Audit planning overview",actor:actor,date:new Date().toLocaleString("en-GB"),count:exportTargetRows20().length}}
@@ -127,7 +320,7 @@ function selectionExcel(){
 }
 function selectionPdf(){
   var allHeaders=selectionExportHeaders(),allRows=selectionExportRows(),meta=selectionExportMeta();if(!allRows.length)return;
-  var wanted=currentView==="completed"?["Company","Region","Scopes","Audit date","Auditor","Hours planned","Hours dedicated","Completed date","Status"]:["Company","Locations","Region","GPS / Map","Scopes","Status","Expiration date","Planning window","Date planned","To be planned","Hours planned","Auditor","Alert"];
+  var wanted=currentView==="completed"?["Company","Region","Scopes","Audit date","Auditor","Hours planned","Hours dedicated","Completed date","Status"]:["Company","Locations","Region","GPS / Map","Scopes","Status","Valid until","Planning window","Date planned","To be planned","Hours planned","Auditor","Alert"];
   var indices=wanted.map(function(h){return allHeaders.indexOf(h)}).filter(function(i){return i>=0}),headers=indices.map(function(i){return allHeaders[i]}),rows=allRows.map(function(r){return indices.map(function(i){return r[i]})});
   var w=window.open("","_blank");if(!w)return;
   var html="<!doctype html><html><head><meta charset=utf-8><title>"+esc(meta.title)+"</title><style>@page{size:A3 landscape;margin:12mm}body{font-family:Arial,sans-serif;color:#172033;font-size:9px}header{border-bottom:2px solid #17365d;padding-bottom:8px;margin-bottom:12px}h1{font-size:19px;color:#17365d;margin:0 0 5px}.meta{font-size:10px;color:#536579}table{border-collapse:collapse;width:100%;table-layout:fixed}thead{display:table-header-group}tr{break-inside:avoid}th{background:#17365d;color:white}th,td{border:1px solid #cbd5e1;padding:5px;text-align:left;vertical-align:top;overflow-wrap:anywhere}tbody tr:nth-child(even){background:#f1f5f9}footer{margin-top:12px;border-top:1px solid #cbd5e1;padding-top:5px;font-size:9px;color:#536579}</style></head><body><header><h1>AgriQA | "+esc(meta.title)+"</h1><div class=meta>"+esc(meta.actor)+" | "+esc(meta.date)+" | "+meta.count+" audits</div></header><table><thead><tr>"+headers.map(function(h){return"<th>"+esc(h)+"</th>"}).join("")+"</tr></thead><tbody>"+rows.map(function(r){return"<tr>"+r.map(function(v,i){if(headers[i]==="GPS / Map"&&v){var href=String(v);return"<td><a href=\""+esc(href)+"\" target=\"_blank\" rel=\"noopener\">Open map</a></td>"}return"<td>"+esc(v==null?"":v)+"</td>"}).join("")+"</tr>"}).join("")+"</tbody></table><footer>AgriQA - Audit Management System | "+esc(meta.date)+"</footer></body></html>";
@@ -248,16 +441,69 @@ function adjustCounters(beforeKey,afterKey){if(beforeKey===afterKey)return;var b
 
 // Grid 4 UI-only column controls. No writes, no new API calls.
 var grid4State={open:{filters:{},sorts:[]},completed:{filters:{},sorts:[]}};
+function isManagerGrid20(){return String(actorRole).toLowerCase()==="manager"}
+function preassignmentCell20(row){
+ var label=esc(text(row.preassignedAuditorDisplayName));
+ if(row.statusKey!=="PENDING_PLANNING")return label;
+ return '<button type="button" class="edit-preassignment20" aria-label="Change preassigned auditor" data-audit-id="'+esc(row.auditId)+'">'+(row.preassignedAuditorDisplayName?label:"Select auditor")+'</button>';
+}
+async function editPreassignment20(button){
+ var auditId=button.dataset.auditId,endpoint="/api/v1/manager/audit-preassignment";
+ async function request(url,options){
+  var response=await fetch(url,{credentials:"same-origin",cache:"no-store",...options});
+  var result=await response.json();
+  if(!response.ok)throw Error(response.status===409?"Audit changed. Refresh and retry.":result.error||"Preassignment unavailable");
+  return result;
+ }
+ button.disabled=true;
+ try{
+  var state=await request(endpoint+"?"+new URLSearchParams({auditId:auditId}));
+  var select=document.createElement("select"),cell=button.parentElement;
+  if(!cell)return;
+  select.setAttribute("aria-label","Preassigned auditor");
+  select.add(new Option("No preassignment",""));
+  state.options.sort(function(a,b){return a.displayName.localeCompare(b.displayName)}).forEach(function(auditor){
+   select.add(new Option(auditor.displayName,auditor.auditorUid));
+  });
+  if(state.auditorUid&&!state.options.some(function(auditor){return auditor.auditorUid===state.auditorUid}))
+   select.add(new Option("Current auditor (inactive)",state.auditorUid));
+  select.value=state.auditorUid;
+  cell.replaceChildren(select);
+  select.focus();
+  select.addEventListener("change",async function(){
+   select.disabled=true;
+   try{
+    var chosen=await request(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({auditId:auditId,auditorUid:select.value,expectedRevision:state.revision})});
+    var row=all.find(function(item){return item.auditId===auditId});
+    if(row)row.preassignedAuditorDisplayName=chosen.displayName;
+    button.textContent=chosen.displayName||"Select auditor";
+    button.removeAttribute("title");
+   }catch(error){
+    button.textContent="Retry preassignment";
+    button.title=error.message;
+    var status=document.getElementById("status");
+    if(status){status.className="err";status.textContent="Preassignment failed: "+error.message}
+   }finally{
+    cell.replaceChildren(button);
+    button.focus();
+   }
+  });
+  select.addEventListener("blur",function(){if(!select.disabled&&select.isConnected)cell.replaceChildren(button)});
+ }catch(error){
+  button.textContent="Retry preassignment";
+  button.title=error.message;
+ }finally{button.disabled=false}
+}
 function grid4Columns(){return currentView==="completed"?[
-["company","Company","text"],["region","Region","text"],["scopesText","Scopes","text"],["executedOn","Audit date","date"],["auditor","Auditor","text"],["hoursPlanned","Hours planned","number"],["hoursDedicated","Hours dedicated","number"],["completedDate","Completed date","date"],["status","Status","text"]
+["company","Company","text"],["region","Region","text"],["scopesText","Scopes","text"],["executedOn","Audit date","date"],["auditor","Auditor","text"],["hoursPlanned","Hours planned","number"],["hoursDedicated","Hours dedicated","number"],["completedDate","Completed date","date"],["status",isManagerGrid20()?"Certificate":"Status","text"]
 ]:[
-["company","Company","text"],["locations","Locations","text"],["region","Region","text"],["gps","GPS / Map","text"],["scopesText","Scopes","text"],["status","Status","text"],["expirationDate","Expiration date","date"],["planningWindowFrom","Planning window","date"],["allowSelfPlanning","Self planning","text"],["datePlanned","Date planned","date"],["requiredHours","To be planned","number"],["hoursPlanned","Hours planned","number"],["assignedTo","Auditor","text"],["alert","Alert","text"]
+["company","Company","text"],["locations","Locations","text"],["region","Region","text"],["gps","GPS / Map","text"],["scopesText","Scopes","text"],["status","Status","text"],["expirationDate","Valid until","date"],["planningWindowFrom","Planning window","date"],["allowSelfPlanning","Self planning","text"],...(isManagerGrid20()?[["preassignedAuditorDisplayName","Preassigned auditor","text"]]:[]),["datePlanned","Date planned","date"],["requiredHours","To be planned","number"],["hoursPlanned","Hours planned","number"],["assignedTo","Auditor","text"],["alert","Alert","text"]
 ]}
-function grid4Cell(row,key){if(key==="locations")return locationText(row);if(key==="gps")return gpsValue(row);if(key==="scopesText")return row.scopesText||"";if(key==="datePlanned"){var blocks=planningBlocks(row);return blocks.length?blocks[0].date:row.datePlanned||""}if(key==="status")return currentView==="completed"?(row.status||"Completed"):displayStatus(row.status);if(key==="expirationDate")return effectiveExpiry(row);if(key==="planningWindowFrom")return row.planningWindowFrom||"";if(key==="allowSelfPlanning")return row.allowSelfPlanning===true||/^(true|yes|1)$/i.test(String(row.allowSelfPlanning||""))?"Yes":"No";if(key==="auditor")return row.auditorDisplayName||row.auditorName||row.auditor||"";if(key==="assignedTo")return row.assignedToDisplayName||row.auditorDisplayName||row.assignedTo||row.auditor||"";if(key==="alert")return row.preassignmentConflict?eligibilityConflictText(row):row.latestComment||"";return row[key]??""}
+function grid4Cell(row,key){if(key==="locations")return locationText(row);if(key==="gps")return gpsValue(row);if(key==="scopesText")return row.scopesText||"";if(key==="datePlanned"){var blocks=planningBlocks(row);return blocks.length?blocks[0].date:row.datePlanned||""}if(key==="status")return currentView==="completed"?certificateFollowupStatusText20(row):displayStatus(row.status);if(key==="expirationDate")return effectiveExpiry(row);if(key==="planningWindowFrom")return row.planningWindowFrom||"";if(key==="allowSelfPlanning")return row.allowSelfPlanning===true||/^(true|yes|1)$/i.test(String(row.allowSelfPlanning||""))?"Yes":"No";if(key==="auditor")return row.auditorDisplayName||row.auditorName||row.auditor||"";if(key==="assignedTo")return row.assignedToDisplayName||row.auditorDisplayName||row.assignedTo||row.auditor||"";if(key==="alert")return row.preassignmentConflict?eligibilityConflictText(row):row.latestComment||"";return row[key]??""}
 function grid4Apply(rows){var state=grid4State[currentView],cols=grid4Columns(),types={};cols.forEach(function(c){types[c[0]]=c[2]});var result=rows.filter(function(row){return Object.keys(state.filters).every(function(key){var term=String(state.filters[key]||"").trim().toLowerCase(),raw=grid4Cell(row,key),value=String(raw??"").toLowerCase();if(!term)return true;if(types[key]==="text"&&term.includes("|"))return term.split("|").some(function(part){return part.trim()&&value.includes(part.trim())});if(types[key]==="number"){var n=String(raw??"").trim()===""?NaN:Number(String(raw).replace(",",".")),match=term.match(/^(>=|<=|>|<|=)\s*(-?\d+(?:[.,]\d+)?)$/);if(match){var v=Number(match[2].replace(",","."));return Number.isFinite(n)&&({">":n>v,"<":n<v,">=":n>=v,"<=":n<=v,"=":n===v})[match[1]]}}if(types[key]==="date"&&/^\d{4}-\d{2}-\d{2}$/.test(term)){var dates=value.match(/\d{4}-\d{2}-\d{2}/g)||[];return dates.includes(term)}return value.includes(term)})});if(!state.sorts.length)return result;return result.map(function(row,i){return{row:row,i:i}}).sort(function(a,b){for(var spec of state.sorts){var va=grid4Cell(a.row,spec.key),vb=grid4Cell(b.row,spec.key),na=String(va??"").trim(),nb=String(vb??"").trim(),type=types[spec.key];if(!na||!nb){if(!na&&!nb)continue;return na? -1:1}var c=type==="number"?(Number.isFinite(Number(na.replace(",",".")))&&Number.isFinite(Number(nb.replace(",",".")))?Number(na.replace(",","."))-Number(nb.replace(",",".")):na.localeCompare(nb,undefined,{sensitivity:"base"})):na.localeCompare(nb,undefined,{numeric:type==="date",sensitivity:"base"});if(Number.isFinite(c)&&c)return spec.dir==="desc"?-Math.sign(c):Math.sign(c)}return a.i-b.i}).map(function(x){return x.row})}
-function grid4AttachControls(h){if(!h)return;var cols=grid4Columns(),state=grid4State[currentView],head=h.querySelector("tr");if(!head)return;var ths=Array.from(head.querySelectorAll("th"));cols.forEach(function(c,i){var th=ths[i+1];if(!th)return;if(c[0]==="gps"){th.classList.add("map-head");th.title="Open location in Google Maps from the audit row";th.setAttribute("aria-sort","none");return}th.style.cursor="pointer";th.title="Click to sort; Shift+click for multi-column sorting";var sort=state.sorts.find(function(x){return x.key===c[0]});th.setAttribute("aria-sort",sort?(sort.dir==="asc"?"ascending":"descending"):"none");if(sort){var mark=document.createElement("span");mark.textContent=sort.dir==="asc"?" ▲":" ▼";mark.className="grid4-sort-indicator";th.appendChild(mark)}th.addEventListener("click",function(e){if(e.target.closest("input"))return;var existing=state.sorts.find(function(x){return x.key===c[0]}),next=existing?(existing.dir==="asc"?"desc":null):"asc";if(!e.shiftKey)state.sorts=[];else state.sorts=state.sorts.filter(function(x){return x.key!==c[0]});if(next)state.sorts.push({key:c[0],dir:next});filter()})});var line=document.createElement("tr"),empty=document.createElement("th");line.appendChild(empty);cols.forEach(function(c){var th=document.createElement("th");if(c[0]==="gps"){th.className="map-filter-spacer";delete state.filters.gps;line.appendChild(th);return}var input=document.createElement("input");input.type="search";input.value=state.filters[c[0]]||"";input.placeholder=c[2]==="number"?"e.g. >=8":c[2]==="date"?"YYYY-MM-DD":"Filter (A|B)";input.setAttribute("aria-label","Filter "+c[1]);input.style.cssText="box-sizing:border-box;width:100%;min-width:65px;max-width:170px;font-size:11px;padding:4px;border:1px solid #cbd5e1;border-radius:4px";input.addEventListener("click",function(e){e.stopPropagation()});input.addEventListener("input",function(){var position=input.selectionStart||0;state.filters[c[0]]=input.value;filter();for(var selectedId of Array.from(gridSelected)){if(gridVisibleIds.indexOf(selectedId)<0)gridSelected.delete(selectedId)}updateSelectionUi();var renewed=h.querySelectorAll("tr")[1]?.children[cols.findIndex(function(x){return x[0]===c[0]})+1]?.querySelector("input");if(renewed){renewed.focus();renewed.setSelectionRange(position,position)}});th.appendChild(input);line.appendChild(th)});h.appendChild(line)}
+function grid4AttachControls(h){if(!h)return;var cols=grid4Columns(),state=grid4State[currentView],head=h.querySelector("tr");if(!head)return;var ths=Array.from(head.querySelectorAll("th"));cols.forEach(function(c,i){var th=ths[i+1];if(!th)return;if(c[0]==="gps"){th.classList.add("map-head");th.title="Open location in Google Maps from the audit row";th.setAttribute("aria-sort","none");return}th.style.cursor="pointer";th.title=c[0]==="expirationDate"?"Valid up to and including this date. Includes an applied extension.":"Click to sort; Shift+click for multi-column sorting";var sort=state.sorts.find(function(x){return x.key===c[0]});th.setAttribute("aria-sort",sort?(sort.dir==="asc"?"ascending":"descending"):"none");if(sort){var mark=document.createElement("span");mark.textContent=sort.dir==="asc"?" ▲":" ▼";mark.className="grid4-sort-indicator";th.appendChild(mark)}th.addEventListener("click",function(e){if(e.target.closest("input"))return;var existing=state.sorts.find(function(x){return x.key===c[0]}),next=existing?(existing.dir==="asc"?"desc":null):"asc";if(!e.shiftKey)state.sorts=[];else state.sorts=state.sorts.filter(function(x){return x.key!==c[0]});if(next)state.sorts.push({key:c[0],dir:next});filter()})});var line=document.createElement("tr"),empty=document.createElement("th");line.appendChild(empty);cols.forEach(function(c){var th=document.createElement("th");if(c[0]==="gps"){th.className="map-filter-spacer";delete state.filters.gps;line.appendChild(th);return}var input=document.createElement("input");input.type="search";input.value=state.filters[c[0]]||"";input.placeholder=c[2]==="number"?"e.g. >=8":c[2]==="date"?"YYYY-MM-DD":"Filter (A|B)";input.setAttribute("aria-label","Filter "+c[1]);input.style.cssText="box-sizing:border-box;width:100%;min-width:65px;max-width:170px;font-size:11px;padding:4px;border:1px solid #cbd5e1;border-radius:4px";input.addEventListener("click",function(e){e.stopPropagation()});input.addEventListener("input",function(){var position=input.selectionStart||0;state.filters[c[0]]=input.value;filter();for(var selectedId of Array.from(gridSelected)){if(gridVisibleIds.indexOf(selectedId)<0)gridSelected.delete(selectedId)}updateSelectionUi();var renewed=h.querySelectorAll("tr")[1]?.children[cols.findIndex(function(x){return x[0]===c[0]})+1]?.querySelector("input");if(renewed){renewed.focus();renewed.setSelectionRange(position,position)}});th.appendChild(input);line.appendChild(th)});h.appendChild(line)}
 
-function renderHead(){var h=document.getElementById("gridHead");if(!h)return;var sel="<th class=\"select-head\"><input id=\"gridSelectAll\" type=\"checkbox\" aria-label=\"Select all visible\"></th>";if(currentView==="completed")h.innerHTML="<tr>"+sel+"<th>Company</th><th>Region</th><th>Scopes</th><th class=\"audit-date-head\">Audit date</th><th class=\"auditor-head\">Auditor</th><th>Hours planned</th><th>Hours dedicated</th><th>Completed date</th><th>Status</th><th>Actions</th></tr>";else h.innerHTML="<tr>"+sel+"<th>Company</th><th class=\"locations-head\">Locations</th><th class=\"region-head\">Region</th><th class=\"map-head\">GPS / Map</th><th>Scopes</th><th>Status</th><th class=\"expiry-head\">Expiration date</th><th>Planning window</th><th class=\"self-head\">Self planning</th><th>Date planned</th><th class=\"required-head\">To be planned</th><th>Hours planned</th><th class=\"auditor-head\">Auditor</th><th class=\"alert-head\">Alert</th><th>Actions</th></tr>";grid4AttachControls(h)}
+function renderHead(){var h=document.getElementById("gridHead");if(!h)return;var sel="<th class=\"select-head\"><input id=\"gridSelectAll\" type=\"checkbox\" aria-label=\"Select all visible\"></th>";h.closest("table")?.classList.toggle("completed-grid20",currentView==="completed"&&isManagerGrid20());if(currentView==="completed")h.innerHTML="<tr>"+sel+grid4Columns().map(function(col){return "<th>"+esc(col[1])+"</th>"}).join("")+"<th>Actions</th></tr>";else h.innerHTML="<tr>"+sel+"<th>Company</th><th class=\"locations-head\">Locations</th><th class=\"region-head\">Region</th><th class=\"map-head\">GPS / Map</th><th>Scopes</th><th>Status</th><th class=\"expiry-head\">Valid until</th><th>Planning window</th><th class=\"self-head\">Self planning</th>"+(isManagerGrid20()?"<th>Preassigned auditor</th>":"")+"<th>Date planned</th><th class=\"required-head\">To be planned</th><th>Hours planned</th><th class=\"auditor-head\">Auditor</th><th class=\"alert-head\">Alert</th><th>Actions</th></tr>";grid4AttachControls(h)}
 function extensionControls(r){if(String(actorRole).toLowerCase()==="auditor"||r.statusKey!=='PENDING_PLANNING')return "";var multi=Array.isArray(r.scopes)&&r.scopes.length>1,applied=Array.isArray(r.extendedScopeCodes)?r.extendedScopeCodes.length>0:extensionAppliedState(r),months=Number(r.extensionMonths||r.extMonths||0);if(multi&&r.extDossierAvailable===false)return "";if(!multi&&r.extDirectActionAvailable===false)return "";if(!multi&&!applied&&!(months>0))return "";var label=multi?'Extensions':applied?'↶':'+';return ' <button type="button" class="ext-act '+(multi?'ext-manage':'ext-single')+'" data-audit-id="'+esc(r.auditId)+'" title="'+(multi?'Open per-scope extensions':'Apply or undo the single audit scope directly')+'" aria-label="'+(multi?'Manage extensions for this audit':'Apply or undo extension for this audit')+'">'+label+'</button>'}
 async function runSingleScopeExtension20(button){
  var auditId=String(button.dataset.auditId||''),row=all.find(function(x){return String(x.auditId)===auditId});
@@ -272,14 +518,14 @@ async function runSingleScopeExtension20(button){
    if(named.length!==1||!named[0].companyUid)throw Error('Company identity is not unique; no extension performed');
    uid=String(named[0].companyUid);
   }
-  var response=await fetch('/api/v1/manager/company-management/extension-obligations?companyUid='+encodeURIComponent(uid),{credentials:'same-origin'}),data=await response.json();
+  var response=await fetch('/api/v1/manager/company-management/extension-obligations?companyUid='+encodeURIComponent(uid)+'&auditId='+encodeURIComponent(auditId),{credentials:'same-origin'}),data=await response.json();
   if(!response.ok||!data.ok||!Array.isArray(data.records))throw Error(data.error||'Scope obligations unavailable');
   var linked=data.records.filter(function(x){return Array.isArray(x.auditIds)&&x.auditIds.includes(auditId)});
   if(linked.length!==1)throw Error('Audit must have exactly one verified linked scope; no extension performed');
   var obligation=linked[0],command=obligation.extensionApplied===true?'undo':'apply';
   if(!['FIRESTORE_VERIFIED','DEV_MODEL_C_DIRECT'].includes(data.mode)||(command==='apply'?obligation.canApply!==true:obligation.canUndo!==true)){
    var failedGates=data.diagnostics&&data.diagnostics.directWriterGates?Object.entries(data.diagnostics.directWriterGates).filter(function(k){return k[1]!==true}).map(function(k){return k[0]}):[];
-   throw Error('EXT/Undo is not yet authorized: '+(failedGates.length?'DEV gates: '+failedGates.join(', '):'Model C migration and writer verification required'));
+   throw Error(obligation.ineligibleReason||('EXT/Undo is not yet authorized: '+(failedGates.length?'DEV gates: '+failedGates.join(', '):'Model C migration and writer verification required')));
   }
   if(obligation.auditId!==auditId||!Number.isSafeInteger(obligation.revision)||(command==='undo'&&!obligation.extensionTransactionId&&data.mode!=='DEV_MODEL_C_DIRECT'))throw Error('Verified scope revision or provenance missing');
   if(!window.crypto||typeof window.crypto.randomUUID!=='function')throw Error('Secure request ID unavailable');
@@ -337,11 +583,143 @@ function updateExtendedScopeCodes20(auditId,scopeCode,applied){
  aliases.forEach(function(alias){var k=String(alias||'').trim().toUpperCase();if(!k)return;if(applied)codes.add(k);else codes.delete(k)});
  mergeRowInPlace(auditId,{extendedScopeCodes:Array.from(codes)});
 }
-function renderOpenRow(r){var raw=r.allowedActions||[],ui=[];if(String(actorRole).toLowerCase()==="auditor")raw=raw.filter(function(x){return x==="PLAN"||x==="ACCEPT"||x==="CANCEL"||x==="COMPLETE"});if(raw.indexOf("PLAN")>=0)ui.push({key:"plan",label:"Plan"});if(raw.indexOf("APPROVE")>=0)ui.push({key:"approve",label:"Approve"});if(raw.indexOf("ACCEPT")>=0)ui.push({key:"accept",label:"Accept"});if(raw.indexOf("COMPLETE")>=0)ui.push({key:"complete",label:"Complete"});if(raw.indexOf("CANCEL")>=0)ui.push({key:"cancel",label:"Cancel"});if(raw.indexOf("REJECT")>=0)ui.push({key:"reject",label:"Reject"});var actions=ui.map(function(a){return "<button class=\"act\" data-audit-id=\""+esc(r.auditId)+"\" data-action=\""+esc(a.key)+"\">"+esc(a.label)+"</button>"}).join(""),formalClass=hoursClass(r.requiredHours,r.hoursPlanned),loc=locationText(r),self=r.allowSelfPlanning===true||/^(true|yes|1)$/i.test(String(r.allowSelfPlanning||""))?"Yes":"No",windowText=r.planningWindowText||([r.planningWindowFrom,r.planningWindowTo].filter(Boolean).join(" → "));if(String(actorRole).toLowerCase()==='manager'&&r.statusKey==='PENDING_PLANNING')self='<button type="button" class="self-planning-toggle20" data-audit-id="'+esc(r.auditId)+'" data-next="'+(self==='Yes'?'false':'true')+'" title="Change self planning permission">'+self+'</button>';return "<tr data-audit-id=\""+esc(r.auditId)+"\"><td class=\"select-cell\"><input type=\"checkbox\" class=\"grid-select-row\" data-audit-id=\""+esc(r.auditId)+"\" "+(gridSelected.has(String(r.auditId||""))?"checked":"")+"></td><td class=\"company-cell\">"+esc(text(r.company))+"</td><td class=\"locations-cell\" title=\""+esc(loc)+"\">"+esc(text(loc))+"</td><td class=\"region-cell\">"+esc(text(r.region))+"</td>"+mapCell(r)+"<td class=\"scopes-cell\">"+grid4ScopeBadges(r)+"</td><td>"+esc(displayStatus(r.status))+"</td><td class=\"expiry-cell\">"+esc(text(compactDate(effectiveExpiry(r))))+"</td><td class=\"window-cell\"><span>"+esc(text(windowText))+"</span></td><td class=\"self-cell\">"+self+"</td><td>"+plannedDateCell(r)+"</td><td class=\"required-cell\">"+esc(text(r.requiredHours))+"</td><td class=\""+formalClass+"\">"+hoursPlannedCell(r)+"</td><td class=\"auditor-cell\">"+esc(text(r.assignedToDisplayName||r.auditorDisplayName||r.assignedTo||r.auditor))+"</td>"+alertCell(r)+"<td class=\"actions-cell\">"+actions+extensionControls(r)+"</td></tr>"}
+function renderOpenRow(r){var raw=r.allowedActions||[],ui=[];if(String(actorRole).toLowerCase()==="auditor")raw=raw.filter(function(x){return x==="PLAN"||x==="ACCEPT"||x==="CANCEL"||x==="COMPLETE"});if(raw.indexOf("PLAN")>=0)ui.push({key:"plan",label:"Plan"});if(raw.indexOf("APPROVE")>=0)ui.push({key:"approve",label:"Approve"});if(raw.indexOf("ACCEPT")>=0)ui.push({key:"accept",label:"Accept"});if(raw.indexOf("COMPLETE")>=0)ui.push({key:"complete",label:"Complete"});if(raw.indexOf("CANCEL")>=0)ui.push({key:"cancel",label:"Cancel"});if(raw.indexOf("REJECT")>=0)ui.push({key:"reject",label:"Reject"});var actions=ui.map(function(a){return "<button class=\"act\" data-audit-id=\""+esc(r.auditId)+"\" data-action=\""+esc(a.key)+"\">"+esc(a.label)+"</button>"}).join(""),formalClass=hoursClass(r.requiredHours,r.hoursPlanned),loc=locationText(r),self=r.allowSelfPlanning===true||/^(true|yes|1)$/i.test(String(r.allowSelfPlanning||""))?"Yes":"No",windowText=r.planningWindowText||([r.planningWindowFrom,r.planningWindowTo].filter(Boolean).join(" → "));if(String(actorRole).toLowerCase()==='manager'&&r.statusKey==='PENDING_PLANNING')self='<button type="button" class="self-planning-toggle20" data-audit-id="'+esc(r.auditId)+'" data-next="'+(self==='Yes'?'false':'true')+'" title="Change self planning permission">'+self+'</button>';return "<tr data-audit-id=\""+esc(r.auditId)+"\"><td class=\"select-cell\"><input type=\"checkbox\" class=\"grid-select-row\" data-audit-id=\""+esc(r.auditId)+"\" "+(gridSelected.has(String(r.auditId||""))?"checked":"")+"></td><td class=\"company-cell\">"+esc(text(r.company))+"</td><td class=\"locations-cell\" title=\""+esc(loc)+"\">"+esc(text(loc))+"</td><td class=\"region-cell\">"+esc(text(r.region))+"</td>"+mapCell(r)+"<td class=\"scopes-cell\">"+grid4ScopeBadges(r)+"</td><td>"+esc(displayStatus(r.status))+"</td><td class=\"expiry-cell\">"+esc(text(compactDate(effectiveExpiry(r))))+"</td><td class=\"window-cell\"><span>"+esc(text(windowText))+"</span></td><td class=\"self-cell\">"+self+"</td>"+(isManagerGrid20()?"<td>"+preassignmentCell20(r)+"</td>":"")+"<td>"+plannedDateCell(r)+"</td><td class=\"required-cell\">"+esc(text(r.requiredHours))+"</td><td class=\""+formalClass+"\">"+hoursPlannedCell(r)+"</td><td class=\"auditor-cell\">"+esc(text(r.assignedToDisplayName||r.auditorDisplayName||r.assignedTo||r.auditor))+"</td>"+alertCell(r)+"<td class=\"actions-cell\">"+actions+extensionControls(r)+"</td></tr>"}
 function renderOpen(rows){return rows.map(renderOpenRow).join("")}
-function completedAuditDateCell20(r){var recorded=String(r.executedOn||"").trim(),blocks=planningBlocks(r),days=blocks.map(function(b){return b.date+" "+b.start+"–"+b.end}).filter(Boolean);if(!recorded&&days.length)recorded=blocks[0].date;if(!recorded)return esc(text(""));var tip=days.join("\n"),extra=days.length>1?' <span class="multi-day-icon" title="'+esc(tip)+'" aria-label="All audit days">▦</span>':'';return '<span class="planned-date"'+(tip?' title="'+esc(tip)+'"':'')+'>'+esc(recorded)+'</span>'+extra}
-function renderCompleted(rows){return rows.map(function(r){var action=String(actorRole).toLowerCase()==="auditor"?"<span class=\"muted\">—</span>":"<button class=\"realized-act\" data-audit-id=\""+esc(r.auditId)+"\">Edit realized hours</button>";return "<tr data-audit-id=\""+esc(r.auditId)+"\"><td class=\"select-cell\"><input type=\"checkbox\" class=\"grid-select-row\" data-audit-id=\""+esc(r.auditId)+"\" "+(gridSelected.has(String(r.auditId||""))?"checked":"")+"></td><td>"+esc(text(r.company))+"</td><td>"+esc(text(r.region))+"</td><td>"+grid4ScopeBadges(r)+"</td><td class=\"audit-date-cell\">"+completedAuditDateCell20(r)+"</td><td class=\"auditor-cell\">"+esc(text(r.auditorDisplayName||r.auditorName||r.auditor))+"</td><td>"+esc(text(r.hoursPlanned))+"</td><td>"+esc(text(r.hoursDedicated))+"</td><td>"+esc(text(r.completedDate))+"</td><td>"+esc(text(r.status||"Completed"))+"</td><td>"+action+"</td></tr>"}).join("")}
-function bindCompletedButtons(root){(root||document).querySelectorAll(".realized-act").forEach(function(button){button.addEventListener("click",function(){openRealizedDialog(button.getAttribute("data-audit-id"))})})}
+function completedAuditDateCell20(r){var recorded=String(r.executedOn||"").trim(),blocks=planningBlocks(r),days=blocks.map(function(b){return b.date+" "+b.start+"–"+b.end}).filter(Boolean);if(!recorded&&days.length)recorded=blocks[0].date;if(!recorded)return esc(text(""));var tip=r.auditDateNeedsReview?'Historical planned date is after completion. Verify the execution date.':r.auditDateImported?'Historical planned date':days.join('\n'),extra=days.length>1?' <span class="multi-day-icon" title="'+esc(tip)+'" aria-label="All audit days">▦</span>':'';return '<span class="planned-date"'+(tip?' title="'+esc(tip)+'"':'')+'>'+esc(recorded)+'</span>'+extra}
+function renderCompleted(rows){return rows.map(function(r){var action=String(actorRole).toLowerCase()==="auditor"?"<span class=\"muted\">—</span>":"<button class=\"realized-act\" data-audit-id=\""+esc(r.auditId)+"\">Edit realized hours</button>";return "<tr data-audit-id=\""+esc(r.auditId)+"\"><td class=\"select-cell\"><input type=\"checkbox\" class=\"grid-select-row\" data-audit-id=\""+esc(r.auditId)+"\" "+(gridSelected.has(String(r.auditId||""))?"checked":"")+"></td><td>"+esc(text(r.company))+"</td><td>"+esc(text(r.region))+"</td><td>"+grid4ScopeBadges(r)+"</td><td class=\"audit-date-cell\">"+completedAuditDateCell20(r)+"</td><td class=\"auditor-cell\">"+esc(text(r.auditorDisplayName||r.auditorName||r.auditor))+"</td><td>"+esc(text(r.hoursPlanned))+"</td><td>"+esc(text(r.hoursDedicated))+"</td><td>"+esc(text(r.completedDate))+"</td>"+"<td>"+certificateFollowupStatus20(r)+certificateFollowupActions20(r)+"</td><td>"+action+"</td></tr>"}).join("")}
+function certificateFollowupActions20(row){
+ if(!isManagerGrid20())return '';
+ if(row.certificateFollowup?.state!=='PENDING'&&
+    (row.certificateFollowup||!row.certificateFollowupCandidates?.length))return '';
+ var id=esc(row.auditId);
+ return ' <button type="button" data-certificate-command="confirm" data-audit-id="'+id+'">Update</button>';
+}
+function certificateFollowupStatusText20(row){
+ const state=row.certificateFollowup;
+ if(state?.state==='REJECTED'||state?.state==='CLOSED')return 'Closed';
+ if(state?.state==='PENDING')return state.overdue?'Certificate date overdue':'Awaiting certificate date';
+ if(state?.state==='CONFIRMED')return Object.keys(state.closedScopes||{}).length?'Partly closed':'Recorded';
+ return isManagerGrid20()?'':(row.status||'Completed');
+}
+function certificateFollowupStatus20(row){
+ var status=esc(certificateFollowupStatusText20(row));
+ return row.certificateFollowup?.state==='PENDING'&&row.certificateFollowup.overdue?'<strong style="color:#b91c1c">'+status+'</strong>':status;
+}
+async function saveCertificateFollowup20(auditId,command,details){
+ var status=document.getElementById('status');
+ var response=await fetch('/api/v1/manager/certificate-followup',{method:'POST',credentials:'same-origin',
+  headers:{'content-type':'application/json'},body:JSON.stringify({auditId,command,...details})});
+ var result=await response.json();
+ if(!response.ok||!result.ok)throw Error(result.error||'CERTIFICATE_FOLLOWUP_SAVE_FAILED');
+ await loadCompleted();
+ var message=result.state==='PENDING'?'Saved. This audit still has outstanding certificate follow-up.':
+  result.state==='CLOSED'?'Saved. Certificate follow-up closed.':'Saved. Certificate follow-up recorded.';
+ status.textContent=message;
+ return message;
+}
+function openCertificateDecision20(row){
+ var historical=!row.certificateFollowup;
+ var scopes=historical?row.certificateFollowupCandidates:row.certificateFollowup.pendingScopes;
+ if(!scopes?.length)return;
+ var dialog=document.createElement('dialog'),form=document.createElement('form');
+ dialog.style.cssText='width:min(510px,calc(100% - 32px));border:1px solid #cbd5e1;border-radius:10px;padding:20px';
+ form.method='dialog';
+ function el(tag,text){var node=document.createElement(tag);if(text)node.textContent=text;return node}
+ function field(text,input){var label=el('label',text);label.style.cssText='display:grid;gap:4px;margin:8px 0';label.append(input);return label}
+ form.append(el('h2','Certificate follow-up'),el('p',row.company));
+ function dateField(){
+  var input=el('input');
+  input.type='text';input.placeholder='yyyy-mm-dd';input.title='Use yyyy-mm-dd.';
+  input.pattern='[0-9]{4}-[0-9]{2}-[0-9]{2}';input.maxLength=10;
+  return input;
+ }
+ var pairs=row.certificateSharedExpiryPairs||[],orderedScopes=[],visited=new Set();
+ function appendScope(scope){
+  if(visited.has(scope))return;
+  visited.add(scope);
+  pairs.forEach(function(pair){
+   if(pair.childScopeCode===scope&&scopes.includes(pair.parentScopeCode))appendScope(pair.parentScopeCode);
+  });
+  orderedScopes.push(scope);
+ }
+ scopes.forEach(appendScope);
+ var fields=orderedScopes.map(function(scope){
+  var section=el('fieldset'),choice=el('select'),firstDate=dateField(),reason=el('input');
+  section.append(el('legend',scope));
+  section.style.cssText='border:1px solid #cbd5e1;margin:8px 0;padding:8px';
+  var options=[['','Still awaiting certificate']];
+  options.push(['date','Record first certification date'],['closed','Close scope without certificate']);
+  options.forEach(function(option){var node=el('option',option[1]);node.value=option[0];choice.append(node)});
+  if(scopes.length===1)choice.value='date';
+  var existingFirstDate=row.certificateFirstDates?.[scope];
+  reason.maxLength=1000;
+  firstDate.readOnly=Boolean(existingFirstDate);firstDate.value=existingFirstDate||'';
+  var first=field(existingFirstDate?'First certification date (on file)':'First certification date',firstDate),why=field('Reason',reason);
+  first.title=existingFirstDate?'Already recorded in Companies → Scopes.':'Enter only if you know the original first certification date for this scope.';
+  section.append(field('Decision',choice),first,why);form.append(section);
+  function update(){
+   first.hidden=choice.value!=='date';why.hidden=choice.value!=='closed';
+   first.style.display=first.hidden?'none':'grid';why.style.display=why.hidden?'none':'grid';
+   firstDate.required=!first.hidden;reason.required=!why.hidden;
+  }
+  choice.onchange=update;
+  return {scope:scope,section:section,choice:choice,firstDate:firstDate,reason:reason,update:update};
+ });
+ fields.forEach(function(item){item.update()});
+ fields.forEach(function(parent){
+  var childCodes=pairs.filter(function(pair){return pair.parentScopeCode===parent.scope})
+   .map(function(pair){return pair.childScopeCode});
+  var children=fields.filter(function(item){return childCodes.includes(item.scope)});
+  if(!children.length)return;
+  var copy=el('button','Copy decision to '+children.map(function(item){return item.scope}).join(', '));
+  copy.type='button';
+  copy.onclick=function(){
+   children.forEach(function(child){
+    child.choice.value=parent.choice.value;
+    child.reason.value=parent.reason.value;
+    if(parent.choice.value==='date'&&!child.firstDate.readOnly&&!child.firstDate.value)child.firstDate.value=parent.firstDate.value;
+    child.update()
+   })
+  };
+  parent.section.append(copy)
+ });
+ var feedback=el('p');feedback.setAttribute('role','status');
+ var save=el('button','Save'),cancel=el('button','Cancel');
+ save.value='save';cancel.type='button';cancel.onclick=function(){dialog.close()};
+ form.append(feedback,save,cancel);dialog.append(form);document.body.append(dialog);
+ var payload;
+ form.onsubmit=async function(event){
+  event.preventDefault();
+  if(save.disabled)return;
+  var selected=fields.filter(function(item){return item.choice.value});
+  if(!selected.length){
+   dialog.close();return;
+  }
+  payload={firstCertificationDates:Object.fromEntries(selected.filter(function(item){return item.choice.value==='date'&&item.firstDate.value}).map(function(item){return [item.scope,item.firstDate.value]})),
+   closedScopes:Object.fromEntries(selected.filter(function(item){return item.choice.value==='closed'}).map(function(item){return [item.scope,item.reason.value.trim()]}))};
+  if(historical)payload.scopeCodes=selected.map(function(item){return item.scope});
+  save.disabled=cancel.disabled=true;feedback.textContent='Saving…';
+  try{
+   var message=await saveCertificateFollowup20(row.auditId,historical?'start':'confirm',payload);
+   window.dispatchEvent(new CustomEvent('ams:refresh-certificate-company',{detail:row.certificateCompanyUid}));
+   feedback.textContent=message;feedback.style.color='#166534';
+   cancel.textContent='Close';cancel.disabled=false;
+  }catch(error){
+   feedback.textContent='Save failed · '+error.message;feedback.style.color='#b91c1c';
+   save.disabled=cancel.disabled=false;
+  }
+ };
+ dialog.addEventListener('cancel',function(event){if(cancel.disabled)event.preventDefault()});
+ dialog.addEventListener('close',function(){dialog.remove()},{once:true});
+ dialog.showModal();
+}
+function bindCompletedButtons(root){
+ (root||document).querySelectorAll(".realized-act").forEach(function(button){button.addEventListener("click",function(){openRealizedDialog(button.getAttribute("data-audit-id"))})});
+ (root||document).querySelectorAll('[data-certificate-command]').forEach(function(button){button.onclick=function(){
+  var row=all.find(function(item){return item.auditId===button.dataset.auditId});
+  if(row)window.dispatchEvent(new CustomEvent('ams:open-certificate-company',{detail:row}));
+ }});
+}
 async function showScopePreview20(button){
  var auditId=button.getAttribute('data-audit-id');button.disabled=true;
  try{
@@ -418,7 +796,7 @@ async function toggleSelfPlanning20(button){
  }
  finally{if(!keepBlocked){busyAudits.delete(auditId);button.disabled=false}}
 }
-function bindActionButtons(root){(root||document).querySelectorAll(".ext-manage").forEach(function(button){button.addEventListener("click",function(){var row=all.find(function(x){return String(x.auditId)===String(button.dataset.auditId)});if(!row){window.alert('Selected audit not found. Reload the audit grid.');return}window.dispatchEvent(new CustomEvent("ams:open-company-scopes",{detail:{companyUid:row.companyUid||row.companyUID||"",companyName:row.company||"",auditId:row.auditId||""}}))})});(root||document).querySelectorAll(".ext-single").forEach(function(button){button.addEventListener("click",function(){runSingleScopeExtension20(button)})});(root||document).querySelectorAll(".scope-preview20").forEach(function(button){button.addEventListener("click",function(){showScopePreview20(button)})});(root||document).querySelectorAll(".self-planning-toggle20").forEach(function(button){button.addEventListener("click",function(){toggleSelfPlanning20(button)})});(root||document).querySelectorAll(".act").forEach(function(button){button.addEventListener("click",function(){runAction(button)})});}
+function bindActionButtons(root){(root||document).querySelectorAll(".ext-manage").forEach(function(button){button.addEventListener("click",function(){var row=all.find(function(x){return String(x.auditId)===String(button.dataset.auditId)});if(!row){window.alert('Selected audit not found. Reload the audit grid.');return}window.dispatchEvent(new CustomEvent("ams:open-company-scopes",{detail:{companyUid:row.companyUid||row.companyUID||"",companyName:row.company||"",auditId:row.auditId||""}}))})});(root||document).querySelectorAll(".ext-single").forEach(function(button){button.addEventListener("click",function(){runSingleScopeExtension20(button)})});(root||document).querySelectorAll(".scope-preview20").forEach(function(button){button.addEventListener("click",function(){showScopePreview20(button)})});(root||document).querySelectorAll(".edit-preassignment20").forEach(function(button){button.addEventListener("click",function(){editPreassignment20(button)})});(root||document).querySelectorAll(".self-planning-toggle20").forEach(function(button){button.addEventListener("click",function(){toggleSelfPlanning20(button)})});(root||document).querySelectorAll(".act").forEach(function(button){button.addEventListener("click",function(){runAction(button)})});}
 function diagnoseGridOverflow(){
   if(window.innerWidth>1500)return;
   var wrap=document.querySelector('.table-wrap'),table=wrap&&wrap.querySelector('table');
@@ -428,7 +806,7 @@ function diagnoseGridOverflow(){
   var offenders=nodes.filter(function(el){return el.getBoundingClientRect().right>viewport+2||el.scrollWidth>el.clientWidth+2}).map(function(el){return {element:el.tagName.toLowerCase()+(el.className&&typeof el.className==='string'?'.'+el.className.trim().replace(/\s+/g,'.'):''),clientWidth:el.clientWidth,scrollWidth:el.scrollWidth,right:Math.round(el.getBoundingClientRect().right)}});
   if(offenders.length)console.warn('[GRID_2_RESPONSIVE_OVERFLOW]',{viewport:viewport,actor:actorRole,offenders:offenders});
 }
-function render(rows){renderHead();gridVisibleIds=(rows||[]).map(function(r){return String(r.auditId||"")}).filter(Boolean);var body=document.getElementById("rows");if(!rows.length){body.innerHTML="<tr><td class=\"empty\" colspan=\""+(currentView==="completed"?"11":"16")+"\">No audits found</td></tr>";bindSelectionControls(body);return}body.innerHTML=currentView==="completed"?renderCompleted(rows):renderOpen(rows);if(currentView==="open")bindActionButtons(body);else bindCompletedButtons(body);bindSelectionControls(body);swap20PaintManagerGridAlerts();requestAnimationFrame(diagnoseGridOverflow)}
+function render(rows){renderHead();gridVisibleIds=(rows||[]).map(function(r){return String(r.auditId||"")}).filter(Boolean);var body=document.getElementById("rows");if(!rows.length){body.innerHTML="<tr><td class=\"empty\" colspan=\""+(currentView==="completed"?String(grid4Columns().length+2):"16")+"\">No audits found</td></tr>";bindSelectionControls(body);return}body.innerHTML=currentView==="completed"?renderCompleted(rows):renderOpen(rows);if(currentView==="open")bindActionButtons(body);else bindCompletedButtons(body);bindSelectionControls(body);swap20PaintManagerGridAlerts();requestAnimationFrame(diagnoseGridOverflow)}
 function replaceVisibleRow(auditId,row){if(currentView==="open"&&(grid4State.open.sorts.length||Object.values(grid4State.open.filters).some(function(v){return String(v||"").trim()}))){filter();return}var tr=document.querySelector('tr[data-audit-id="'+CSS.escape(auditId)+'"]');if(!tr)return;tr.outerHTML=renderOpenRow(row);var fresh=document.querySelector('tr[data-audit-id="'+CSS.escape(auditId)+'"]');if(fresh){bindActionButtons(fresh);bindSelectionControls(fresh)}}
 function mergeRowInPlace(auditId,patch){var idx=all.findIndex(function(r){return r.auditId===auditId});if(idx<0)return null;all[idx]=Object.assign({},all[idx],patch);replaceVisibleRow(auditId,all[idx]);return all[idx]}
 function patchRowInPlace(auditId,patch,perf){var idx=all.findIndex(function(r){return r.auditId===auditId});if(idx<0)throw new Error("Audit row not found locally");var before=all[idx],after=Object.assign({},before,patch),beforeKey=before.statusKey,scrollX=window.scrollX,scrollY=window.scrollY,t=performance.now();all[idx]=after;replaceVisibleRow(auditId,after);adjustCounters(beforeKey,after.statusKey);window.scrollTo(scrollX,scrollY);perf.patchMs=Math.round(performance.now()-t);perf.totalMs=Math.round(performance.now()-perf.startedAt);var timing="request "+perf.writeMs+" · GAS HTTP "+perf.gasHttpMs;if(perf.statusTotalMs!=null)timing+=" · status "+perf.statusTotalMs+" [load "+perf.statusLoadMs+" / core "+perf.statusCoreMs+" / notify "+perf.statusNotifyMs+"]";timing+=" · reread "+perf.rereadMs+" · patch "+perf.patchMs+(perf.canonicalRecovery?" · canonical recovery":"")+" · direct-gas-action";document.getElementById("status").textContent=Number(openCounts.total||all.length)+" open audits · action "+perf.totalMs+" ms ("+timing+")";console.info("[MANAGER_ACTION_TIMING]",perf)}
@@ -466,7 +844,8 @@ function initRelay(){
 }
 window.addEventListener('message',function(ev){
   var msg=ev.data||{};
-  if((msg.type==='AMS_PLANNING_SAVED'||msg.type==='PLANNING_SAVED_V5')&&msg.auditId){var auditId=String(msg.auditId||''),sx=window.scrollX,sy=window.scrollY,before=all.find(function(x){return x.auditId===auditId});if(!before)return;var beforeKey=before.statusKey,status=String(msg.newStatus||(String(actorRole).toLowerCase()==='auditor'?'Pending Approval':'Approved')),statusKey=status.toUpperCase().replace(/[\s-]+/g,'_'),patch={status:status,statusKey:statusKey,allowedActions:String(actorRole).toLowerCase()==='auditor'?[]:(statusKey==='APPROVED'?['ACCEPT','CANCEL','REJECT']:before.allowedActions),planningJson:msg.planningJson||before.planningJson,datePlanned:msg.datePlanned||before.datePlanned,hoursPlanned:msg.hoursPlanned,plannedHours:msg.hoursPlanned,assignedTo:msg.assignedTo||msg.auditorEmail||before.assignedTo,assignedToEmail:msg.assignedTo||msg.auditorEmail||before.assignedToEmail,assignedToDisplayName:msg.assignedToDisplayName||before.assignedToDisplayName,auditorDisplayName:msg.assignedToDisplayName||before.auditorDisplayName};mergeRowInPlace(auditId,patch);if(beforeKey&&statusKey&&beforeKey!==statusKey)adjustCounters(beforeKey,statusKey);window.scrollTo(sx,sy);document.getElementById('status').textContent=Number(openCounts.total||all.length)+' open audits · planning updated';if(String(actorRole).toLowerCase()!=='auditor')rereadAudit(auditId,before.sourceRow).then(function(row){if(!row||row.success===false)return;var keep=all.find(function(x){return x.auditId===auditId})||{};if(!row.planningJson&&keep.planningJson)row.planningJson=keep.planningJson;if(!row.datePlanned&&keep.datePlanned)row.datePlanned=keep.datePlanned;if((row.hoursPlanned===''||row.hoursPlanned==null)&&keep.hoursPlanned!=='')row.hoursPlanned=keep.hoursPlanned;mergeRowInPlace(auditId,row);window.scrollTo(sx,sy)}).catch(function(e){console.warn('[PLANNING_BACKGROUND_REREAD]',e)});return;}
+  if(ev.origin===location.origin&&msg.type==='AMS_PLANNING_SAVED'&&msg.reloadGrid===true&&msg.commitStatus==='COMMITTED'&&msg.projectionStatus==='PROJECTED'){loadOpen();return;}
+  if((msg.type==='AMS_PLANNING_SAVED'||msg.type==='PLANNING_SAVED_V5')&&msg.auditId){if(msg.commitStatus==='COMMITTED'&&msg.projectionStatus&&msg.projectionStatus!=='PROJECTED'){document.getElementById('status').textContent=msg.projectionStatus==='RECOVERY_REQUIRED'?'Planning committed to Firestore; projection recovery is required. Do not retry.':'Planning committed to Firestore; Google Sheets projection is pending. Do not retry.';return;}var auditId=String(msg.auditId||''),sx=window.scrollX,sy=window.scrollY,before=all.find(function(x){return x.auditId===auditId});if(!before)return;var beforeKey=before.statusKey,status=String(msg.newStatus||(String(actorRole).toLowerCase()==='auditor'?'Pending Approval':'Approved')),statusKey=status.toUpperCase().replace(/[\s-]+/g,'_'),patch={status:status,statusKey:statusKey,allowedActions:String(actorRole).toLowerCase()==='auditor'?[]:(statusKey==='APPROVED'?['ACCEPT','CANCEL','REJECT']:before.allowedActions),planningJson:msg.planningJson||before.planningJson,datePlanned:msg.datePlanned||before.datePlanned,hoursPlanned:msg.hoursPlanned,plannedHours:msg.hoursPlanned,assignedTo:msg.assignedTo||msg.auditorEmail||before.assignedTo,assignedToEmail:msg.assignedTo||msg.auditorEmail||before.assignedToEmail,assignedToDisplayName:msg.assignedToDisplayName||before.assignedToDisplayName,auditorDisplayName:msg.assignedToDisplayName||before.auditorDisplayName};mergeRowInPlace(auditId,patch);if(beforeKey&&statusKey&&beforeKey!==statusKey)adjustCounters(beforeKey,statusKey);window.scrollTo(sx,sy);document.getElementById('status').textContent=Number(openCounts.total||all.length)+' open audits · planning updated';if(String(actorRole).toLowerCase()!=='auditor')rereadAudit(auditId,before.sourceRow).then(function(row){if(!row||row.success===false)return;var keep=all.find(function(x){return x.auditId===auditId})||{};if(!row.planningJson&&keep.planningJson)row.planningJson=keep.planningJson;if(!row.datePlanned&&keep.datePlanned)row.datePlanned=keep.datePlanned;if((row.hoursPlanned===''||row.hoursPlanned==null)&&keep.hoursPlanned!=='')row.hoursPlanned=keep.hoursPlanned;mergeRowInPlace(auditId,row);window.scrollTo(sx,sy)}).catch(function(e){console.warn('[PLANNING_BACKGROUND_REREAD]',e)});return;}
   if(String(msg.nonce||'')!==String(relay.nonce||''))return;
   if(msg.type==='AMS_MANAGER_ACTION_RELAY_READY'){
     relay.ready=msg.success!==false;relay.error=relay.ready?'':String(msg.error||'ACTION_RELAY_INIT_FAILED');
@@ -595,20 +974,94 @@ function patchActionLikeV1(auditId,action,reason,result,perf){
   all[idx]=after;replaceVisibleRow(auditId,after);adjustCounters(beforeKey,after.statusKey);window.scrollTo(scrollX,scrollY);
   perf.patchMs=Math.round(performance.now()-t);perf.totalMs=Math.round(performance.now()-perf.startedAt)
 }
-function runAction(button){
+async function openRejectDialog20(button){
+ var dialog=document.createElement('dialog'),form=document.createElement('form');
+ dialog.style.cssText='width:min(510px,calc(100% - 32px));border:1px solid #cbd5e1;border-radius:10px;padding:20px';
+ form.method='dialog';
+ function element(tag,label){
+  var node=document.createElement(tag);if(label)node.textContent=label;return node
+ }
+ function labelled(label,control){
+  var field=element('label',label);field.style.cssText='display:grid;gap:4px;margin:12px 0';field.append(control);return field
+ }
+ var choice=element('select'),comment=element('textarea'),message=element('p');
+ comment.required=true;comment.maxLength=4000;comment.rows=4;
+ message.setAttribute('role','status');
+ var submit=element('button','Reject audit'),cancel=element('button','Cancel');
+ submit.value='reject';cancel.type='button';cancel.onclick=function(){dialog.close()};
+ var management=element('details'),manageChoice=element('select'),label=element('input'),active=element('input'),save=element('button','Save reason');
+ label.maxLength=120;active.type='checkbox';active.checked=true;save.type='button';
+ management.append(element('summary','Manage rejection reasons'),labelled('Reason',manageChoice),
+  labelled('Label',label),labelled('Available for new rejections',active),save);
+ var catalog={revision:null,reasons:[]};
+ function option(text,value){var node=element('option',text);node.value=value;return node}
+ function renderCatalog(){
+  var before=choice.value;
+  choice.replaceChildren(option('Free-text reason',''));
+  manageChoice.replaceChildren(option('New reason',''));
+  catalog.reasons.forEach(function(reason){
+   if(reason.active)choice.append(option(reason.label,reason.code));
+   manageChoice.append(option(reason.label+(reason.active?'':' (inactive)'),reason.code));
+  });
+  if(Array.from(choice.options).some(function(item){return item.value===before}))choice.value=before;
+  manageChoice.onchange();
+ }
+ manageChoice.onchange=function(){
+  var reason=catalog.reasons.find(function(item){return item.code===manageChoice.value});
+  label.value=reason?.label||'';active.checked=reason?.active??true;
+ };
+ async function request(body){
+  var response=await fetch('/api/v1/manager/rejection-reasons',{credentials:'same-origin',...(body?{
+   method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)
+  }:{})});
+  var result=await response.json();if(!response.ok||!result.ok)throw Error(result.error||'REASON_CATALOG_UNAVAILABLE');
+  return result
+ }
+ save.onclick=async function(){
+  var name=label.value.trim();
+  if(!name){message.textContent='Enter a reason label.';return}
+  var code=manageChoice.value||'REASON_'+crypto.randomUUID().replaceAll('-','').toUpperCase();
+  save.disabled=true;
+  try{
+   catalog=await request({code:code,label:name,active:active.checked,revision:catalog.revision});
+   renderCatalog();message.textContent='Reason saved.'
+  }catch(error){message.textContent='Reason could not be saved · '+error.message}
+  finally{save.disabled=false}
+ };
+ form.append(element('h2','Reject audit'),labelled('Reason category (optional)',choice),labelled('Explanation',comment),
+  submit,cancel,management,message);
+ dialog.append(form);document.body.append(dialog);renderCatalog();
+ form.onsubmit=function(){if(!comment.value.trim()){comment.setCustomValidity('Enter an explanation.');comment.reportValidity();return false}};
+ comment.oninput=function(){comment.setCustomValidity('')};
+ dialog.addEventListener('close',function(){
+  var accepted=dialog.returnValue==='reject',reason=comment.value.trim(),reasonCode=choice.value;
+  dialog.remove();
+  if(accepted&&reason)runAction(button,{reason:reason,reasonCode:reasonCode});
+ },{once:true});
+ dialog.showModal();
+ try{catalog=await request();if(dialog.open)renderCatalog()}
+ catch{if(dialog.open){management.hidden=true;message.textContent='Categories are unavailable. You can enter a free-text reason.'}}
+}
+function runAction(button,rejection){
   var auditId=button.getAttribute("data-audit-id"),action=button.getAttribute("data-action"),row=all.find(function(r){return r.auditId===auditId});
   if(busyAudits.has(auditId))return;
   if(action==="plan"){var w=window.open("/planning?auditId="+encodeURIComponent(auditId),"amsPlanning_"+auditId,"popup=yes,width=1500,height=920,resizable=yes,scrollbars=yes");if(!w)window.location.href="/planning?auditId="+encodeURIComponent(auditId);return}
   if(action==="complete"&&!button.getAttribute("data-complete-hours")){openCompleteDialog(auditId);return}
-  var reason="";
-  if(action==="cancel"||action==="reject"){
-    reason=window.prompt((action==="cancel"?"Cancel":"Reject")+" audit "+auditId+"\nComment:");
+  var managerAccept=action==="accept"&&String(actorRole).toLowerCase()==="manager";
+  if(managerAccept&&!window.confirm("Has the assigned auditor confirmed this planning outside AMS?"))return;
+  if(action==="reject"&&!rejection){openRejectDialog20(button);return}
+  var reason=rejection?.reason||"";
+  if(action==="cancel"){
+    reason=window.prompt("Cancel audit "+auditId+"\nComment:");
     if(reason===null)return;reason=reason.trim();if(!reason){window.alert("Comment is required.");return}
   }
   busyAudits.add(auditId);
   var tr=button.closest("tr");if(tr)tr.querySelectorAll(".act,.ext-act").forEach(function(b){b.disabled=true});
   var perf={auditId:auditId,action:action,startedAt:performance.now(),workerMs:0,gasMs:null,patchMs:0},wt=performance.now(),options={reason:reason,comment:reason,rowIndex:row&&row.sourceRow,expectedRevision:row&&row.sourceRevision};
+  if(rejection?.reasonCode)options.reasonCode=rejection.reasonCode;
+  if(managerAccept)options.confirmedOnBehalf=true;
   if(action==="complete")options.hoursDedicated=Number(button.getAttribute("data-complete-hours"));
+  if(action==="complete"&&button.dataset.executedThrough)options.executedThrough=button.dataset.executedThrough;
   var committedReceipt=null,keepBlocked=false;
   function showCommitted(receipt){
     committedReceipt=receipt;
@@ -660,12 +1113,12 @@ function runAction(button){
 }
 function quarterHourValue(v){var n=Number(v),q=Math.round(n*4)/4;return n>0&&isFinite(n)&&Math.abs(q-n)<1e-9?q:null}
 function showModal(id,on){var el=document.getElementById(id);if(el)el.classList.toggle("open",!!on)}
-function openCompleteDialog(auditId){var row=all.find(function(r){return r.auditId===auditId});if(!row||row.statusKey!=="ACCEPTED")return;completeDialogAuditId=auditId;document.getElementById("completeMsg").textContent="Complete "+text(row.company)+".";var n=Number(row.hoursPlanned);document.getElementById("completeHours").value=isFinite(n)&&n>0?n.toFixed(2):"";showModal("completeModal",true);setTimeout(function(){document.getElementById("completeHours").focus()},0)}
+function openCompleteDialog(auditId){var row=all.find(function(r){return r.auditId===auditId});if(!row||row.statusKey!=="ACCEPTED")return;completeDialogAuditId=auditId;document.getElementById("completeMsg").textContent="Complete "+text(row.company)+".";var n=Number(row.hoursPlanned);document.getElementById("completeHours").value=isFinite(n)&&n>0?n.toFixed(2):"";var days=(Array.isArray(row.plannedDates)?row.plannedDates:[]).concat(row.datePlanned||'').filter(function(day){return /^\d{4}-\d{2}-\d{2}$/.test(day)}).sort();document.getElementById("completeExecutedThrough").value=days.at(-1)||'';showModal("completeModal",true);setTimeout(function(){document.getElementById("completeHours").focus()},0)}
 function closeCompleteDialog(){completeDialogAuditId="";showModal("completeModal",false)}
 function openRealizedDialog(auditId){var row=all.find(function(r){return r.auditId===auditId});if(!row)return;realizedDialogAuditId=auditId;document.getElementById("realizedMsg").textContent="Correct Hours dedicated for "+text(row.company)+".";var n=Number(row.hoursDedicated);document.getElementById("realizedHours").value=isFinite(n)&&n>0?n.toFixed(2):"";showModal("realizedModal",true);setTimeout(function(){document.getElementById("realizedHours").focus()},0)}
 function closeRealizedDialog(){realizedDialogAuditId="";showModal("realizedModal",false)}
 document.getElementById("completeCancel").onclick=closeCompleteDialog;
-document.getElementById("completeConfirm").onclick=function(){var id=completeDialogAuditId,q=quarterHourValue(document.getElementById("completeHours").value);if(q==null){window.alert("Hours dedicated must be > 0 in steps of 0.25.");return}var button=document.querySelector('.act[data-audit-id="'+CSS.escape(id)+'"][data-action="complete"]');if(!button)return;button.setAttribute("data-complete-hours",String(q));closeCompleteDialog();runAction(button)};
+document.getElementById("completeConfirm").onclick=function(){var id=completeDialogAuditId,q=quarterHourValue(document.getElementById("completeHours").value);if(q==null){window.alert("Hours dedicated must be > 0 in steps of 0.25.");return}var button=document.querySelector('.act[data-audit-id="'+CSS.escape(id)+'"][data-action="complete"]');if(!button)return;button.setAttribute("data-complete-hours",String(q));button.dataset.executedThrough=document.getElementById("completeExecutedThrough").value;closeCompleteDialog();runAction(button)};
 document.getElementById("realizedCancel").onclick=closeRealizedDialog;
 document.getElementById("realizedConfirm").onclick=async function(){
  var id=realizedDialogAuditId,q=quarterHourValue(document.getElementById("realizedHours").value);
@@ -718,7 +1171,9 @@ function filter(){
  var status=String(actorRole).toLowerCase()==="auditor"?auditorCardStatusFilter20:"";
  var rows=all.filter(function(r){
   var key=String(r.statusKey||r.status||"").trim().toUpperCase().replace(/\s+/g,"_");
-  return (!status||(key===status&&(status!=="APPROVED"||(r.allowedActions||[]).includes("ACCEPT"))))&&(!z||searchable(r).indexOf(z)>=0);
+  var certificateFilter=currentView==='completed'&&document.getElementById('certificateFollowupFilter20').getAttribute('aria-pressed')==='true';
+  return (!certificateFilter||r.certificateFollowup?.state==='PENDING'&&r.certificateFollowup.overdue)&&
+   (!status||(key===status&&(status!=="APPROVED"||(r.allowedActions||[]).includes("ACCEPT"))))&&(!z||searchable(r).indexOf(z)>=0);
  });
  render(grid4Apply(rows));
 }
@@ -763,7 +1218,42 @@ function focusEmailAudit20(){
  status.parentNode.insertBefore(banner,status.nextSibling);
 }
 
-function setTabs(){document.getElementById("completedView").style.background=currentView==="completed"?"#dbeafe":"white";document.getElementById("openView").style.background=currentView==="open"?"#dbeafe":"white"}
+var certificateFollowupFilter20=document.getElementById('certificateFollowupFilter20');
+var openCertificateFollowup20=document.getElementById('openCertificateFollowup20');
+function paintCertificateAlert20(button,pending,overdue){
+ button.textContent='Certificate dates overdue · '+overdue+(pending>overdue?' · '+(pending-overdue)+' awaiting':'');
+ button.style.color=overdue?'#991b1b':'';
+ button.style.background=overdue?'#fee2e2':'';
+}
+function setCertificateFollowupFilter20(pressed){
+ certificateFollowupFilter20.setAttribute('aria-pressed',String(pressed));
+ certificateFollowupFilter20.style.fontWeight=pressed?'700':'';
+}
+certificateFollowupFilter20.onclick=function(){
+ setCertificateFollowupFilter20(certificateFollowupFilter20.getAttribute('aria-pressed')!=='true');
+ filter();
+};
+openCertificateFollowup20.onclick=function(){
+ document.getElementById('q').value='';
+ grid4State.completed.filters={};
+ setCertificateFollowupFilter20(true);
+ loadCompleted();
+};
+async function loadCertificateFollowupSummary20(seq){
+ if(!isManagerGrid20())return;
+ try{
+  var response=await fetch('/api/v1/manager/certificate-followup/summary',{credentials:'same-origin'});
+  var data=await response.json();
+  if(!response.ok||!data.ok||!Number.isSafeInteger(data.pending)||!Number.isSafeInteger(data.overdue))throw Error('CERTIFICATE_SUMMARY_UNAVAILABLE');
+  if(seq!==enrichmentSeq||currentView!=='open')return;
+  paintCertificateAlert20(openCertificateFollowup20,data.pending,data.overdue);
+ }catch{
+  if(seq!==enrichmentSeq||currentView!=='open')return;
+  openCertificateFollowup20.textContent='Certificate follow-up · count unavailable';
+  openCertificateFollowup20.style.color=openCertificateFollowup20.style.background='';
+ }
+}
+function setTabs(){document.getElementById("completedView").style.background=currentView==="completed"?"#dbeafe":"white";document.getElementById("openView").style.background=currentView==="open"?"#dbeafe":"white";certificateFollowupFilter20.hidden=currentView!=='completed'||!isManagerGrid20();openCertificateFollowup20.hidden=currentView!=='open'||!isManagerGrid20()}
 function loadSwap20CanonicalGridDates(seq){
  var role=String(actorRole).toLowerCase();if(role!=="manager"&&role!=="auditor")return Promise.resolve();
  return fetch(role==="auditor"?"/api/v1/auditor/swap20/canonical-grid-dates":"/api/v1/manager/swap20/canonical-grid-dates",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:"{}"})
@@ -787,8 +1277,8 @@ function loadSwap20CanonicalGridDates(seq){
  }).catch(function(e){console.warn("[SWAP_CANONICAL_GRID_READ]",e);var st=document.getElementById("status");if(st&&seq===enrichmentSeq){var message=String(e.message||"UNKNOWN"),isolated=message==="AMS_EXT_PREVIEW_READ_ONLY",disabled=message==="SWAP_DIRECT_GRID_DISABLED"||isolated;if(isolated){swap20IsolatedPreviewBlocked20=true;updateSelectionUi();}st.className=disabled?"":"err";st.textContent=all.length+" open audits · "+(isolated?"Isolated DEV preview: SWAP disabled; original planning dates displayed":disabled?"Firestore SWAP overlay inactive; Sheets dates displayed":"Firestore SWAP date overlay unavailable: "+message);}});
 }
 function loadOpenEnrichment(seq){if(String(actorRole).toLowerCase()==="auditor")return Promise.resolve();var ids=all.map(function(r){return r.auditId}).filter(Boolean),sx=window.scrollX,sy=window.scrollY;if(!ids.length)return Promise.resolve();var started=performance.now();return fetch('/api/v1/manager/open-enrichment',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({auditIds:ids})}).then(function(r){return r.json().then(function(x){if(!r.ok||x.success===false)throw new Error(x.error||x.message||'Open audit enrichment failed');return x})}).then(function(x){if(seq!==enrichmentSeq||currentView!=="open")return;var by={};(x.rows||[]).forEach(function(r){if(r&&r.auditId)by[r.auditId]=r});all.forEach(function(r,i){if(by[r.auditId]){var p=Object.assign({},by[r.auditId]);delete p.locationsToPlan;delete p.locs;delete p.locations;delete p.locationCount;delete p.gps;delete p.gpsData;delete p.coordinates;all[i]=Object.assign({},r,p)}});filter();window.scrollTo(sx,sy);var ms=Math.round(performance.now()-started);document.getElementById("status").textContent=all.length+" open audits · decision-ready "+ms+" ms enrichment"}).catch(function(e){if(seq!==enrichmentSeq)return;console.warn('[OPEN_AUDITS_ENRICHMENT]',e);document.getElementById("status").textContent=all.length+" open audits · base loaded; enrichment unavailable"})}
-function loadOpen(){if(currentView!=="open")selectionClear();currentView="open";lastPassiveRefreshAt=Date.now();var seq=++enrichmentSeq;return fetch("/api/v1/manager/open",{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(x){if(!x.success)throw new Error([x.error,x.detail].filter(Boolean).join(": ")||x.message||"Read failed");all=x.rows.slice();openCounts=Object.assign({total:all.length,pendingPlanning:0,pendingApproval:0,approved:0,accepted:0},x.counts||{});var identity=document.getElementById("identity"),displayName=String(x.actorDisplayName||"").trim();if(identity&&displayName)identity.textContent=displayName+" · "+actorRole;document.getElementById("status").className="";document.getElementById("status").textContent=all.length+" open audits · "+x.serverMs+" ms base";renderCards();setTabs();filter();focusEmailAudit20();var enrichment=loadOpenEnrichment(seq);var canonical=loadSwap20CanonicalGridDates(seq);enrichment.then(function(){return loadSwap20CanonicalGridDates(seq)});return canonical}).catch(fail)}
-function loadCompleted(){if(currentView!=="completed")selectionClear();currentView="completed";++enrichmentSeq;return fetch("/api/v1/manager/archived",{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(a){if(a.success===false)throw new Error(a.error||a.message||"Read failed");all=(a.rows||[]).slice();document.getElementById("status").className="";document.getElementById("status").textContent=all.length+" completed audits · "+a.serverMs+" ms server";document.getElementById("cards").innerHTML="";setTabs();filter()}).catch(fail)}
+function loadOpen(){if(currentView!=="open")selectionClear();currentView="open";lastPassiveRefreshAt=Date.now();var seq=++enrichmentSeq;return fetch("/api/v1/manager/open",{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(x){if(!x.success)throw new Error([x.error,x.detail].filter(Boolean).join(": ")||x.message||"Read failed");all=x.rows.slice();openCounts=Object.assign({total:all.length,pendingPlanning:0,pendingApproval:0,approved:0,accepted:0},x.counts||{});var identity=document.getElementById("identity"),displayName=String(x.actorDisplayName||"").trim();if(identity&&displayName)identity.textContent=displayName+" · "+actorRole;document.getElementById("status").className="";document.getElementById("status").textContent=all.length+" open audits · "+x.serverMs+" ms base";renderCards();setTabs();filter();focusEmailAudit20();loadCertificateFollowupSummary20(seq);var enrichment=loadOpenEnrichment(seq);var canonical=loadSwap20CanonicalGridDates(seq);enrichment.then(function(){return loadSwap20CanonicalGridDates(seq)});return canonical}).catch(fail)}
+function loadCompleted(){if(currentView!=="completed")selectionClear();currentView="completed";++enrichmentSeq;return fetch("/api/v1/manager/archived",{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(a){if(a.success===false)throw new Error(a.error||a.message||"Read failed");all=(a.rows||[]).slice();var pendingCertificates=all.filter(function(row){return row.certificateFollowup?.state==='PENDING'});paintCertificateAlert20(certificateFollowupFilter20,pendingCertificates.length,pendingCertificates.filter(function(row){return row.certificateFollowup.overdue}).length);document.getElementById("status").className="";document.getElementById("status").textContent=all.length+" completed audits · "+a.serverMs+" ms server";document.getElementById("cards").innerHTML="";setTabs();filter()}).catch(fail)}
 function fail(e){var z=document.getElementById("status");z.className="err";z.textContent=e.message}
 function applyActorUi(){var isAud=String(actorRole).toLowerCase()==="auditor",title=document.getElementById("portalTitle"),batch=document.getElementById("selectionBatch"),concept=document.getElementById("selectionConcept");document.body.classList.toggle("actor-auditor",isAud);document.body.classList.toggle("actor-manager",!isAud);if(title)title.textContent=isAud?"Auditor · Audit Grid 2.0":"Manager · Audit Grid 2.0";if(batch)batch.style.display=isAud?"none":batch.style.display;if(concept)concept.style.display=isAud?"none":concept.style.display;var availability=document.getElementById("availabilityManager20");if(availability)availability.href=isAud?"/my-availability-20":"/availability-manager-20";}
 var passiveRefreshBusy=false,lastPassiveRefreshAt=Date.now();
@@ -1288,8 +1778,15 @@ document.getElementById("auditorSwapInbox20").onclick=async function(){
         }
         
         info("Status:",({AWAITING_ACKNOWLEDGEMENT:"Awaiting your confirmation",ESCALATED:"Your confirmation is overdue",CONFIRMED:"Confirmed",DECLINED:"Declined",APPLIED:"Date exchange completed"})[item.status]||"Pending review");
-        var aa=all.find(function(r){return r.auditId===item.auditA});info("Audit A:",String(aa?.company||"Audit")+" → "+schedule(item.afterA));if(aa)info("Assigned auditor:",String(aa.assignedToDisplayName||aa.auditorName||aa.assignedTo||"Not assigned"));
-        var bb=all.find(function(r){return r.auditId===item.auditB});info("Audit B:",String(bb?.company||"Audit")+" → "+schedule(item.afterB));if(bb)info("Assigned auditor:",String(bb.assignedToDisplayName||bb.auditorName||bb.assignedTo||"Not assigned"));
+        function auditSchedule(label,auditId,before,after){
+          var row=all.find(function(r){return r.auditId===auditId});
+          info(label,String(row?.company||"Audit"));
+          if(row)info("Assigned auditor:",String(row.assignedToDisplayName||row.auditorName||row.assignedTo||"Not assigned"));
+          info("Current planned date:",schedule(before)||"Schedule unavailable");
+          info("Proposed new date:",schedule(after)||"Schedule unavailable");
+        }
+        auditSchedule("Audit A:",item.auditA,item.beforeA,item.afterA);
+        auditSchedule("Audit B:",item.auditB,item.beforeB,item.afterB);
         info("Explanation for participants:",String(item.ecasComment||""));
         if(item.acknowledged){
           info("Your response:","Acknowledged; awaiting any remaining auditor");
@@ -1327,10 +1824,10 @@ document.getElementById("auditorSwapInbox20").onclick=async function(){
 };
 document.getElementById("selectionClear").onclick=selectionClear;
 document.getElementById("selectionBatch").onclick=function(){
- if(location.hostname==="ams-fase12-dev-zwtcar7xpa-ew.a.run.app")openDevMultiple20();
+ if(devPlanningPortal20)openDevMultiple20();
  else submitSelectionHandoff("batch");
 };
-document.getElementById("selectionConcept").onclick=function(){submitSelectionHandoff("concept")};
+if(!devPlanningPortal20)document.getElementById("selectionConcept").onclick=function(){submitSelectionHandoff("concept")};
 document.getElementById("selectionExport").onclick=function(){var f=document.getElementById("selectionExportFormat").value;f==="pdf"?selectionPdf():selectionExcel()};
 document.getElementById("gridExportVisible20").onclick=function(){document.getElementById("gridExportFormat20").value==="pdf"?selectionPdf():selectionExcel()};
 // Legacy overview Planning Workspace control removed; use audit-specific or batch planning.
@@ -1349,6 +1846,7 @@ function scopeSavedValueMatches(field,stored,requested){
  return actual===wanted;
 }
 function showDetails(){if(!selected)return;pendingEdits=[];dossier.hidden=false;document.getElementById('scopeManagement20Name').textContent=selected.displayName+' ('+selected.scopeCode+')';var p=selected.policy||{},fields=[];
+if(tab==='constraints'){details.replaceChildren(scopeConstraintEditor20('criticalPolicy',selected.scopeCode),scopeConstraintEditor20('policy',selected.scopeCode));return;}
 if(tab==='general')fields=[['Scope name',selected.displayName],['Scope code',selected.scopeCode],['Certification Body',selected.certificationBodyName||selected.certificationBodyId||'Not assigned'],['CB notification email',selected.certificationBodyNotificationEmail||'Not configured'],['CB external notifications',selected.certificationBodyNotificationReady?'Enabled':'Disabled'],['Slot',selected.slotKey],['Active',selected.active],['Archived',selected.archived],['Color',p.Color],['Text color',p.TextColor],['Sort order',p.SortOrder]];
 if(tab==='versions')fields=[];
 if(tab==='rules')fields=[['Rotation limit',selected.rotationLimit],['Rotation applies',p.Rotation_Applies],['Plus-one permitted',p.Rotation_Plus_One_Permitted],['Minimum interval',selected.minimumIntervalMonths],['Max off-site hours',p.Max_Offsite_Hours],['Planning from',selected.planningFrom],['Planning to',selected.planningTo],['Recurring',p.Recurring],['Cycle',p['Obligation cycle']],['Complete by',p['Complete by']]];
@@ -1536,6 +2034,7 @@ close.onclick=function(){var dirty=pendingEdits.some(function(e){return String(e
 (function(){
 var open=document.getElementById('companyManagement20'),panel=document.getElementById('companyManagement20Panel'),close=document.getElementById('companyManagement20Close'),search=document.getElementById('companyManagement20Search'),filter=document.getElementById('companyManagement20Filter'),status=document.getElementById('companyManagement20Status'),rows=document.getElementById('companyManagement20Rows'),dossier=document.getElementById('companyManagement20Dossier'),name=document.getElementById('companyManagement20Name'),details=document.getElementById('companyManagement20Details');
 var companies=[],selected=null,tab='company',pending={},busy=false,companyCatalog=[],activeAuditors=[],saveError='',extensionTargetAuditId20='',extensionTargetCompanyUid20='';
+var incompleteAuditDrafts=new Set();
 function extCompanyFocus20(){var focused=!!extensionTargetAuditId20;panel.classList.toggle('ams-ext-focus20',focused);for(var node of [search.parentElement,document.getElementById('companyManagement20Table').parentElement]){if(node)node.style.display=focused?'none':''}var heading=panel.querySelector('h2');if(heading)heading.textContent=focused?'Audit extensions':'Companies';}
 function el(tag,value){var n=document.createElement(tag);if(value!==undefined)n.textContent=String(value??'');return n}
 function line(label,control){var wrap=el('div');wrap.style.cssText='display:grid;grid-template-columns:minmax(160px,230px) minmax(250px,1fr);gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid #f1f5f9';var title=el('label',label);wrap.append(title,control);details.appendChild(wrap);return wrap}
@@ -1558,30 +2057,129 @@ function companyMultiLocationMap(node,locations,selectedCode){var points=(locati
 function companyMap(){var holder=el('div');holder.style.cssText='min-width:0;width:100%;height:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box;display:flex;flex-direction:column;align-self:stretch';var title=el('strong','Locations · Maps');title.style.cssText='font-size:13px;line-height:18px';holder.appendChild(title);var locations=(selected.locations||[]).filter(function(x){return x.active});if(!locations.length){holder.appendChild(el('p','No active locations. Add or activate locations in the Locations tab.'));details.appendChild(holder);return}var list=el('div');list.style.cssText='display:grid;gap:8px;margin:10px 0';locations.forEach(function(x){var item=el('div');item.style.cssText='display:flex;gap:12px;align-items:center;justify-content:space-between;padding:7px;border:1px solid #e2e8f0;border-radius:5px';var text=el('span',(x.hq?'📍 HQ · ':'📍 ')+(x.name||x.code));item.appendChild(text);var address=[x.address,x.postalCode,x.city,x.country].filter(Boolean).join(', '),gps=x.gps||address;if(gps)item.appendChild(gpsLink(gps));else item.appendChild(el('span','Location missing'));list.appendChild(item)});holder.appendChild(list);
 var mapArea=el('div');mapArea.style.cssText='width:100%;flex:1 1 auto;min-height:380px;height:100%;border-radius:6px;overflow:hidden';holder.appendChild(mapArea);(document.getElementById('companyManagement20MapColumn')||details).appendChild(holder);requestAnimationFrame(function(){companyMultiLocationMap(mapArea,locations,locations.find(function(x){return x.hq})?.code)})}
 function saveBar(){var bar=el('div');bar.style.cssText='display:flex;align-items:center;gap:12px;margin:14px 0';var discard=el('button','Discard changes');discard.id='companyManagement20Discard';discard.type='button';discard.onclick=function(){pending={};saveError='';renderDossier()};var save=el('button','Save all');save.type='button';save.style.cssText='background:#2563eb;color:white;border:0;border-radius:6px;padding:9px 17px';save.onclick=saveAll;save.id='companyManagement20Save';var msg=el('span','All changes saved');msg.id='companyManagement20SaveStatus';bar.append(save,discard,msg);details.prepend(bar);refreshSave()}
-function refreshSave(){var btn=document.getElementById('companyManagement20Save'),msg=document.getElementById('companyManagement20SaveStatus');if(btn)btn.disabled=busy||!Object.keys(pending).length;var discard=document.getElementById('companyManagement20Discard');if(discard&&discard.textContent==='Discard changes')discard.disabled=busy||!Object.keys(pending).length;if(msg){msg.style.color=saveError?'#b91c1c':'';msg.textContent=busy?'Saving…':saveError|| (Object.keys(pending).length?Object.keys(pending).length+' unsaved changes':'All changes saved')}}
+function refreshSave(){
+ var count=Object.keys(pending).length,waiting=incompleteAuditDrafts.size>0;
+ var btn=document.getElementById('companyManagement20Save'),msg=document.getElementById('companyManagement20SaveStatus');
+ if(btn)btn.disabled=busy||waiting||!count;
+ var discard=document.getElementById('companyManagement20Discard');
+ if(discard&&discard.textContent==='Discard changes')discard.disabled=busy||!count&&!waiting;
+ if(msg){
+  msg.style.color=saveError?'#b91c1c':'';
+  msg.textContent=busy?'Saving…':saveError||(waiting?'Choose an audit and complete its planning window.':count?count+' unsaved changes':'All changes saved')
+ }
+}
+function certificationDateCell(scope){
+ var initial=scope.firstCertificationDate||'',cell=el('td');
+ if(!isManagerGrid20()||scope.unassigned){
+  cell.textContent=initial;return cell;
+ }
+ var key='certification:'+scope.scopeCode,input=el('input');
+ input.type='text';input.placeholder='yyyy-mm-dd';input.maxLength=10;
+ input.style.width='110px';input.setAttribute('aria-label','First certification date for '+scope.scopeCode);
+ input.value=pending[key]?.date??initial;
+ input.oninput=function(){
+  var date=input.value.trim();
+  if(date===initial)delete pending[key];
+  else pending[key]={scopeCode:scope.scopeCode,expected:initial,date:date};
+  refreshSave();
+ };
+ cell.append(input);return cell;
+}
 async function saveAll(){if(!selected||busy||!Object.keys(pending).length)return;if(String(actorRole).toLowerCase()==='auditor'){var auditorAllowed=new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Auditor comments','Preferred_Audit_Months','Audit planning limitations - days','Audit planning limitations - hours']);var notAllowed=Object.keys(pending).filter(function(k){return !auditorAllowed.has(k)});if(notAllowed.length){saveError='These changes require a Manager: '+notAllowed.join(', ');refreshSave();return}}saveError='';busy=true;refreshSave();var total=0;
 async function post(path,data){var response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}),result=await response.json();if(!response.ok||!result.ok)throw Error((result.error||'SAVE_FAILED')+(result.field?' · '+result.field:'')+(result.scopeCode?' · '+result.scopeCode:'')+(result.detail?' · '+result.detail:''));return result}
 try{
- var uid=selected.companyUid;
- for(var key of Object.keys(pending).filter(function(k){return k.startsWith('assign:')})){var item=pending[key],r=await post('/api/v1/manager/company-management/scopes/assign',{companyUid:uid,scopeCode:item.scopeCode});total+=1;delete pending[key]}
+ var uid=selected.companyUid,savedAudits=new Map();
+ for(var key of Object.keys(pending).filter(function(k){return k.startsWith('assign:')})){
+  var item=pending[key],result=await post('/api/v1/manager/company-management/scopes/assign',{companyUid:uid,...item});
+  if(result.auditId)savedAudits.set(item.scopeCode,item.destination==='NEW'?'Audit created':'Added to audit');
+  total+=1;delete pending[key]
+ }
  var scopeChanges=Object.keys(pending).filter(function(k){return k.startsWith('scope:')}).map(function(k){return pending[k]});
  if(scopeChanges.length){var sd=await post('/api/v1/manager/company-management/scopes/save',{companyUid:uid,changes:scopeChanges});total+=sd.updated;scopeChanges.forEach(function(x){delete pending['scope:'+x.scopeCode]})}
  for(var key of Object.keys(pending).filter(function(k){return k.startsWith('hours:')})){var item=pending[key],hd=await post('/api/v1/manager/company-management/scopes/hours',{companyUid:uid,scopeCode:item.scopeCode,hours:item.hours,expected:item.expected});total+=hd.updated;delete pending[key]}
  var companyChanges=Object.fromEntries(Object.entries(pending).filter(function(pair){return !pair[0].includes(':')}));
+ for(var key of Object.keys(pending).filter(function(k){return k.startsWith('certification:')})){
+  var certification=await post('/api/v1/manager/company-management/scopes/certification',{companyUid:uid,...pending[key]});
+  total+=certification.updated;delete pending[key];
+ }
  if(Object.keys(companyChanges).length){var cd=await post(String(actorRole).toLowerCase()==='auditor'?'/api/v1/auditor/company-management/save':'/api/v1/manager/company-management/save',{companyUid:uid,changes:companyChanges});total+=cd.updated;Object.keys(companyChanges).forEach(function(k){delete pending[k]})}
- await load(uid);saveError='';status.textContent='Saved '+total+' changes';
-}catch(e){saveError='Save blocked: '+e.message;status.textContent=saveError}finally{busy=false;refreshSave()}
+ if(savedAudits.size&&currentView==='open')await loadOpen();
+ await load(uid,savedAudits);saveError='';status.textContent='Saved '+total+' changes';
+}catch(e){var explanation={
+ 'ADD_ON_HISTORY_UNVERIFIED':'FireStore audit history cannot confirm this is the first assessment.',
+ 'ADD_ON_PARENT_CERTIFICATE_UNVERIFIED':'The planning window has no eligible date with a verified parent certificate.',
+ 'ADD_ON_FOLLOW_UP_REQUIRES_PARENT':'A completed add-on assessment exists. Add this audit to its parent visit.',
+ 'ADD_ON_PARENT_REQUIRED':'The current scope rule requires a joint parent visit.'
+ };saveError='Save blocked: '+(explanation[e.message]||e.message);status.textContent=saveError}finally{busy=false;refreshSave()}
 }
-function renderDossier(){if(!selected)return;if(String(actorRole).toLowerCase()==='auditor'&&tab==='governance')tab='company';document.querySelectorAll('[data-company-tab="governance"]').forEach(function(b){b.hidden=String(actorRole).toLowerCase()==='auditor'});if(Object.keys(pending).length){status.textContent='Save changes before navigating';return}dossier.hidden=false;name.textContent=selected.name;details.replaceChildren();pending={};
+function renderDossier(savedAudits){if(!selected)return;if(String(actorRole).toLowerCase()==='auditor'&&tab==='governance')tab='company';document.querySelectorAll('[data-company-tab="governance"]').forEach(function(b){b.hidden=String(actorRole).toLowerCase()==='auditor'});if(Object.keys(pending).length){status.textContent='Save changes before navigating';return}dossier.hidden=false;name.textContent=selected.name;details.replaceChildren();pending={};
+incompleteAuditDrafts.clear();
 if(tab==='company'){var layout=el('div');layout.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:12px;align-items:stretch';var fields=el('div');fields.id='companyManagement20Fields';var mapColumn=el('div');mapColumn.id='companyManagement20MapColumn';mapColumn.style.cssText='min-width:0;display:flex;align-self:stretch';layout.append(fields,mapColumn);details.appendChild(layout);var originalDetails=details;details=fields;plain('Company',selected.name);plain('Status',selected.status);field('Company number','Number',selected.companyNumber);field('Group','Group',selected.companyGroup);field('Region','Region',selected.region);field('Country','Country',selected.country);field('Contact person','Contactperson ',selected.contactPerson);field('Contact email','Contactperson e-mail',selected.contactEmail,'email');field('Contact phone','Contactperson phone',selected.contactPhone);languageField('Communication language',' Language communication',selected.communicationLanguage);field('Time zone','Time zone',selected.timeZone);field('Manager email','Manager_Email',selected.managerEmail,'email');field('General comments','Comments',selected.generalComments,'multiline');field('Auditor comments','Auditor comments',selected.auditorComments||'','multiline');details=originalDetails;companyMap()}
 if(tab==='scopes'){
  if(!extensionTargetAuditId20){
  var assigned=selected.scopes.filter(function(x){return x.active}),inactive=selected.scopes.filter(function(x){return !x.active});
  plain('Assigned active scopes',assigned.length+' of '+companyCatalog.length+' available');
- var toolbar=el('div');toolbar.style.cssText='display:flex;gap:10px;align-items:center;margin:10px 0';var showInactive=el('button','Show inactive company scopes');showInactive.type='button';toolbar.appendChild(showInactive);var addLabel=el('label','Add scope '),addSelect=el('select'),emptyScope=el('option','Select available scope…');emptyScope.value='';addSelect.appendChild(emptyScope);companyCatalog.filter(function(c){return c.active&&!c.archived&&!selected.scopes.some(function(x){return x.scopeCode===c.scopeCode})}).sort(function(a,b){return a.displayName.localeCompare(b.displayName)}).forEach(function(c){var o=el('option',c.displayName||c.scopeCode);o.value=c.scopeCode;addSelect.appendChild(o)});addSelect.onchange=function(){var code=addSelect.value;if(!code)return;var c=companyCatalog.find(function(x){return x.scopeCode===code});if(!c)return;pending['assign:'+code]={scopeCode:code};var row={scopeCode:code,active:false,defaultHours:c.defaultHours,currentVersion:c.currentVersion||'',companyHours:'',hoursSource:'SCOPE_DEFAULT',unassigned:true};selected.scopes.push(row);draw(showInactive.dataset.expanded==='yes');refreshSave();addSelect.value='';Array.from(addSelect.options).forEach(function(o){if(o.value===code)o.remove()})};addLabel.appendChild(addSelect);toolbar.appendChild(addLabel);details.appendChild(toolbar);
- var tbl=el('table');tbl.style.minWidth='700px';var head=el('thead'),hr=el('tr');['Scope','Active','Default hours','Custom hours','Effective hours','Version'].forEach(function(v){hr.appendChild(el('th',v))});head.appendChild(hr);tbl.appendChild(head);var body=el('tbody');tbl.appendChild(body);details.appendChild(tbl);
- function draw(includeInactive){body.replaceChildren();var list=selected.scopes.filter(function(x){return x.active||pending['assign:'+x.scopeCode]||pending['scope:'+x.scopeCode]?.active==='Yes'||includeInactive}).filter(function(x){return x.active||x.unassigned||companyCatalog.some(function(y){return y.scopeCode===x.scopeCode})});list.forEach(function(x){var tr=el('tr');tr.appendChild(el('td',x.scopeCode));var active=el('td'),selector=el('select');['Yes','No'].forEach(function(v){var option=el('option',v);option.value=v;selector.appendChild(option)});selector.value=pending['assign:'+x.scopeCode]||pending['scope:'+x.scopeCode]?(pending['assign:'+x.scopeCode]?'Yes':pending['scope:'+x.scopeCode].active):(x.active?'Yes':'No');selector.disabled=!x.unassigned&&!companyCatalog.some(function(c){return c.scopeCode===x.scopeCode&&c.active&&!c.archived});selector.onchange=function(){var value=selector.value;if(x.unassigned){if(value==='Yes')pending['assign:'+x.scopeCode]={scopeCode:x.scopeCode};else delete pending['assign:'+x.scopeCode]}else if(value===(x.active?'Yes':'No'))delete pending['scope:'+x.scopeCode];else pending['scope:'+x.scopeCode]={scopeCode:x.scopeCode,expected:x.active?'Yes':'No',active:value};if(value==='No')delete pending['hours:'+x.scopeCode];if(hoursInput){hoursInput.disabled=value!=='Yes';if(value==='No')hoursInput.value=x.hoursSource==='SCOPE_DEFAULT'?'':String(x.companyHours||'')}refreshSave()};active.appendChild(selector);tr.appendChild(active);tr.appendChild(el('td',x.defaultHours||'—'));var custom=el('td'),hoursInput=el('input');hoursInput.type='number';hoursInput.min='0.25';hoursInput.max='200';hoursInput.step='0.25';hoursInput.placeholder='Default';hoursInput.style.cssText='width:95px;padding:5px';hoursInput.value=pending['hours:'+x.scopeCode]?pending['hours:'+x.scopeCode].hours:(x.hoursSource==='SCOPE_DEFAULT'?'':x.companyHours||'');hoursInput.disabled=selector.value!=='Yes';hoursInput.title='Optional: leave blank to use the current scope default (unless a governed legacy override exists)';hoursInput.oninput=function(){var value=hoursInput.value,initial=x.hoursSource==='SCOPE_DEFAULT'?'':String(x.companyHours||'');if(value===initial)delete pending['hours:'+x.scopeCode];else if(value===''||Number(value)>=0.25&&Number(value)<=200&&Math.round(Number(value)*4)===Number(value)*4)pending['hours:'+x.scopeCode]={scopeCode:x.scopeCode,hours:value,expected:initial};else {status.textContent='Custom hours must be between 0.25 and 200';delete pending['hours:'+x.scopeCode]}refreshSave()};custom.appendChild(hoursInput);tr.appendChild(custom);tr.appendChild(el('td',pending['hours:'+x.scopeCode]?(pending['hours:'+x.scopeCode].hours||x.defaultHours||'—'):(x.companyHours||x.defaultHours||'—')));tr.appendChild(el('td',x.currentVersion||'—'));body.appendChild(tr)});if(!list.length){var tr=el('tr'),td=el('td','No '+(includeInactive?'assigned':'active')+' scopes');td.colSpan=6;tr.appendChild(td);body.appendChild(tr)}}
- draw(false);showInactive.onclick=function(){var expanded=showInactive.dataset.expanded!=='yes';showInactive.dataset.expanded=expanded?'yes':'no';showInactive.textContent=expanded?'Hide inactive company scopes':'Show inactive company scopes';draw(expanded)};
+ var toolbar=el('div');toolbar.style.cssText='display:flex;gap:10px;align-items:center;margin:10px 0';var showInactive=el('button','Show inactive company scopes');showInactive.type='button';toolbar.appendChild(showInactive);var addLabel=el('label','Add scope '),addSelect=el('select'),emptyScope=el('option','Select available scope…');emptyScope.value='';addSelect.appendChild(emptyScope);companyCatalog.filter(function(c){return c.active&&!c.archived&&!selected.scopes.some(function(x){return x.scopeCode===c.scopeCode})}).sort(function(a,b){return a.displayName.localeCompare(b.displayName)}).forEach(function(c){var o=el('option',c.displayName||c.scopeCode);o.value=c.scopeCode;addSelect.appendChild(o)});addSelect.onchange=function(){var code=addSelect.value;addSelect.value='';if(code){draftScopeCode=code;draw(showInactive.dataset.expanded==='yes')}};addLabel.appendChild(addSelect);toolbar.appendChild(addLabel);details.appendChild(toolbar);
+ var draftScopeCode='';
+ addLabel.hidden=!isManagerGrid20();
+ function auditScopeCodes(row){
+  var values=row.scopesText?String(row.scopesText).split(','):Array.isArray(row.scopes)?row.scopes:[];
+  return values.map(function(item){return String(typeof item==='string'?item:item.scopeCode||item.displayName||'').trim()}).filter(Boolean)
+ }
+ function addAuditControls(cell,scopeCode,open){
+  if(!isManagerGrid20())return;
+  var saved=savedAudits?.get(scopeCode);
+  if(saved){cell.append(' · ',el('span',saved));return}
+  var sameCompany=all.filter(function(row){return (row.companyUid||row.companyUID)===selected.companyUid&&row.auditId});
+  if(sameCompany.some(function(row){return auditScopeCodes(row).some(function(code){return code.toUpperCase()===scopeCode.toUpperCase()})})){
+   cell.append(' · Audit already in grid');return
+  }
+  var button=el('button','Add to audit');button.type='button';cell.append(' ',button);
+  button.onclick=function(){
+   button.hidden=true;
+   var form=el('div');form.style.cssText='display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px';
+   var current=pending['assign:'+scopeCode],destination=el('select'),from=el('input'),through=el('input');
+   from.type=through.type='date';
+   destination.setAttribute('aria-label','Audit destination for '+scopeCode);
+   var placeholder=el('option','Choose audit destination');placeholder.value='';destination.appendChild(placeholder);
+   var add=el('option','Create new audit');add.value='NEW';destination.appendChild(add);
+   sameCompany.filter(function(row){return row.statusKey==='PENDING_PLANNING'}).forEach(function(row){
+    var title=auditScopeCodes(row).join(' + ')||row.auditId;
+    var option=el('option','Add to '+title+' · '+(row.planningWindowFrom||'')+' → '+(row.planningWindowTo||''));
+    option.value='EXISTING:'+row.auditId;
+    option.dataset.from=row.planningWindowFrom||'';option.dataset.through=row.planningWindowTo||'';
+    destination.appendChild(option)
+   });
+   var fromLabel=el('label','From '),throughLabel=el('label','Through ');
+   fromLabel.appendChild(from);throughLabel.appendChild(through);
+   if(current){destination.value=current.destination==='NEW'?'NEW':'EXISTING:'+current.sourceAuditId;from.value=current.windowFrom;through.value=current.windowThrough}
+   var dismiss=el('button','Cancel');
+   dismiss.type='button';
+   dismiss.onclick=function(){
+    delete pending['assign:'+scopeCode];incompleteAuditDrafts.delete(scopeCode);form.remove();button.hidden=false;refreshSave()
+   };
+   function updateDraft(){
+    var target=destination.value,newAudit=target==='NEW',source=newAudit?sameCompany[0]?.auditId:target.slice('EXISTING:'.length);
+    if(!target||!source||!from.value||!through.value||from.value>through.value){
+     delete pending['assign:'+scopeCode];incompleteAuditDrafts.add(scopeCode);refreshSave();return
+    }
+    pending['assign:'+scopeCode]={scopeCode:scopeCode,destination:newAudit?'NEW':'EXISTING',
+     sourceAuditId:source,windowFrom:from.value,windowThrough:through.value};
+    incompleteAuditDrafts.delete(scopeCode);refreshSave()
+   }
+   destination.onchange=function(){
+    var option=destination.selectedOptions[0];
+    from.value=option?.dataset.from||'';through.value=option?.dataset.through||'';
+    updateDraft()
+   };
+   from.oninput=through.oninput=updateDraft;
+   form.append(destination,fromLabel,throughLabel,dismiss);cell.appendChild(form);updateDraft()
+  };
+  if(open||pending['assign:'+scopeCode])button.click()
+ }
+ var tbl=el('table');tbl.style.minWidth='700px';var head=el('thead'),hr=el('tr');['Scope','Active','Default hours','Custom hours','Effective hours','Version','First certification date'].forEach(function(v){hr.appendChild(el('th',v))});head.appendChild(hr);tbl.appendChild(head);var body=el('tbody');tbl.appendChild(body);details.appendChild(tbl);
+ function draw(includeInactive){body.replaceChildren();var list=selected.scopes.filter(function(x){return x.active||pending['assign:'+x.scopeCode]||pending['scope:'+x.scopeCode]?.active==='Yes'||includeInactive}).filter(function(x){return x.active||x.unassigned||companyCatalog.some(function(y){return y.scopeCode===x.scopeCode})});list.forEach(function(x){var tr=el('tr');tr.appendChild(el('td',x.scopeCode));var active=el('td'),selector=el('select');['Yes','No'].forEach(function(v){var option=el('option',v);option.value=v;selector.appendChild(option)});selector.value=pending['assign:'+x.scopeCode]||pending['scope:'+x.scopeCode]?(pending['assign:'+x.scopeCode]?'Yes':pending['scope:'+x.scopeCode].active):(x.active?'Yes':'No');selector.disabled=!x.unassigned&&!companyCatalog.some(function(c){return c.scopeCode===x.scopeCode&&c.active&&!c.archived});selector.onchange=function(){var value=selector.value;if(x.unassigned){if(value==='Yes')pending['assign:'+x.scopeCode]={scopeCode:x.scopeCode};else delete pending['assign:'+x.scopeCode]}else if(value===(x.active?'Yes':'No'))delete pending['scope:'+x.scopeCode];else pending['scope:'+x.scopeCode]={scopeCode:x.scopeCode,expected:x.active?'Yes':'No',active:value};if(value==='No')delete pending['hours:'+x.scopeCode];if(hoursInput){hoursInput.disabled=value!=='Yes';if(value==='No')hoursInput.value=x.hoursSource==='SCOPE_DEFAULT'?'':String(x.companyHours||'')}refreshSave()};active.appendChild(selector);tr.appendChild(active);tr.appendChild(el('td',x.defaultHours||'—'));var custom=el('td'),hoursInput=el('input');hoursInput.type='number';hoursInput.min='0.25';hoursInput.max='200';hoursInput.step='0.25';hoursInput.placeholder='Default';hoursInput.style.cssText='width:95px;padding:5px';hoursInput.value=pending['hours:'+x.scopeCode]?pending['hours:'+x.scopeCode].hours:(x.hoursSource==='SCOPE_DEFAULT'?'':x.companyHours||'');hoursInput.disabled=selector.value!=='Yes';hoursInput.title='Optional: leave blank to use the current scope default (unless a governed legacy override exists)';hoursInput.oninput=function(){var value=hoursInput.value,initial=x.hoursSource==='SCOPE_DEFAULT'?'':String(x.companyHours||'');if(value===initial)delete pending['hours:'+x.scopeCode];else if(value===''||Number(value)>=0.25&&Number(value)<=200&&Math.round(Number(value)*4)===Number(value)*4)pending['hours:'+x.scopeCode]={scopeCode:x.scopeCode,hours:value,expected:initial};else {status.textContent='Custom hours must be between 0.25 and 200';delete pending['hours:'+x.scopeCode]}refreshSave()};custom.appendChild(hoursInput);tr.appendChild(custom);tr.appendChild(el('td',pending['hours:'+x.scopeCode]?(pending['hours:'+x.scopeCode].hours||x.defaultHours||'—'):(x.companyHours||x.defaultHours||'—')));var version=el('td',x.currentVersion||'—');if(x.active)addAuditControls(version,x.scopeCode,false);tr.appendChild(version);tr.appendChild(certificationDateCell(x));body.appendChild(tr)});if(draftScopeCode){var draft=el('tr'),scope=companyCatalog.find(function(item){return item.scopeCode===draftScopeCode});draft.append(el('td',draftScopeCode),el('td','New'),el('td',scope?.defaultHours||'—'),el('td','—'),el('td',scope?.defaultHours||'—'));var action=el('td',scope?.currentVersion||'—');addAuditControls(action,draftScopeCode,true);draft.append(action,el('td'));body.appendChild(draft)}if(!list.length&&!draftScopeCode){var tr=el('tr'),td=el('td','No '+(includeInactive?'assigned':'active')+' scopes');td.colSpan=7;tr.appendChild(td);body.appendChild(tr)}}
+ draw(false);showInactive.onclick=function(){var expanded=showInactive.dataset.expanded!=='yes';showInactive.dataset.expanded=expanded?'yes':'no';showInactive.textContent=expanded?'Hide inactive company scopes':'Show inactive company scopes';incompleteAuditDrafts.clear();draw(expanded);refreshSave()};
  }
  var extSection=el('section');extSection.dataset.extensionAuditScopes='yes';extSection.style.cssText='margin-top:8px;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;scroll-margin-top:10px';
  var extHeading=el('h3','Audit obligations — extensions');extSection.appendChild(extHeading);
@@ -1670,8 +2268,8 @@ if(tab==='scopes'){
   cols.forEach(function(v,i){var td=el('td',String(v||'—'));td.style.cssText='padding:9px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere;white-space:normal;vertical-align:middle';if(i===0){td.style.fontWeight='650';td.title='Obligation '+String(o.obligationId||'')}tr.appendChild(td)});
   var actions=el('td');actions.style.cssText='padding:9px;border-bottom:1px solid #e2e8f0;vertical-align:middle;white-space:nowrap';
   var command=o.canUndo===true?'undo':'apply',eligible=command==='undo'?o.canUndo===true:o.canApply===true,canShow=o.extensionApplied||Number(o.extensionMonths)>0;
-  if(eligible){var button=el('button',command==='undo'?'Undo':'EXT');button.type='button';button.title=command==='undo'?'Undo this scope extension':'Apply extension for this scope';button.onclick=function(){extAction(o,command,button)};actions.appendChild(button)}
-  else if(canShow){var button=el('button',o.extensionApplied?'Undo':'EXT');button.type='button';button.disabled=true;button.title=allowed?'Scope action is ineligible; check status, provenance and revision':'Unavailable until verified Model C migration and writer fencing';button.setAttribute('aria-label',(o.extensionApplied?'Undo':'EXT')+' unavailable: '+button.title);actions.appendChild(button)}
+  if(eligible){var group=(o.affectedScopes||[]).length>1;var button=el('button',group?(command==='undo'?'Undo group':'EXT group'):(command==='undo'?'Undo':'EXT'));button.type='button';button.title=(command==='undo'?'Undo extension for ':'Apply extension for ')+(group?o.affectedScopes.join(' + '):o.scopeCode);button.onclick=function(){extAction(o,command,button)};actions.appendChild(button)}
+  else if(canShow){var button=el('button',o.extensionApplied?'Undo':'EXT');button.type='button';button.disabled=true;button.title=o.ineligibleReason||(allowed?'Scope action is ineligible; check status, provenance and revision':'Unavailable until verified Model C migration and writer fencing');button.setAttribute('aria-label',(o.extensionApplied?'Undo':'EXT')+' unavailable: '+button.title);actions.appendChild(button)}
   else actions.textContent='—';
   tr.appendChild(actions);table.appendChild(tr);
  });
@@ -1679,7 +2277,7 @@ if(tab==='scopes'){
 }
 async function loadExtObligations(){
   if(!extCurrent())return;
-  var response=await fetch('/api/v1/manager/company-management/extension-obligations?companyUid='+encodeURIComponent(extSelectedUid),{credentials:'same-origin'});
+  var response=await fetch('/api/v1/manager/company-management/extension-obligations?companyUid='+encodeURIComponent(extSelectedUid)+(extTargetAuditId?'&auditId='+encodeURIComponent(extTargetAuditId):''),{credentials:'same-origin'});
   if(!response.ok)throw Error('HTTP '+response.status);
   var data=await response.json();
   showExtObligations(data);
@@ -1712,6 +2310,9 @@ if(tab==='locations'){
  renderLocation();
 }
 if(tab==='planning'){
+ if(devPlanningPortal20&&String(actorRole).toLowerCase()==='manager'){
+  details.append(scopeConstraintEditor20('criticalMonths',selected.companyUid),scopeConstraintEditor20('criticalPeriod',selected.companyUid));
+ }
  var monthNames=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'],original=selected.preferredAuditMonths||'',current=new Set(original.split(',').map(function(x){return x.trim()}).filter(Boolean));
  var monthBox=el('div');monthBox.style.cssText='display:grid;grid-template-columns:repeat(6,minmax(55px,1fr));gap:7px;max-width:550px';
  monthNames.forEach(function(m){var label=el('label'),cb=el('input');cb.type='checkbox';cb.checked=current.has(m);cb.onchange=function(){if(cb.disabled)return;if(cb.checked)current.add(m);else current.delete(m);var value=monthNames.filter(function(n){return current.has(n)}).join(',');if(value===original)delete pending.Preferred_Audit_Months;else pending.Preferred_Audit_Months={expected:original,value:value};refreshSave()};label.append(cb,document.createTextNode(' '+m));monthBox.appendChild(label)});line('Preferred audit months',monthBox);
@@ -1722,10 +2323,16 @@ if(tab==='planning'){
  var slots=[];for(var minute=480;minute<=1080;minute+=15)slots.push(String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0'));
  function options(input,values,existing){input.replaceChildren();var blank=el('option','—');blank.value='';input.appendChild(blank);values.forEach(function(v){var o=el('option',v);o.value=v;input.appendChild(o)});if(existing&&!values.includes(existing)){var legacy=el('option',existing+' (existing)');legacy.value=existing;input.appendChild(legacy)}input.style.cssText='padding:6px;font-size:13px;max-width:110px'}
  options(start,slots.slice(0,-1),match&&match[1]);start.value=match?match[1]:'';
- function endOptions(){var before=end.value,minimum=start.value;var available=slots.filter(function(v){return !minimum||v>minimum});options(end,available,match&&match[2]);if(before&&available.includes(before))end.value=before;else if(minimum&&before&&before<=minimum)end.value=available[0]||'';else if(!before&&minimum)end.value=available[0]||'';else end.value=before&&Array.from(end.options).some(function(o){return o.value===before})?before:''}
- endOptions();if(match&&match[2]&&!start.value)end.value=match[2];
+ function endOptions(previousEnd){
+  var minimum=start.value;
+  var available=slots.filter(function(value){return !minimum||value>minimum});
+  var validPreviousEnd=previousEnd&&(!minimum||previousEnd>minimum)?previousEnd:'';
+  options(end,available,validPreviousEnd);
+  end.value=validPreviousEnd||(minimum?available[0]||'':'');
+ }
+ endOptions(match?match[2]:'');
  function hoursChanged(){var value=start.value&&end.value?start.value+'-'+end.value:'';if(start.value&&!end.value||!start.value&&end.value||start.value&&end.value&&start.value>=end.value){hoursError.textContent='Select valid start and end times';delete pending['Audit planning limitations - hours'];refreshSave();return}hoursError.textContent='';if(value===hoursOriginal)delete pending['Audit planning limitations - hours'];else pending['Audit planning limitations - hours']={expected:hoursOriginal,value:value};refreshSave()}
- start.onchange=function(){endOptions();hoursChanged()};end.onchange=hoursChanged;
+ start.onchange=function(){endOptions(end.value);hoursChanged()};end.onchange=hoursChanged;
  var hoursError=el('span');hoursError.style.color='#b91c1c';hoursWrap.append(start,document.createTextNode('to'),end,hoursError);
  var rowHours=line('Available audit hours ⓘ',hoursWrap);rowHours.title='Select the hours in which the company CAN receive audits. End time is always later than start time.';rowHours.querySelector('label').title=rowHours.title;
 }
@@ -1752,8 +2359,38 @@ if(!extensionTargetAuditId20)saveBar();if(String(actorRole).toLowerCase()==='aud
  var st=document.getElementById('companyManagement20SaveStatus');if(st)st.textContent=tab==='company'?'Contact details and Auditor comments save directly':tab==='planning'?'Unavailable weekdays and available hours save directly':'Read-only · structural updates require Manager approval';var saveControl=document.getElementById('companyManagement20Save'),discardControl=document.getElementById('companyManagement20Discard');if(saveControl)saveControl.hidden=tab!=='company'&&tab!=='planning';if(discardControl)discardControl.hidden=tab!=='company'&&tab!=='planning';
 }}
 function render(){var q=extensionTargetCompanyUid20?'':search.value.trim().toLowerCase(),mode=extensionTargetCompanyUid20?'all':filter.value;rows.replaceChildren();var shown=companies.filter(function(c){return(!extensionTargetCompanyUid20||String(c.companyUid||'').trim()===extensionTargetCompanyUid20)&&(!q||[c.name,c.region,c.country,...c.scopes.map(function(x){return x.scopeCode})].join(' ').toLowerCase().includes(q))&&(mode==='all'||mode==='active'&&c.status.toLowerCase()==='active'||mode==='attention'&&c.warnings.length>0)});shown.forEach(function(c){var tr=el('tr');[c.name,c.scopes.filter(function(x){return x.active}).map(function(x){return x.scopeCode}).join(', '),c.region,c.activeLocationCount,c.status].forEach(function(value,i){var td=el('td');if(i===0){var btn=el('button',value);btn.type='button';btn.className='company-name-link';btn.onclick=function(){if(Object.keys(pending).length){status.textContent='Save changes before switching company';return}selected=c;tab='company';renderDossier();dossier.scrollIntoView({block:'nearest',behavior:'smooth'})};td.appendChild(btn)}else {td.textContent=String(value);if(i===1)td.style.cssText='white-space:normal;overflow-wrap:anywhere;line-height:1.4';if(i===3||i===4)td.style.textAlign='center'}if(i===0&&c.warnings.length){var indicator=el('span',' ⚠');indicator.title=c.warnings.join(', ');indicator.style.color='#b45309';td.appendChild(indicator)}td.style.overflowWrap='anywhere';tr.appendChild(td)});rows.appendChild(tr)});status.textContent=extensionTargetCompanyUid20?'':shown.length+' / '+companies.length+' companies'}
-async function load(uid){var response=await fetch(String(actorRole).toLowerCase()==='auditor'?'/api/v1/auditor/company-management':'/api/v1/manager/company-management',{credentials:'same-origin'}),result=await response.json();if(!response.ok||!result.ok)throw Error(result.detail||result.error||'COMPANY_READ_FAILED');companies=result.companies||[];companyCatalog=result.scopeCatalog||[];activeAuditors=result.activeAuditors||[];if(uid){selected=companies.find(function(x){return x.companyUid===uid})||null;if(selected)renderDossier()}render()}
+async function load(uid,savedAudits){var response=await fetch(String(actorRole).toLowerCase()==='auditor'?'/api/v1/auditor/company-management':'/api/v1/manager/company-management',{credentials:'same-origin'}),result=await response.json();if(!response.ok||!result.ok)throw Error(result.detail||result.error||'COMPANY_READ_FAILED');companies=result.companies||[];companyCatalog=result.scopeCatalog||[];activeAuditors=result.activeAuditors||[];if(uid){selected=companies.find(function(x){return x.companyUid===uid})||null;if(selected)renderDossier(savedAudits)}render()}
 open.onclick=function(){if(!['manager','auditor'].includes(String(actorRole).toLowerCase()))return;extensionTargetCompanyUid20='';extensionTargetAuditId20='';extCompanyFocus20();document.getElementById('scopeManagement20Panel').hidden=true;panel.hidden=false;load().catch(function(e){status.textContent=e.message})};
+window.addEventListener('ams:open-planning-evidence',async function(event){
+ if(!devPlanningPortal20||String(actorRole).toLowerCase()!=='manager')return;
+ panel.hidden=false;tab='planning';
+ try{
+  await load(event.detail);
+  if(!selected){status.textContent='Company not found';return;}
+  dossier.scrollIntoView({block:'start'});
+ }catch(error){status.textContent=error.message;}
+});
+window.addEventListener('ams:open-certificate-company',async function(event){
+ var row=event.detail,uid=row.certificateCompanyUid;
+ if(!isManagerGrid20())return;
+ panel.hidden=false;
+ if(Object.keys(pending).length){status.textContent='Save Company changes before switching company';return}
+ if(!uid){status.textContent='The selected audit has no verified company identity.';return}
+ extensionTargetAuditId20='';extensionTargetCompanyUid20='';extCompanyFocus20();
+ document.getElementById('scopeManagement20Panel').hidden=true;
+ try{
+  await load();
+  var matches=companies.filter(function(company){return company.companyUid===uid});
+  if(matches.length!==1)throw Error('Company not found');
+  selected=matches[0];tab='scopes';renderDossier();
+  dossier.scrollIntoView({block:'start'});
+  openCertificateDecision20(row);
+ }catch(error){status.textContent=error.message}
+});
+window.addEventListener('ams:refresh-certificate-company',function(event){
+ if(!panel.hidden&&selected?.companyUid===event.detail)
+  load(event.detail).catch(function(error){status.textContent=error.message});
+});
 window.addEventListener('ams:open-company-scopes',async function(event){
  if(String(actorRole).toLowerCase()!=='manager')return;
  var d=event.detail||{},uid=String(d.companyUid||'').trim(),companyName=String(d.companyName||'').trim(),auditId=String(d.auditId||'').trim();
@@ -1838,7 +2475,7 @@ function showAuditor(a,initialPage='Profile'){
  const actions=el('div'),save=el('button','Save all'),discard=el('button','Discard changes'),feedback=el('span','All changes saved');
  actions.style.cssText='display:flex;align-items:center;gap:10px;margin:10px 0';feedback.setAttribute('role','status');save.type='button';discard.type='button';actions.append(save,discard,feedback);
  const tabs=el('div');tabs.style.cssText='display:flex;gap:8px;margin:12px 0';
- const content=el('div');dossier.append(tabs,actions,content);const transferSection=el('div');transferSection.style.cssText='margin-top:18px;border-top:1px solid #ddd;padding-top:12px';content.after(transferSection);transferSection.hidden=true;if(a.qualificationConflictCount){const transfers=el('details');transfers.style.cssText='padding:8px 0';const summary=el('summary','⚠ '+a.qualificationConflictCount+' qualification conflict(s) · Review and transfer audits');summary.style.cssText='cursor:pointer;font-weight:600;color:#b91c1c;padding:8px 0';transfers.appendChild(summary);transfers.appendChild(el('p','Choose a qualified colleague per audit. Availability is not confirmed.'));(a.qualificationConflicts||[]).forEach(item=>{if(!item.auditId)return;const line=el('div');line.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:7px 0';const auditLabel=el('span','Loading company and scope… · '+item.status);line.appendChild(auditLabel);const choice=el('select');choice.appendChild(new Option('Select qualified colleague',''));choice.disabled=true;fetch('/api/v1/manager/auditor-management/audit/transfer-candidates?auditId='+encodeURIComponent(item.auditId)+'&fromEmail='+encodeURIComponent(a.email),{credentials:'same-origin'}).then(async response=>{const data=await auditorJson(response);if(!response.ok||!data.ok)throw Error(data.error||'CANDIDATE_CHECK_FAILED');auditLabel.textContent=data.company+' · '+data.scopes.join(', ')+' · '+item.status;choice.replaceChildren(new Option(data.eligible.length?'Select eligible colleague':'No eligible colleagues',''));data.eligible.forEach(x=>choice.appendChild(new Option(x.name+' ('+x.email+')'+(x.planningWarnings?.length?' ⚠ date restriction':''),x.email)));const warning=el('span');warning.style.cssText='color:#b45309;font-size:12px';line.appendChild(warning);const updateWarning=()=>{const selected=data.eligible.find(x=>x.email===choice.value);warning.textContent=selected?.planningWarnings?.length?'⚠ Audit date invalid: not before '+selected.planningWarnings.map(x=>x.replace('MIN_INTERVAL_HARD_BLOCK_','')).join(', ')+'. Transfer allowed after explicit confirmation; audit date must be corrected before approval.':'';transfer.disabled=!selected};choice.onchange=updateWarning;choice.disabled=!data.eligible.length;transfer.disabled=true;choice.title=auditorExcludedSummary(data.excluded);const excluded=(data.excluded||[]).filter(x=>x.name==='David Pastor'||x.email==='david@agriqa.es');if(excluded.length){const reason=el('span','David Pastor unavailable: '+auditorExcludedSummary(excluded));reason.style.cssText='color:#b91c1c;font-size:12px';line.appendChild(reason)}}).catch(e=>{auditLabel.textContent='Candidate check unavailable: '+e.message;choice.disabled=true;transfer.disabled=true});line.appendChild(choice);const transfer=el('button','Transfer → Pending Planning');transfer.type='button';transfer.disabled=true;line.appendChild(transfer);transfer.onclick=async()=>{if(!choice.value)return;if(!window.confirm('Transfer '+auditorAuditLabel(item)+' to '+choice.value+'? Existing date is retained. Availability is NOT confirmed. If the audit date violates the minimum interval, it must be corrected before approval. The colleague must approve or Cancel.'))return;transfer.disabled=true;try{const response=await fetch('/api/v1/manager/auditor-management/audit/transfer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({auditId:item.auditId,fromEmail:a.email,toEmail:choice.value,expectedStatus:item.status,acknowledgeDateRestriction:true,reason:'Qualification conflict reassignment'})});const result=await auditorJson(response);if(!response.ok||!result.ok){if(result.error==='TRANSFER_STALE_STATUS'){const rr=await fetch('/api/v1/manager/auditor-management',{credentials:'same-origin'}),fresh=await auditorJson(rr);if(rr.ok&&fresh.ok){auditors=fresh.rows||[];scopeCatalog=fresh.scopeCatalog||[];render();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications')}throw Error('Audit status changed to '+(result.current||'another status')+'. List refreshed; review before retrying.')}throw Error(result.error||'TRANSFER_FAILED')}const rr=await fetch('/api/v1/manager/auditor-management',{credentials:'same-origin'}),data=await auditorJson(rr);if(!rr.ok||!data.ok)throw Error('TRANSFER_REFRESH_FAILED');auditors=data.rows||[];scopeCatalog=data.scopeCatalog||[];render();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications');const st=document.querySelector('#auditorManagement20Dossier [role=status]');if(st)st.textContent='Transferred · Pending Planning · availability unverified'}catch(e){transfer.disabled=false;window.alert('Transfer not confirmed: '+e.message)}};transfers.appendChild(line)});transferSection.appendChild(transfers)}
+ const content=el('div');dossier.append(tabs,actions,content);const transferSection=el('div');transferSection.style.cssText='margin-top:18px;border-top:1px solid #ddd;padding-top:12px';content.after(transferSection);transferSection.hidden=true;if(a.qualificationConflictCount){const transfers=el('details');transfers.style.cssText='padding:8px 0';const summary=el('summary','⚠ '+a.qualificationConflictCount+' qualification conflict(s) · Review and transfer audits');summary.style.cssText='cursor:pointer;font-weight:600;color:#b91c1c;padding:8px 0';transfers.appendChild(summary);transfers.appendChild(el('p','Choose a qualified colleague per audit. Availability is not confirmed.'));(a.qualificationConflicts||[]).forEach(item=>{if(!item.auditId)return;const line=el('div');line.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:7px 0';const auditLabel=el('span','Loading company and scope… · '+item.status);line.appendChild(auditLabel);const choice=el('select');choice.appendChild(new Option('Select qualified colleague',''));choice.disabled=true;let transferCandidates;fetch(transferCandidatesUrl20(item.auditId,a),{credentials:'same-origin'}).then(async response=>{const data=await auditorJson(response);if(!response.ok||!data.ok)throw Error(data.error||'CANDIDATE_CHECK_FAILED');transferCandidates=data;auditLabel.textContent=data.company+' · '+data.scopes.join(', ')+' · '+item.status;choice.replaceChildren(new Option(data.eligible.length?'Select eligible colleague':'No eligible colleagues',''));data.eligible.forEach(x=>choice.appendChild(new Option(x.name+' ('+x.email+')'+(x.planningWarnings?.length?' ⚠ date restriction':''),x.email)));const warning=el('span');warning.style.cssText='color:#b45309;font-size:12px';line.appendChild(warning);const updateWarning=()=>{const selected=data.eligible.find(x=>x.email===choice.value);warning.textContent=selected?.planningWarnings?.length?'⚠ Audit date invalid: not before '+selected.planningWarnings.map(x=>x.replace('MIN_INTERVAL_HARD_BLOCK_','')).join(', ')+'. Transfer allowed after explicit confirmation; audit date must be corrected before approval.':'';transfer.disabled=!selected};choice.onchange=updateWarning;choice.disabled=!data.eligible.length;transfer.disabled=true;choice.title=auditorExcludedSummary(data.excluded);const excluded=(data.excluded||[]).filter(x=>x.name==='David Pastor'||x.email==='david@agriqa.es');if(excluded.length){const reason=el('span','David Pastor unavailable: '+auditorExcludedSummary(excluded));reason.style.cssText='color:#b91c1c;font-size:12px';line.appendChild(reason)}}).catch(e=>{auditLabel.textContent='Candidate check unavailable: '+e.message;choice.disabled=true;transfer.disabled=true});line.appendChild(choice);const transfer=el('button','Transfer → Pending Planning');transfer.type='button';transfer.disabled=true;line.appendChild(transfer);transfer.onclick=async()=>{if(!choice.value)return;if(!window.confirm('Transfer '+auditorAuditLabel(item)+' to '+choice.value+'? The current booking is released. Plan the audit again for the selected auditor.'))return;transfer.disabled=true;try{const response=await fetch('/api/v1/manager/auditor-management/audit/transfer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(transferRequest20(item,a,choice.value,transferCandidates,'Qualification conflict reassignment'))});const result=await auditorJson(response);if(!response.ok||!result.ok){if(result.error==='TRANSFER_STALE_STATUS'){const rr=await fetch('/api/v1/manager/auditor-management',{credentials:'same-origin'}),fresh=await auditorJson(rr);if(rr.ok&&fresh.ok){auditors=fresh.rows||[];scopeCatalog=fresh.scopeCatalog||[];render();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications')}throw Error('Audit status changed to '+(result.current||'another status')+'. List refreshed; review before retrying.')}throw Error(result.error||'TRANSFER_FAILED')}const rr=await fetch('/api/v1/manager/auditor-management',{credentials:'same-origin'}),data=await auditorJson(rr);if(!rr.ok||!data.ok)throw Error('TRANSFER_REFRESH_FAILED');auditors=data.rows||[];scopeCatalog=data.scopeCatalog||[];render();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications');const st=document.querySelector('#auditorManagement20Dossier [role=status]');if(st)st.textContent='Transferred · Pending Planning · availability unverified'}catch(e){transfer.disabled=false;window.alert('Transfer not confirmed: '+e.message)}};transfers.appendChild(line)});transferSection.appendChild(transfers)}
  function refresh(){save.disabled=saving||!Object.keys(pending).length;discard.disabled=saving||!Object.keys(pending).length;if(!saving)feedback.textContent=Object.keys(pending).length?Object.keys(pending).length+' unsaved changes':'All changes saved'}
  function stage(key,original,value){if(value===String(original??''))delete pending[key];else pending[key]={expected:String(original??''),value};refresh()}
  function row(label,value){const line=el('div');line.style.cssText='display:grid;grid-template-columns:minmax(140px,220px) minmax(240px,1fr);gap:12px;padding:7px 0;border-bottom:1px solid #edf0f4';line.append(el('strong',label),el('span',value||'—'));content.appendChild(line)}
@@ -1872,7 +2509,7 @@ function showAuditor(a,initialPage='Profile'){
  try{const res=await fetch('/api/v1/manager/auditor-management/qualification-impact?email='+encodeURIComponent(a.email)+'&scopeCode='+encodeURIComponent(sc.code),{credentials:'same-origin'}),data=await auditorJson(res);
  if(!res.ok||!data.ok)throw Error(data.error||'IMPACT_READ_FAILED');
  out.replaceChildren();const title=el('strong',data.impactedCount+' open assigned/preassigned audits affected · '+data.acceptedCount+' Ready');if(data.acceptedCount)title.style.color='#b91c1c';out.appendChild(title);
- (data.impacted||[]).forEach(item=>{const line=el('div',[item.company,displayStatus(item.status),item.datePlanned||'Date not set',item.assigned?'Assigned':'Preassigned'].join(' · '));line.style.padding='3px 0';out.appendChild(line);if(item.auditId){const transferRow=el('div');transferRow.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0 12px 12px';const choice=el('select');choice.appendChild(new Option('Checking eligible colleagues…',''));choice.disabled=true;const transfer=el('button','Transfer → Pending Planning');transfer.type='button';transfer.disabled=true;const note=el('span');note.style.cssText='font-size:13px;color:inherit;white-space:pre-line;line-height:1.5;max-width:700px';transferRow.append(choice,transfer,note);out.appendChild(transferRow);let eligible=[];fetch('/api/v1/manager/auditor-management/audit/transfer-candidates?auditId='+encodeURIComponent(item.auditId)+'&fromEmail='+encodeURIComponent(a.email),{credentials:'same-origin'}).then(async response=>{const data=await auditorJson(response);if(!response.ok||!data.ok)throw Error(data.error||'CANDIDATE_CHECK_FAILED');eligible=data.eligible||[];line.textContent=[data.company,(data.scopes||[]).join(', '),displayStatus(item.status),item.datePlanned||'Date not set',item.assigned?'Assigned':'Preassigned'].join(' · ');choice.replaceChildren(new Option(eligible.length?'Select qualified colleague':'No eligible colleagues',''));eligible.forEach(x=>choice.appendChild(new Option(x.name+' ('+x.email+')',x.email)));choice.disabled=!eligible.length;if(!item.datePlanned){note.textContent='No audit date set: eligibility must be rechecked when the audit is scheduled.'}if(!eligible.length){const excluded=data.excluded||[];note.textContent=excluded.length?'No eligible colleagues:\n'+auditorExcludedSummary(excluded):'No other active qualified auditors found';note.style.cssText='display:block;flex-basis:100%;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;max-width:none'}choice.onchange=()=>{transfer.disabled=!choice.value;const selected=eligible.find(x=>x.email===choice.value);note.textContent=selected?.planningWarnings?.length?'Date restriction: review required before approval':(!item.datePlanned&&selected?'Eligibility provisional — recheck when audit date is set':'')}}).catch(e=>{choice.replaceChildren(new Option('Candidate check failed',''));note.textContent=e.message});transfer.onclick=async()=>{if(!choice.value||!window.confirm('Transfer '+auditorAuditLabel(item)+' to '+choice.value+'? Planning must be saved again. Availability is NOT confirmed.'))return;transfer.disabled=true;try{const response=await fetch('/api/v1/manager/auditor-management/audit/transfer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({auditId:item.auditId,fromEmail:a.email,toEmail:choice.value,expectedStatus:item.status,acknowledgeDateRestriction:true,reason:'Qualification withdrawal reassignment'})});const result=await auditorJson(response);if(!response.ok||!result.ok)throw Error(result.error||'TRANSFER_FAILED');const rr=await fetch('/api/v1/manager/auditor-management',{credentials:'same-origin'}),fresh=await auditorJson(rr);if(!rr.ok||!fresh.ok)throw Error('TRANSFER_SUCCEEDED_REFRESH_FAILED');auditors=fresh.rows||[];scopeCatalog=fresh.scopeCatalog||[];render();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications');const status=document.querySelector('#auditorManagement20Dossier [role=status]');if(status)status.textContent='Audit transferred to '+choice.value+' · planning required before approval'}catch(e){note.textContent='Transfer not confirmed: '+e.message;transfer.disabled=false}}}});
+ (data.impacted||[]).forEach(item=>{const line=el('div',[item.company,displayStatus(item.status),item.datePlanned||'Date not set',item.assigned?'Assigned':'Preassigned'].join(' · '));line.style.padding='3px 0';out.appendChild(line);if(item.auditId){const transferRow=el('div');transferRow.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0 12px 12px';const choice=el('select');choice.appendChild(new Option('Checking eligible colleagues…',''));choice.disabled=true;const transfer=el('button','Transfer → Pending Planning');transfer.type='button';transfer.disabled=true;const note=el('span');note.style.cssText='font-size:13px;color:inherit;white-space:pre-line;line-height:1.5;max-width:700px';transferRow.append(choice,transfer,note);out.appendChild(transferRow);let eligible=[],transferCandidates;fetch(transferCandidatesUrl20(item.auditId,a),{credentials:'same-origin'}).then(async response=>{const data=await auditorJson(response);if(!response.ok||!data.ok)throw Error(data.error||'CANDIDATE_CHECK_FAILED');transferCandidates=data;eligible=data.eligible||[];line.textContent=[data.company,(data.scopes||[]).join(', '),displayStatus(item.status),item.datePlanned||'Date not set',item.assigned?'Assigned':'Preassigned'].join(' · ');choice.replaceChildren(new Option(eligible.length?'Select qualified colleague':'No eligible colleagues',''));eligible.forEach(x=>choice.appendChild(new Option(x.name+' ('+x.email+')',x.email)));choice.disabled=!eligible.length;if(!item.datePlanned){note.textContent='No audit date set: eligibility must be rechecked when the audit is scheduled.'}if(!eligible.length){const excluded=data.excluded||[];note.textContent=excluded.length?'No eligible colleagues:\n'+auditorExcludedSummary(excluded):'No other active qualified auditors found';note.style.cssText='display:block;flex-basis:100%;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;max-width:none'}choice.onchange=()=>{transfer.disabled=!choice.value;const selected=eligible.find(x=>x.email===choice.value);note.textContent=selected?.planningWarnings?.length?'Date restriction: review required before approval':(!item.datePlanned&&selected?'Eligibility provisional — recheck when audit date is set':'')}}).catch(e=>{choice.replaceChildren(new Option('Candidate check failed',''));note.textContent=e.message});transfer.onclick=async()=>{if(!choice.value||!window.confirm('Transfer '+auditorAuditLabel(item)+' to '+choice.value+'? Planning must be saved again. Availability is NOT confirmed.'))return;transfer.disabled=true;try{const response=await fetch('/api/v1/manager/auditor-management/audit/transfer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(transferRequest20(item,a,choice.value,transferCandidates,'Qualification withdrawal reassignment'))});const result=await auditorJson(response);if(!response.ok||!result.ok)throw Error(result.error||'TRANSFER_FAILED');const rr=await fetch('/api/v1/manager/auditor-management',{credentials:'same-origin'}),fresh=await auditorJson(rr);if(!rr.ok||!fresh.ok)throw Error('TRANSFER_SUCCEEDED_REFRESH_FAILED');auditors=fresh.rows||[];scopeCatalog=fresh.scopeCatalog||[];render();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications');const status=document.querySelector('#auditorManagement20Dossier [role=status]');if(status)status.textContent='Audit transferred to '+choice.value+' · planning required before approval'}catch(e){note.textContent='Transfer not confirmed: '+e.message;transfer.disabled=false}}}});
  if(check.checked){const scheduled=(a.withdrawals||[]).find(w=>w.scopeCode===sc.code);if(scheduled){out.appendChild(el('p','Withdrawal effective '+scheduled.effectiveDate));const cancel=el('button','Cancel withdrawal');cancel.type='button';cancel.onclick=async()=>{if(!confirm('Cancel withdrawal '+sc.code+'?'))return;const response=await fetch('/api/v1/manager/auditor-management/qualification/withdraw/cancel',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:a.email,scopeCode:sc.code,expectedEffectiveDate:scheduled.effectiveDate})});const result=await auditorJson(response);if(!response.ok||!result.ok){alert(result.error||'Cancellation failed');return}await load();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications')};out.appendChild(cancel)}else{const line=el('div');line.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px';line.appendChild(el('span','Not qualified after'));const date=el('input');date.type='date';date.min=new Date(Date.now()+86400000).toISOString().slice(0,10);date.value=date.min;line.appendChild(date);const action=el('button','Schedule withdrawal');action.type='button';action.disabled=!data.withdrawalWriteEnabled;action.onclick=async()=>{if(!date.value||date.value<date.min)return;if(!window.confirm('Schedule qualification withdrawal '+sc.code+' from '+date.value+'?'))return;action.disabled=true;try{const rr=await fetch('/api/v1/manager/auditor-management/qualification/withdraw',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:a.email,scopeCode:sc.code,effectiveDate:date.value,grandfatheredAuditIds:(data.impacted||[]).map(x=>x.auditId)})});const result=await auditorJson(rr);if(!rr.ok||!result.ok)throw Error(result.error||'WITHDRAWAL_FAILED');await load();showAuditor(auditors.find(x=>x.email===a.email)||a,'Qualifications')}catch(e){out.appendChild(el('p','Withdrawal not saved: '+e.message));action.disabled=false}};line.appendChild(action);out.appendChild(line);if(!data.withdrawalWriteEnabled)out.appendChild(el('p','Scheduling locked until DEV runtime guards are verified and enabled.'))}}
  }catch(e){out.textContent='Impact preview unavailable: '+e.message}
  };label.appendChild(preview);content.appendChild(label)})}
@@ -1886,7 +2523,7 @@ function showAuditor(a,initialPage='Profile'){
    timezones.forEach(zone=>timezonePicker.appendChild(new Option(zone,zone)));timezonePicker.value=timezoneCurrent;timezonePicker.onchange=()=>stage('Default time zone',timezoneCurrent,timezonePicker.value);timezoneLine.append(el('strong','Time zone'),timezonePicker);content.appendChild(timezoneLine);
    editable('Departure from','Default departure from',a.homeBase);
   }else{const indicator=el('p','Loading change history…');content.appendChild(indicator);
-   fetch('/api/v1/manager/auditor-management/history?email='+encodeURIComponent(a.email),{credentials:'same-origin'}).then(async response=>{const data=await auditorJson(response);if(!response.ok||!data.ok)throw Error(data.error||'HISTORY_UNAVAILABLE');if(currentPage!=='History')return;content.replaceChildren();if(!data.rows.length){content.appendChild(el('p','No governed profile changes recorded yet'));return}
+   fetch('/api/v1/manager/auditor-management/history?email='+encodeURIComponent(a.email)+'&auditorUid='+encodeURIComponent(a.auditorUid||''),{credentials:'same-origin'}).then(async response=>{const data=await auditorJson(response);if(!response.ok||!data.ok)throw Error(data.error||'HISTORY_UNAVAILABLE');if(currentPage!=='History')return;content.replaceChildren();if(!data.rows.length){content.appendChild(el('p','No governed profile changes recorded yet'));return}
     data.rows.forEach(event=>{const card=el('div');card.style.cssText='padding:7px 0;border-bottom:1px solid #e2e8f0;font-size:13px';const d=event.detail||{},fields=(event.changes||[]).filter(x=>x&&x.field),date=event.timestamp?new Date(event.timestamp).toLocaleString('nl-NL',{dateStyle:'short',timeStyle:'short'}):'Unknown date',action=(event.action||'Change').replaceAll('_',' ');let description='';if(event.action==='AUDIT_TRANSFER'){description='Audit '+auditorAuditLabel(d)+' · '+(d.fromEmail||'?')+' → '+(d.toEmail||'?')+' · '+(d.oldStatus||'?')+' → '+(d.newStatus||'?');if(d.planningWarnings?.length)description+=' · ⚠ '+d.planningWarnings.join(', ')}else if(fields.length){description=fields.map(change=>change.field+': '+(change.old??'—')+' → '+(change.newValue??'—')).join(' | ')}else if(event.action==='QUALIFICATION_EDIT'){description='Qualification '+(d.scopeCode||'?')+': '+(d.old||d.oldValue||'qualified')+' → '+(d.newValue||'removed')}else{description=Object.entries(d).filter(([k,v])=>!['id','changes','trailId','actor','auditorEmail'].includes(k)&&v!=null&&typeof v!=='object').slice(0,4).map(([k,v])=>k.replace(/([A-Z])/g,' $1')+': '+v).join(' · ')||event.summary||'No details recorded'}card.textContent=date+' · '+action+' · '+description+' · '+(event.actor||'Unknown actor');card.title=JSON.stringify(d);content.appendChild(card)})
    }).catch(e=>{if(currentPage==='History')indicator.textContent='History unavailable: '+e.message})}
  }
@@ -2068,5 +2705,5 @@ function initExtPilotWorkspace20(){
  check();
 }
 const gridReturnState20=takeGridReturnState20();
-fetch("/api/v1/session",{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(sess){if(!sess.ok||!sess.identity)throw new Error("SESSION_REQUIRED");actorRole=String(sess.identity.role||"Manager");document.getElementById("scopeManagement20").hidden=String(actorRole).toLowerCase()!=="manager";document.getElementById("auditorManagement20").hidden=String(actorRole).toLowerCase()!=="manager";document.getElementById("notificationsManager20").hidden=String(actorRole).toLowerCase()!=="manager";document.getElementById("companyManagement20").hidden=!['manager','auditor'].includes(String(actorRole).toLowerCase());document.getElementById("identity").textContent=sess.identity.email+" · "+actorRole;applyActorUi();swap20RefreshAttention();if(String(actorRole).toLowerCase()==="manager"){initRelay().catch(function(e){console.warn("[WARM_GAS_WORKER_INIT]",e)})}return loadOpen().then(async function(){await restoreGridReturnState20(gridReturnState20);document.addEventListener("visibilitychange",function(){if(!document.hidden)swap20RefreshAttention()});window.addEventListener("focus",swap20RefreshAttention);window.setInterval(function(){if(!document.hidden)swap20RefreshAttention()},45000);})}).catch(fail);
+fetch("/api/v1/session",{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(sess){if(!sess.ok||!sess.identity)throw new Error("SESSION_REQUIRED");actorRole=String(sess.identity.role||"Manager");document.getElementById("scopeManagement20").hidden=String(actorRole).toLowerCase()!=="manager";document.getElementById("auditorManagement20").hidden=String(actorRole).toLowerCase()!=="manager";document.getElementById("notificationsManager20").hidden=String(actorRole).toLowerCase()!=="manager";document.getElementById("companyManagement20").hidden=!['manager','auditor'].includes(String(actorRole).toLowerCase());document.getElementById("identity").textContent=sess.identity.email+" · "+actorRole;applyActorUi();swap20RefreshAttention();if(String(actorRole).toLowerCase()==="manager"){initRelay().catch(function(e){console.warn("[WARM_GAS_WORKER_INIT]",e)})}return loadOpen().then(async function(){await restoreGridReturnState20(gridReturnState20);var evidenceCompany=new URLSearchParams(location.search).get("planningEvidenceCompany");if(evidenceCompany)window.dispatchEvent(new CustomEvent("ams:open-planning-evidence",{detail:evidenceCompany}));document.addEventListener("visibilitychange",function(){if(!document.hidden)swap20RefreshAttention()});window.addEventListener("focus",swap20RefreshAttention);window.setInterval(function(){if(!document.hidden)swap20RefreshAttention()},45000);})}).catch(fail);
 })();

@@ -14,8 +14,8 @@ assert.equal(baseline.snapshot.Formal_Hours,8);
 const sheetRows=[headers],calls=[];
 const mockFetch=async(url,init={})=>{
  const u=new URL(url),method=init.method||'GET';calls.push({method,url:u.toString()});
- if(method==='GET'&&u.pathname.endsWith('/spreadsheets/fixture'))return {ok:true,json:async()=>({sheets:[{properties:{sheetId:7,title:'Audit_Obligations'}}]})};
- if(method==='GET')return {ok:true,json:async()=>({valueRanges:[{values:structuredClone(sheetRows)}]})};
+ if(method==='GET'&&u.pathname.endsWith('/spreadsheets/fixture'))return {ok:true,json:async()=>({sheets:[{properties:{sheetId:7,title:'Audit_Obligations',gridProperties:{rowCount:1000}}}]})};
+ if(method==='GET')return {ok:true,json:async()=>({valueRanges:[{range:u.searchParams.getAll('ranges')[0],values:structuredClone(sheetRows)}]})};
  if(method==='POST'){
   const append=JSON.parse(init.body).requests?.[0]?.appendCells;
   assert.equal(append.sheetId,7);

@@ -1,4 +1,4 @@
-export async function updateScopePolicy20({body,actor,SID,sheetsBatchGet,accessToken,clean}){
+export async function updateScopePolicy20({body,actor,SID,sheetsBatchGet,accessToken,clean,commitReference}){
  const field=clean(body?.field),scopeCode=clean(body?.scopeCode),expected=String(body?.expected??''),value=String(body?.value??'').trim(),reason=clean(body?.reason);
  const numeric={'Max number audits':{min:0,max:10000,integer:true},'Min_Interval_Months':{min:0,max:1200,integer:true},'Max_Offsite_Hours':{min:0,max:1000},'Rotation_Normal_Maximum':{min:1,max:100,integer:true},'Extension':{min:0,max:120,integer:true}};
  const windowFields=['Planning from','Planning to'];
@@ -21,6 +21,17 @@ export async function updateScopePolicy20({body,actor,SID,sheetsBatchGet,accessT
  if(booleanField&&(!normalizedBoolean(expected)||!normalizedBoolean(value)))throw Error('INVALID_BOOLEAN_POLICY');
  if(booleanField?normalizedBoolean(before)!==normalizedBoolean(expected):before!==expected)throw Error('STALE_SCOPE_POLICY');
  if((booleanField&&typeof item.r[fi]==='boolean'&&normalizedBoolean(before)===normalizedBoolean(value))||(!booleanField&&before===value))return{ok:true,unchanged:true,scopeCode,field};
+ if(commitReference){
+  const canonicalValue=booleanField?normalizedBoolean(value):value;
+  const next=booleanField?canonicalValue==='TRUE':(numeric[field]||windowFields.includes(field)&&value)?Number(value):value;
+  const updates={[field]:next};
+  if(field==='Rotation_Normal_Maximum'){
+   if(!headers.includes('Max number audits'))throw Error('ROTATION_LEGACY_SCHEMA_MISSING');
+   updates['Max number audits']=next;
+  }
+  await commitReference({action:'SCOPE_POLICY_CHANGE',scopeCode,reason,updates});
+  return{ok:true,scopeCode,field,previous:before,value:canonicalValue};
+ }
  const token=await accessToken(),base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID);
  const meta=await fetch(base+'?fields=sheets.properties(title,sheetId)',{headers:{authorization:'Bearer '+token}});
  if(!meta.ok)throw Error('SHEET_METADATA_UNAVAILABLE');

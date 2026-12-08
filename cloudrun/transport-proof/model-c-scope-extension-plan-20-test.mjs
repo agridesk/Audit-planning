@@ -16,4 +16,9 @@ const undoAfterPolicyChange=plan({auditId:'A',lifecycleStatus:'Pending Planning'
 assert.equal(undoAfterPolicyChange.changes[0].after.effectiveExpiry,'2026-03-31');
 assert.equal(undoAfterPolicyChange.changes.length,1);
 assert.throws(()=>plan({auditId:'A',lifecycleStatus:'Pending Planning',command:'undo',targets:['O1'],obligations:modified,policyByScope,actorUid:'U',transactionId:'T7',priorTransaction:{...applied,auditId:'OTHER'}}),/EXT_UNDO_PROVENANCE_INVALID/);
+const legacyUndo={...obligations[0],extensionMetadata:JSON.stringify({undo:true,source:'CLOUD_RUN_DIRECT_MANAGER_EXTENSION'})};
+const retryLegacy={auditId:'A',lifecycleStatus:'Pending Planning',command:'apply',targets:['O1'],
+ obligations:[legacyUndo,obligations[1]],policyByScope,actorUid:'U',transactionId:'T8'};
+assert.equal(plan(retryLegacy).changes[0].after.effectiveExpiry,'2026-06-30');
+assert.throws(()=>plan({...retryLegacy,obligations:[{...legacyUndo,effectiveExpiry:'2026-04-30'},obligations[1]]}),/EXT_ALREADY_APPLIED/);
 console.log('Model C scope extension planning OK');

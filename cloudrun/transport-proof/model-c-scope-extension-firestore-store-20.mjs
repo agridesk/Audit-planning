@@ -7,9 +7,10 @@ const str=x=>String(x??'').trim();
 const id=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!=='.'&&x!=='..';
 const copy=x=>structuredClone(x);
 function encode(v){if(v===null)return{nullValue:null};if(typeof v==='string')return{stringValue:v};if(typeof v==='boolean')return{booleanValue:v};if(typeof v==='number'&&Number.isSafeInteger(v))return{integerValue:String(v)};if(Array.isArray(v))return{arrayValue:{values:v.map(encode)}};if(v&&typeof v==='object')return{mapValue:{fields:Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).map(([k,x])=>[k,encode(x)]))}};throw Error('EXT_FIRESTORE_VALUE_INVALID')}
-function decode(v){if('nullValue'in v)return null;if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('arrayValue'in v)return(v.arrayValue.values||[]).map(decode);if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));throw Error('EXT_FIRESTORE_VALUE_CORRUPT')}
-export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_scope_extension_20_dev',migrationVerified=false,writerFenceVerified=false}={}){
- if(migrationVerified!==true||writerFenceVerified!==true)throw Error('EXT_FIRESTORE_CUTOVER_UNVERIFIED');
+function decode(v){if('nullValue'in v)return null;if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v&&Number.isFinite(v.doubleValue))return v.doubleValue;if('arrayValue'in v)return(v.arrayValue.values||[]).map(decode);if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));throw Error('EXT_FIRESTORE_VALUE_CORRUPT')}
+export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_scope_extension_20_dev',migrationVerified=false,writerFenceVerified=false,singlePilotAuditId=''}={}){
+ const scopedPilot=projectId==='audit-management-system-dev'&&/^AUD_DEV_GAP_PILOT_[A-Z0-9_]+$/.test(singlePilotAuditId);
+ if(!scopedPilot&&(migrationVerified!==true||writerFenceVerified!==true))throw Error('EXT_FIRESTORE_CUTOVER_UNVERIFIED');
  if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_scope_extension_20_dev'||typeof getToken!=='function')throw Error('EXT_FIRESTORE_DEV_ONLY');
  const base='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
  const documentName=(kind,key)=>{if(!['obligation','event','outbox','auditcontext'].includes(kind)||!id(key))throw Error('EXT_FIRESTORE_DOCUMENT_ID_INVALID');return 'projects/'+projectId+'/databases/'+databaseId+'/documents/'+prefix+'_'+kind+'/'+encodeURIComponent(key)};
@@ -55,10 +56,14 @@ export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchIm
    return decode(raw.fields.payload);
   };
   const context=await read('auditcontext',auditId);
+  const pilotProof=scopedPilot&&auditId===singlePilotAuditId&&context?.devPilot===true&&
+   typeof context.writerFreezeEvidenceRef==='string'&&context.writerFreezeEvidenceRef.endsWith('__PILOT_ONLY');
+  if(scopedPilot&&!pilotProof)throw Error('EXT_PILOT_CONTEXT_NOT_VERIFIED');
   if(!context||context.auditId!==auditId||context.companyUid!==companyUid||context.writerFenceVerified!==true||!Array.isArray(context.obligationIds)||context.obligationIds.length<1||context.obligationIds.length>100||new Set(context.obligationIds).size!==context.obligationIds.length||context.obligationIds.some(x=>!id(x)))throw Error('EXT_CONTEXT_NOT_MIGRATED');
   const obligations=await Promise.all(context.obligationIds.map(x=>read('obligation',x)));
   for(let i=0;i<obligations.length;i++)if(!obligations[i]||obligations[i].obligationId!==context.obligationIds[i]||obligations[i].auditId!==auditId||obligations[i].companyUid!==companyUid)throw Error('EXT_CONTEXT_LINEAGE_INVALID');
-  return{auditId,companyUid,lifecycleStatus:context.lifecycleStatus,obligations,policyByScope:context.policyByScope||{},pilotOnly:context.writerFreezeEvidenceRef?.endsWith('__PILOT_ONLY')===true};
+  return{auditId,companyUid,lifecycleStatus:context.lifecycleStatus,obligations,policyByScope:context.policyByScope||{},pilotOnly:context.writerFreezeEvidenceRef?.endsWith('__PILOT_ONLY')===true,
+   ...(pilotProof?{pilotEvidenceRef:context.writerFreezeEvidenceRef}:{})};
  }
  async function readOutbox(operationId){
   if(!id(operationId))throw Error('EXT_OUTBOX_ID_INVALID');
@@ -115,5 +120,27 @@ export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchIm
   if(!response.ok)throw Error('EXT_FIRESTORE_COMMIT_'+response.status);
   return{state:'PROJECTED',replayed:false};
  }
- return Object.freeze({runAtomic,readAuditContext,readOutbox,listOutbox,markProjected});
+ async function readLinkedObligations(field,value,limit){
+  if(!id(value))throw Error('EXT_OBLIGATION_QUERY_INVALID');
+  const response=await request(base+':runQuery','POST',{structuredQuery:{
+   from:[{collectionId:prefix+'_obligation'}],
+   where:{fieldFilter:{field:{fieldPath:'payload.'+field},op:'EQUAL',value:{stringValue:value}}},
+   limit:limit+1
+  }});
+  if(!response.ok)throw Error('EXT_COMPANY_OBLIGATIONS_READ_'+response.status);
+  const documents=(await response.json()).filter(row=>row.document).map(row=>row.document);
+  if(documents.length>limit)throw Error('EXT_COMPANY_OBLIGATIONS_TRUNCATED');
+  const rows=documents.map(doc=>{
+   const record=decode(doc.fields.payload);
+   if(record[field]!==value||!id(record.obligationId)||doc.name.split('/').at(-1)!==record.obligationId)
+    throw Error('EXT_COMPANY_OBLIGATION_LINEAGE_INVALID');
+   return record;
+  });
+  return copy(rows);
+ }
+ if(scopedPilot)return Object.freeze({readAuditContext});
+ return Object.freeze({runAtomic,readAuditContext,
+  readCompanyObligations:uid=>readLinkedObligations('companyUid',uid,200),
+  readScopeObligations:code=>readLinkedObligations('scopeCode',code,2000),
+  readOutbox,listOutbox,markProjected});
 }

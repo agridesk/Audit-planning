@@ -1,13 +1,97 @@
-/** New atomic-planning outbox recovery, read-only observation.
- * Only verified full Sheets row and append parity may settle an outbox.
- * Missing / contradictory evidence never causes a blind re-write.
+/** Fenced atomic-planning outbox dispatch and recovery.
+ * Normal dispatch uses the handed-off gate; uncertain recovery only settles
+ * after verified full Sheets row and append parity.
  */
 import {createHash} from 'node:crypto';
+import {hasPlanningWriterTerminationEvidence} from './planning-distributed-gate-20.js';
+import {assertPlanningNoMailTestSnapshot} from './planning-no-mail-test-guard-20.js';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-export function createPlanningAtomicRecovery({store,projector,appendProjector,gate,availabilityService}={}){
+export function createPlanningAtomicRecovery({store,projector,appendProjector,gate,availabilityService,postCommit,noMailTest=null}={}){
  if(typeof store?.listOutbox!=='function'||typeof store?.readAudit!=='function'||typeof store?.markProjected!=='function'||typeof projector?.inspect!=='function'||typeof appendProjector?.inspect!=='function'||typeof gate?.read!=='function')throw Error('ATOMIC_RECOVERY_DEPENDENCY_INVALID');
+ if(noMailTest!==null&&(typeof noMailTest?.operationId!=='string'||
+    !/^[a-f0-9]{64}$/.test(noMailTest.operationId)||typeof noMailTest?.managerUid!=='string'||
+    !noMailTest.managerUid||noMailTest.managerUid.trim()!==noMailTest.managerUid))
+  throw Error('PLANNING_NO_MAIL_TEST_CONFIG_INVALID');
+ async function dispatchOne(entry){
+  if(!entry||entry.state!=='PENDING'||!entry.auditId||!entry.operationId||!entry.snapshot)return {state:'SKIPPED'};
+  if(noMailTest!==null&&entry.operationId===noMailTest.operationId)
+   assertPlanningNoMailTestSnapshot(entry.snapshot);
+  const before=await gate.read();
+  if(before.holder?.operationId!==entry.operationId)return {state:'SKIPPED'};
+  if(entry.dispatchMetadata&&before.holder.state==='ACTIVE'&&!before.holder.dispatchStartedAt){
+   // A committed outbox with this untouched ACTIVE holder means the Save
+   // process stopped between Firestore commit and its durable handoff.
+   try{await gate.handoff({token:before.holder.token,operationId:entry.operationId});}
+   catch{
+    const after=await gate.read().catch(()=>null);
+    if(after?.holder?.operationId!==entry.operationId||after.holder.state!=='DISPATCH_PENDING')
+     return {state:'SKIPPED'};
+   }
+  }else if(before.holder.state!=='DISPATCH_PENDING')return {state:'SKIPPED'};
+  let lock;
+  try{lock=await gate.claimDispatch({operationId:entry.operationId});}
+  catch(error){if(error?.message==='PLANNING_GATE_DISPATCH_NOT_PENDING'||error?.message==='PLANNING_GATE_DISPATCH_CONFLICT')return {state:'SKIPPED'};throw error;}
+  let projected=false;
+  try{
+   const audit=await store.readAudit(entry.auditId);
+   if(!audit||audit.pendingOperationId!==entry.operationId||audit.revision!==entry.revision)
+    throw Error('ATOMIC_DISPATCH_CANONICAL_MISMATCH');
+   const snapshot=entry.snapshot;
+   if(!Array.isArray(snapshot.projectionWrites)||!Array.isArray(snapshot.projectionPreconditions)||!Array.isArray(snapshot.appendIntents))
+    throw Error('ATOMIC_DISPATCH_SNAPSHOT_INCOMPLETE');
+   if(typeof projector?.apply!=='function'||typeof appendProjector?.apply!=='function')
+    throw Error('ATOMIC_DISPATCH_PROJECTOR_UNAVAILABLE');
+   await projector.apply({operationId:entry.operationId,gateToken:lock.token,plan:snapshot,allowMissingAvailabilityRows:true});
+   const rows=await projector.inspect(snapshot);
+   if(rows.state!=='MATCH')throw Error('ATOMIC_DISPATCH_PROJECTION_NOT_VERIFIED');
+   await appendProjector.apply({operationId:entry.operationId,gateToken:lock.token,intents:snapshot.appendIntents});
+   const appends=await appendProjector.inspect(snapshot.appendIntents);
+   if(appends.state!=='MATCH')throw Error('ATOMIC_DISPATCH_APPEND_NOT_VERIFIED');
+   if(entry.dispatchMetadata&&typeof postCommit==='function'){
+    const finalized=await postCommit({actor:{role:entry.dispatchMetadata.actorRole,auditorId:entry.actorId},
+     body:{auditId:entry.auditId},operationId:entry.operationId});
+    if(finalized?.repairRequired===true||finalized?.success===false)throw Error('ATOMIC_DISPATCH_FINALIZATION_REQUIRED');
+   }
+   const proof={verified:true,auditId:entry.auditId,rowHash:hash({rows:rows.detail,appends:appends.count})};
+   await store.markProjected({auditId:entry.auditId,operationId:entry.operationId,proof});
+   projected=true;
+   let leaseRepairRequired=false;
+   if(entry.dispatchMetadata){
+    if(!availabilityService||typeof availabilityService.releasePlanningLease!=='function'||
+       typeof availabilityService.markPlanningLeaseUncertain!=='function')throw Error('ATOMIC_DISPATCH_AVAILABILITY_UNAVAILABLE');
+    const actor={role:entry.dispatchMetadata.actorRole,id:entry.actorId};
+    try{
+     await availabilityService.releasePlanningLease({actor,auditorId:entry.auditorId,token:entry.dispatchMetadata.availabilityLeaseToken});
+    }catch(error){
+     leaseRepairRequired=true;
+     await availabilityService.markPlanningLeaseUncertain({actor,auditorId:entry.auditorId,
+      token:entry.dispatchMetadata.availabilityLeaseToken,reason:'PROJECTED_LEASE_RELEASE_FAILED'}).catch(()=>{});
+     console.error('[AMS_ATOMIC_DISPATCH_LEASE_RELEASE_FAILED]',String(error?.message||'UNKNOWN').slice(0,100));
+    }
+   }
+   await gate.release({token:lock.token,verified:true,proof:'OUTBOX_PROJECTED_AND_VERIFIED'});
+   return {state:'PROJECTED',leaseRepairRequired};
+  }catch(error){
+   if(projected){
+    await gate.release({token:lock.token,verified:true,proof:'PROJECTED_WITH_RECOVERY_REQUIRED'}).catch(()=>{});
+    return {state:'PROJECTED',recoveryRequired:true,reason:String(error?.message||'ATOMIC_DISPATCH_FINALIZATION_FAILED').slice(0,100)};
+   }
+   if(typeof store.markUncertain==='function')
+    await store.markUncertain({auditId:entry.auditId,operationId:entry.operationId,
+     reason:String(error?.message||'ATOMIC_DISPATCH_FAILED').slice(0,100)}).catch(()=>{});
+   if(entry.dispatchMetadata&&availabilityService?.markPlanningLeaseUncertain){
+    await availabilityService.markPlanningLeaseUncertain({actor:{role:entry.dispatchMetadata.actorRole,id:entry.actorId},
+     auditorId:entry.auditorId,token:entry.dispatchMetadata.availabilityLeaseToken,
+     reason:'ATOMIC_DISPATCH_OUTCOME_UNCERTAIN'}).catch(()=>{});
+   }
+   await gate.uncertain({token:lock.token,reason:'ATOMIC_DISPATCH_OUTCOME_UNCERTAIN'}).catch(()=>{});
+   return {state:'RECOVERY_REQUIRED',reason:String(error?.message||'ATOMIC_DISPATCH_FAILED').slice(0,100)};
+  }
+ }
  async function recoverOne(entry,{normalizedPlan}={}){
   if(!entry||!['PENDING','UNCERTAIN','PROJECTED'].includes(entry.state)||!entry.auditId||!entry.operationId||!entry.snapshot)return {state:'SKIPPED'};
+  if(noMailTest!==null&&entry.operationId===noMailTest.operationId)
+   assertPlanningNoMailTestSnapshot(entry.snapshot);
   const settled=entry.state==='PROJECTED';
   if(settled){
    const gateBefore=await gate.read();
@@ -50,8 +134,16 @@ export function createPlanningAtomicRecovery({store,projector,appendProjector,ga
    // mark it UNCERTAIN. Elapsed time alone never fences a still-active writer.
    if(global.holder.state!=='UNCERTAIN'||!Number.isFinite(since)||Date.now()-since<30*60*1000)
     throw Error('ATOMIC_RECOVERY_WRITER_QUARANTINE_ACTIVE');
+   if(!hasPlanningWriterTerminationEvidence(global.holder))
+    throw Error('ATOMIC_RECOVERY_WRITER_TERMINATION_EVIDENCE_REQUIRED');
   }
   const proof={verified:true,auditId:entry.auditId,rowHash:hash({rows:rowCheck.detail,appends:appendCheck.count})};
+  if(!settled&&entry.dispatchMetadata&&typeof postCommit==='function'){
+   const finalized=await postCommit({actor:{role:entry.dispatchMetadata.actorRole,auditorId:entry.actorId},
+    body:{auditId:entry.auditId},operationId:entry.operationId});
+   if(finalized?.repairRequired===true||finalized?.success===false)
+    return {state:'UNRESOLVED',reason:'POST_COMMIT_FINALIZATION_REQUIRED'};
+  }
   if(!settled)await store.markProjected({auditId:entry.auditId,operationId:entry.operationId,proof});
   // Visit composition can lease multiple distinct auditors. The outbox
   // includes their stable identities; never infer the set from one auditorId.
@@ -118,6 +210,46 @@ export function createPlanningAtomicRecovery({store,projector,appendProjector,ga
   return {state:'PROJECTED'};
  }
  let nextScanPageToken='';
+ let nextDispatchPageToken='';
+ async function dispatchOperation(operationId){
+  if(typeof operationId!=='string'||!/^[a-f0-9]{64}$/.test(operationId))
+   throw Error('ATOMIC_DISPATCH_OPERATION_ID_INVALID');
+  if(typeof store.readOutbox!=='function')throw Error('ATOMIC_DISPATCH_READ_OUTBOX_UNAVAILABLE');
+  const entry=await store.readOutbox(operationId);
+  if(!entry)return {state:'SKIPPED',reason:'OUTBOX_NOT_FOUND'};
+  if(entry.operationId!==operationId)throw Error('ATOMIC_DISPATCH_OPERATION_ID_MISMATCH');
+  if(entry.state!=='PENDING')return {state:'SKIPPED',reason:'OUTBOX_NOT_PENDING'};
+  return dispatchOne(entry);
+ }
+ async function dispatchPending({limit=100}={}){
+  if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw Error('ATOMIC_DISPATCH_LIMIT_INVALID');
+  let token=nextDispatchPageToken,scanned=0,projected=0,recoveryRequired=0,errors=0,pages=0;
+  const seenPages=new Set();
+  do{
+   if(seenPages.has(token))throw Error('ATOMIC_DISPATCH_PAGINATION_LOOP');
+   seenPages.add(token);
+   const requested=Math.min(100,limit-scanned),result=await store.listOutbox({pageSize:requested,pageToken:token});
+   pages++;
+   if(!Array.isArray(result?.entries)||result.entries.length>requested||pages>limit+1)throw Error('ATOMIC_DISPATCH_SCAN_INVALID');
+   if(result.entries.length===0&&result.nextPageToken)throw Error('ATOMIC_DISPATCH_EMPTY_PAGE');
+   for(const entry of result.entries){
+    scanned++;
+    if(entry.state!=='PENDING')continue;
+    try{
+     const outcome=await dispatchOne(entry);
+     if(outcome.state==='PROJECTED')projected++;
+     if(outcome.recoveryRequired===true||outcome.leaseRepairRequired===true)recoveryRequired++;
+     else if(outcome.state==='RECOVERY_REQUIRED')recoveryRequired++;
+    }catch{errors++;recoveryRequired++;}
+   }
+   const next=result.nextPageToken||'';
+   if(next&&next===token)throw Error('ATOMIC_DISPATCH_PAGINATION_LOOP');
+   token=next;
+   if(scanned>=limit)break;
+  }while(token);
+  nextDispatchPageToken=token||'';
+  return {scanned,projected,recoveryRequired,errors,truncated:!!token};
+ }
  async function scan({limit=100}={}){
   if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw Error('ATOMIC_RECOVERY_LIMIT_INVALID');
   let token=nextScanPageToken,scanned=0,recovered=0,unresolved=0,errors=0,pages=0;
@@ -145,5 +277,5 @@ export function createPlanningAtomicRecovery({store,projector,appendProjector,ga
   nextScanPageToken=token||'';
   return {scanned,recovered,unresolved,errors,truncated:!!token};
  }
- return Object.freeze({scan,recoverOne});
+ return Object.freeze({scan,recoverOne,dispatchOne,dispatchOperation,dispatchPending});
 }

@@ -5,8 +5,57 @@
  */
 import {createHash} from 'node:crypto';
 import {canonicalPlanningRowMatches20} from './planning-canonical-row-parity-20.js';
+import {prepareNativeManagerCancel20} from './planning-model-c-native-cancel-20.js';
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const txt=x=>String(x??'').trim();
+
+export function createNativePlanningTransfer20({store,gate,readCandidates}){
+ const reject=code=>Object.assign(Error(code),{writeOutcome:'NOT_COMMITTED'});
+ return {async commit({actor,body}){
+  const auditId=txt(body?.auditId),actorId=txt(actor?.auditorId);
+  const fromUid=txt(body?.fromUid),toUid=txt(body?.toUid),revision=txt(body?.expectedRevision);
+  const reason=txt(body?.reason);
+  if(actor?.role!=='manager'||!actorId||!auditId||!fromUid||!toUid||fromUid===toUid||
+     !revision||!reason||reason.length>500)throw reject('TRANSFER_ATOMIC_REQUEST_FORBIDDEN');
+  const operationId=sha(['NATIVE_TRANSFER',auditId,actorId,fromUid,toUid,revision,reason]);
+  const result={ok:true,success:true,auditId,operationId,status:'Pending Planning',toUid,
+   authority:'FIRESTORE',projection:'PROJECTED',availabilityWarning:true};
+  const replay=await store.readOutbox(operationId);
+  if(replay){
+   if(replay.actorId!==actorId||replay.auditId!==auditId||replay.action!=='TRANSFER'||
+      replay.publication!=='FIRESTORE_ONLY'||replay.state!=='PROJECTED')throw reject('TRANSFER_ATOMIC_REPLAY_CONFLICT');
+   return {...result,idempotent:true};
+  }
+  const lock=await gate.acquire({operationId,actorId,kind:'ATOMIC_NATIVE_TRANSFER'});
+  let attempted=false,committed=false;
+  try{
+   const [audit,candidates]=await Promise.all([store.readAudit(auditId),readCandidates({actor,auditId,fromUid})]);
+   if(!audit||audit.snapshot?.sourceRevision!==revision||candidates.sourceRevision!==revision)
+    throw reject('TRANSFER_STALE_STATUS');
+   const target=candidates.eligible.find(candidate=>candidate.auditorUid===toUid);
+   if(!target)throw reject('TRANSFER_TARGET_INELIGIBLE');
+   if(target.planningWarnings?.length&&body.acknowledgeDateRestriction!==true)
+    throw reject('TRANSFER_DATE_RESTRICTION_ACK_REQUIRED');
+   const now=new Date().toISOString();
+   const evidence={expectedSourceRevision:revision,reason,now,transfer:{fromUid,toUid}};
+   const {nextSnapshot,companyUid}=prepareNativeManagerCancel20({audit,...evidence,actorId});
+   const trail={auditId,companyUid,actorId,fromAuditorUid:fromUid,toAuditorUid:toUid,action:'TRANSFER',
+    beforeStatus:audit.snapshot.status,afterStatus:'Pending Planning',reason,timestamp:now};
+   attempted=true;
+   const receipt=await store.commit({auditId,operationId,actorId,expectedRevision:audit.revision,nextSnapshot,
+    auditorId:null,blocks:[],action:'TRANSFER',modelCCancel:evidence,nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload:trail}]});
+   if(receipt.state!=='PROJECTED')throw Error('TRANSFER_ATOMIC_RECEIPT_INVALID');
+   committed=true;
+   await gate.release({token:lock.token,verified:true,proof:'TRANSFER_FIRESTORE_COMMITTED'});
+   return {...result,idempotent:receipt.replayed===true};
+  }catch(error){
+   if(!attempted||error?.writeOutcome==='NOT_COMMITTED')
+    await gate.release({token:lock.token,verified:true,proof:'TRANSFER_NOT_COMMITTED'});
+   else if(!committed)await gate.uncertain({token:lock.token,reason:'TRANSFER_FIRESTORE_COMMIT_UNCERTAIN'});
+   throw error;
+  }
+ }};
+}
 export function createPlanningAtomicTransferService({store,gate,projector,appendProjector,preflight}={}){
  if(typeof store?.readAudit!=='function'||typeof store?.readOutbox!=='function'||typeof store?.commitMulti!=='function'||typeof store?.markProjected!=='function'||typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||typeof gate?.uncertain!=='function'||typeof projector?.apply!=='function'||typeof projector?.inspect!=='function'||typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function'||typeof preflight!=='function')throw Error('TRANSFER_ATOMIC_CONFIG_INVALID');
  async function commit({actor,body}){

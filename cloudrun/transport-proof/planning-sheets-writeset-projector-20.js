@@ -95,8 +95,10 @@ export function createPlanningSheetsWritesetProjector({spreadsheetId,getToken,fe
    change.before.some(value=>str(value)!=='')&&change.values.some(value=>str(value)!==''));
   await verifyFence({operationId,gateToken});
   const pendingMetadata=prefetchMetadata&&!existingRows&&!existingRowsProof?metadata().then(value=>({value}),error=>({error})):null;
+  if(existingRowsProof&&!['READY','MATCH'].includes(existingRowsProof.state))
+   throw Error('SHEETS_PROJECTION_PRECONDITION_CONFLICT');
   // Matching nonempty rows need no expansion; keep the fence and fresh read together.
-  const [first]=await Promise.all([existingRowsProof??inspect(plan,{allowMissingAvailabilityRows}),
+  const [first]=await Promise.all([inspect(plan,{allowMissingAvailabilityRows}),
    existingRows?verifyFence({operationId,gateToken}):null]);
   if(first.state==='MATCH'){await verifyFence({operationId,gateToken});return {operationId,idempotent:true,projected:true,replayed:true,verification:first};}
   if(first.state!=='READY')throw Error('SHEETS_PROJECTION_PRECONDITION_CONFLICT');
@@ -114,7 +116,7 @@ export function createPlanningSheetsWritesetProjector({spreadsheetId,getToken,fe
    if(requests.length)await request(base+':batchUpdate','POST',{requests});
    await verifyFence({operationId,gateToken});
   }
-  const second=existingRowsProof??(existingRows?first:await inspect(plan));
+  const second=existingRowsProof||existingRows?first:await inspect(plan);
   if(second.state==='MATCH'){await verifyFence({operationId,gateToken});return {operationId,idempotent:true,projected:true,replayed:true,verification:second};}
   if(second.state!=='READY')throw Error('SHEETS_PROJECTION_CHANGED_DURING_WRITE');
   const entered=[],literalDates=[];
@@ -146,21 +148,9 @@ export function createPlanningSheetsWritesetProjector({spreadsheetId,getToken,fe
     typeof change.values[0]==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(change.values[0]);
    (literalDate?literalDates:entered).push({range:change.range,values:[change.values]});
   }
-  const verifyFromWrite=changedPlanningCellsOnly&&existingRowsProof&&entered.length>0&&literalDates.length===0&&
-   changes.every(change=>/^Audit planning!A\d+:[A-Z]+\d+$/.test(change.range));
-  let verifiedWrites=false;
   for(const [valueInputOption,data] of [['USER_ENTERED',entered],['RAW',literalDates]]){
    if(!data.length)continue;
-   const response=await request(base+'/values:batchUpdate','POST',{valueInputOption,data,includeValuesInResponse:Boolean(verifyFromWrite),
-    ...(verifyFromWrite?{responseValueRenderOption:'UNFORMATTED_VALUE',responseDateTimeRenderOption:'FORMATTED_STRING'}:{})});
-   if(verifyFromWrite){
-    const normalizeRange=range=>str(range).replace(/^'Audit planning'!/,'Audit planning!').replace(/!([A-Z]+\d+):\1$/,'!$1');
-    verifiedWrites=Array.isArray(response?.responses)&&response.responses.length===data.length&&data.every((item,index)=>{
-     const actual=response.responses[index]?.updatedData;
-     return normalizeRange(actual?.range)===normalizeRange(item.range)&&
-      Array.isArray(actual?.values)&&actual.values.length<=1&&equal(actual.values[0],item.values[0]);
-    });
-   }
+   await request(base+'/values:batchUpdate','POST',{valueInputOption,data,includeValuesInResponse:false});
    await verifyFence({operationId,gateToken});
   }
   // USER_ENTERED can reinterpret Last_Updated as a localized Sheets date.
@@ -179,7 +169,7 @@ export function createPlanningSheetsWritesetProjector({spreadsheetId,getToken,fe
    });
    await verifyFence({operationId,gateToken});
   }
-  const verified=verifiedWrites?{state:'MATCH',detail:changes.map(change=>({range:change.range,target:true}))}:await inspect(plan);
+  const verified=await inspect(plan);
   if(verified.state!=='MATCH')throw Error('SHEETS_PROJECTION_VERIFY_FAILED');
   await verifyFence({operationId,gateToken});
   return {operationId,idempotent:true,projected:true,replayed:false,verification:verified};

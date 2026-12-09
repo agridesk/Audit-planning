@@ -41,11 +41,14 @@ export async function readDevModelCNotificationPolicy20({store,testRecipient}){
   const key=event.kind==='MODEL_C_CERTIFICATION_NOTIFICATION'?
    ({EXT_APPLY:'CB_EXTENSION_APPLIED',EXT_UNDO:'CB_EXTENSION_UNDONE'}[action]||''):
    normalized(eventType||(action==='REJECT'?'AUDIT_REJECTED_BY_MANAGER':''));
-  const eventPolicy=events.get(key);
+  const transferPolicy={AUDIT_TRANSFERRED_FROM_AUDITOR:'AUDIT_CANCELLED_BY_MANAGER',AUDIT_TRANSFERRED_TO_AUDITOR:'AUDIT_PLANNED_BY_MANAGER'};
+  const eventPolicy=events.get(key)??events.get(transferPolicy[key]);
   if(!eventPolicy)throw error('MODEL_C_DEV_NOTICE_EVENT_POLICY_MISSING',true);
   const [active,sendEmail,logOnly,buffer]=eventPolicy;
   if(!enabled(active)||!enabled(sendEmail)||enabled(logOnly))return false;
-  const minutes=Number(buffer),created=Date.parse(createdAt);
+  if(event.kind==='DEV_ECAS_APPROVAL_BATCH'&&Number.isSafeInteger(event.payload.closesAt))
+   return {notBefore:event.payload.closesAt};
+  const minutes=event.payload?.automaticReadjust===true?10:Number(buffer),created=Date.parse(createdAt);
   if(!Number.isInteger(minutes)||minutes<0||minutes>1440||!Number.isFinite(created))
    throw error('MODEL_C_DEV_NOTICE_BUFFER_INVALID',true);
   return {notBefore:created+minutes*60_000};
@@ -86,7 +89,7 @@ export function createDevModelCTestDelivery20({apiKey,testRecipient,fetchImpl=fe
   if(event.kind==='DEV_WEEKLY_NOTIFICATION')return deliver(event,context);
   if(event.kind==='DEV_ECAS_APPROVAL_BATCH')return deliver({...event,payload:{...payload,
    recipientEmail:to,subject:'[DEV TEST] '+payload.subject}},context);
-  if(payload.eventType==='ECAS_AUDIT_APPROVAL_DIGEST'&&payload.ecasBriefing&&renderEcasApproval){
+  if(['ECAS_AUDIT_APPROVAL_DIGEST','ECAS_AUDIT_REJECTED_DIGEST'].includes(payload.eventType)&&payload.ecasBriefing&&renderEcasApproval){
    const rendered=await renderEcasApproval([payload.ecasBriefing]);
    return deliver({...event,payload:{...rendered,recipientEmail:to,subject:'[DEV TEST] '+rendered.subject}},context);
   }

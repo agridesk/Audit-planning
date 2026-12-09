@@ -117,7 +117,11 @@ export function buildPlanningValuesFromAudits20(records,{skipUnsupportedShapes=f
   else if(!same(headers,s.headers))throw Error('GRID_FIRESTORE_HEADERS_DIVERGENT');
   if(hasRow&&seenRows.has(s.sourceRow))throw Error('GRID_FIRESTORE_SOURCE_ROW_DUPLICATE');
   if(hasRow)seenRows.add(s.sourceRow);
-  rows.push({sourceRow:hasRow?s.sourceRow:Infinity,auditId:clean(record.auditId),row:trimEnd(s.row),preassignment:record.preassignment});
+  const proposal=s.readyAdjustment;
+  const adjustment=s.status==='Accepted'&&proposal&&proposal.state!=='ECAS_SENT'&&proposal.baseRevision===s.sourceRevision&&proposal.bookingRevision===record.revision
+   ?{proposalId:proposal.proposalId,state:proposal.state,currentDates:proposal.currentDates||[...new Set((record.blocks||[]).map(block=>block.date))],
+    proposedDates:[...new Set(proposal.blocks.map(block=>block.date))],proposedScopes:proposal.scopes}:null;
+  rows.push({sourceRow:hasRow?s.sourceRow:Infinity,auditId:clean(record.auditId),row:trimEnd(s.row),preassignment:record.preassignment,adjustment});
  }
  if(headers===null)throw Error('GRID_FIRESTORE_EMPTY');
  // Firestore-first writers have no Sheets row; they follow legacy rows, ordered by Audit ID.
@@ -125,10 +129,13 @@ export function buildPlanningValuesFromAudits20(records,{skipUnsupportedShapes=f
  // Keep legacy rows at their sheet position so Grid sourceRow stays stable.
  const preassignmentIndex=includePreassignment&&rows.some(x=>x.preassignment)?headers.length:-1;
  if(preassignmentIndex>=0)headers.push('Firestore Preassignment UID');
+ const adjustmentIndex=includePreassignment&&rows.some(x=>x.adjustment)?headers.length:-1;
+ if(adjustmentIndex>=0)headers.push('Firestore Ready Adjustment');
  const out=[headers];
  for(const x of rows){
   if(Number.isFinite(x.sourceRow))while(out.length<x.sourceRow-1)out.push([]);
   if(preassignmentIndex>=0&&x.preassignment)x.row[preassignmentIndex]=x.preassignment.auditorUid;
+  if(adjustmentIndex>=0&&x.adjustment)x.row[adjustmentIndex]=JSON.stringify(x.adjustment);
   out.push(x.row);
  }
  return out;
@@ -294,9 +301,9 @@ export function previewPlanningNumericRepresentation20(rawValues,formattedValues
   if(!id||duplicates.has(id)||raw.duplicates.has(id)||formatted.duplicates.has(id)||!r||!f||
      !Array.isArray(snapshot?.headers)||!Array.isArray(snapshot?.row)){blocked++;return record;}
   const preview=sourceRowBefore=>({canonicalSnapshot:{headers:rawHeaders},sourceRowBefore});
-  if(canonicalPlanningRowMatches20(snapshot,preview(r)))return record;
   if(!canonicalPlanningRowMatches20(snapshot,{canonicalSnapshot:{headers:formattedHeaders},sourceRowBefore:f})||
      !canonicalPlanningRowMatches20(snapshot,preview(snapshot.row))){blocked++;return record;}
+  if(JSON.stringify(trimEnd(snapshot.row))===JSON.stringify(trimEnd(r)))return record;
   const before=snapshot.row.slice(),current=r.slice();
   while(before.length&&before.at(-1)==='')before.pop();
   while(current.length&&current.at(-1)==='')current.pop();

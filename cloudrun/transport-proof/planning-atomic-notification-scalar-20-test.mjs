@@ -98,7 +98,8 @@ const eventStore={...modeStore,async readTable(table){
  return {headers:settings?['KEY','DEV']:['EVENT_KEY','ACTIVE','SEND_EMAIL','LOG_ONLY','BUFFER_MINUTES'],
   meta:{revision:1,updateTime:'snapshot'},
   rows:(settings?[[policyKey,deliveryMode],['SEND_NOTIFICATIONS','YES'],['DEV_TEST_EMAIL',testAddress]]:
-   [[eventKey,'YES','YES','NO',10]]).map(cells=>({key:cells[0],cells}))};
+   [[eventKey,'YES','YES','NO',10],['AUDIT_CANCELLED_BY_MANAGER','YES','YES','NO',3],
+    ['AUDIT_PLANNED_BY_MANAGER','YES','YES','NO',7],['ECAS_AUDIT_APPROVAL_DIGEST','YES','YES','NO',30]]).map(cells=>({key:cells[0],cells}))};
 }};
 const setEvent=(field,value,expected)=>commitFirestoreNotificationEvent20({store:eventStore,actor:nativeActor,key:eventKey,field,value,expected});
 assert.equal((await setEvent('ACTIVE',false,false)).error,'CONFIG_CHANGED_RELOAD_REQUIRED');
@@ -114,6 +115,11 @@ const createdAt=new Date().toISOString();
 await assert.rejects(readDevModelCNotificationPolicy20({store:eventStore,testRecipient:'other@example.invalid'}),
  /TEST_RECIPIENT_MISMATCH/);
 let decide=await readDevModelCNotificationPolicy20({store:eventStore,testRecipient:testAddress});
+assert.equal(decide({payload:{eventType:'AUDIT_TRANSFERRED_FROM_AUDITOR'}},{createdAt}).notBefore,Date.parse(createdAt)+180000);
+assert.equal(decide({payload:{eventType:'AUDIT_TRANSFERRED_TO_AUDITOR'}},{createdAt}).notBefore,Date.parse(createdAt)+420000);
+const reservedClose=Date.parse(createdAt)+600000;
+assert.equal(decide({kind:'DEV_ECAS_APPROVAL_BATCH',payload:{eventType:'ECAS_AUDIT_APPROVAL_DIGEST',closesAt:reservedClose}},
+ {createdAt}).notBefore,reservedClose,'A policy edit cannot move the end of a reserved digest');
 let providerCalls=0,settlement;
 const deliver=createDevModelCTestDelivery20({apiKey:'mock',testRecipient:testAddress,fetchImpl:async(_url,request)=>{
  providerCalls++;

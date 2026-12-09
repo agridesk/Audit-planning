@@ -28,7 +28,7 @@ assert(ui.includes("f[0]==='Certification Body'"),'General tab must render edita
 assert(ui.includes("pendingEdits.push({field:'Certification_Body_ID',kind:'cb'"),'CB must use the protected Save all workflow');
 assert(ui.includes("'/api/v1/manager/scopes/certification-body'"),'CB editor must use separate guarded endpoint');
 assert(ui.includes("confirmation:'CHANGE_UNUSED_SCOPE_CB'"),'CB reassignment requires explicit confirmation token');
-assert(source.includes("updateScopeCertificationBody20({body,actor,SID,sheetsBatchGet,accessToken,clean})"),'route must invoke guarded CB reassignment');
+assert.match(source,/updateScopeCertificationBody20\(\{body,actor,SID,accessToken,clean,\s*\.\.\.referenceScopeAdmin20\(actor,clean\(body\?\.scopeCode\)\)\}\)/,'route must invoke guarded CB reassignment with the scoped reference admin context');
 assert(source.includes("if(process.env.AMS_RUNTIME_ENV!=='DEV')"),'CB reassignment must remain DEV-only');
 assert(ui.includes("SCOPE_SAVE_READBACK_MISMATCH"),'CB save must be read back');
 console.log('PASS scope management Certification Body registry / UI / create contract, no mailbox disclosure');

@@ -20,3 +20,12 @@ assert.equal(day.visualState,'HARD_BLOCKED');
 assert(day.slots.some(x=>x.kind==='hard'&&x.start==='11:00'));
 assert(day.slots.some(x=>x.auditRef==='AUDIT-2'&&x.start==='10:15'));
 assert.throws(()=>toolkitCalendarDays20({...period,unknownReservationOwner:true},'DIFFERENT-AUDIT'),/INCOMPLETE/);
+
+const combined=(auditId,scope,start,end)=>({auditId,auditorId,blocks:[{date,start,end}],
+ snapshot:{status:'Approved',combinedVisitId:'visit-1',headers:['Company','Scopes_List'],row:['Example company',scope]}});
+records.push(combined('GAP','MPS-GAP','12:00','13:00'),combined('GRASP','GRASP','13:00','14:00'));
+const combinedPeriod=await overlay.period({actor:{role:'manager',id:'MANAGER'},auditorId,fromDate:date,toDate:date});
+const combinedSlots=toolkitCalendarDays20(combinedPeriod,'DIFFERENT-AUDIT')[0].slots.filter(slot=>slot.combinedVisitId);
+assert.deepEqual(combinedSlots.map(({start,end,scopes})=>({start,end,scopes})),[
+ {start:'12:00',end:'14:00',scopes:['MPS-GAP','GRASP']}
+]);

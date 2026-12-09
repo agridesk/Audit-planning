@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createPlanningAtomicRecovery} from './planning-atomic-recovery-20.js';
 
 const id='a'.repeat(64),now=()=>new Date(Date.now()-3600000).toISOString();
-function harness({failLease=false,projected=false}={}){
+function harness({failLease=false,projected=false,verifiedWriterTermination=true}={}){
  let state=projected?'PROJECTED':'UNCERTAIN',gateHeld=true,marked=0,released=0,leases=0;
  const entry={auditId:'source',operationId:id,action:'VISIT_COMPOSITION_SEPARATELY',
   state,multi:true,entities:[{auditId:'source',revision:2},{auditId:'successor',revision:1}],
@@ -20,7 +20,10 @@ function harness({failLease=false,projected=false}={}){
  };
  const gate={
   async read(){return {holder:gateHeld?{token:'fence',operationId:id,state:'UNCERTAIN',
-   acquiredAt:now(),uncertainAt:now()}:null};},
+   acquiredAt:now(),uncertainAt:now(),
+   ...(verifiedWriterTermination?{reason:'MANUALLY_VERIFIED_TERMINATED_WRITER',
+    operatorAttestation:{actorId:'manager-a',evidenceRef:'Cloud Run termination traceID-123456',at:new Date().toISOString()}}:{})
+  }:null};},
   async release({token,verified}){assert.equal(token,'fence');assert.equal(verified,true);gateHeld=false;released++;}
  };
  const projector={async inspect(plan){assert.equal(plan.projectionWrites[0].values[0][0],'normalized');return {state:'MATCH',detail:[{target:true}]};}};
@@ -56,4 +59,9 @@ test('missing or invalid roster never releases gate',async()=>{
  const bad={...h.entry,snapshot:{...h.entry.snapshot,availabilityLeaseAuditors:[]}};
  await assert.rejects(()=>h.recovery.recoverOne(bad,{normalizedPlan:{...h.normalizedPlan,availabilityLeaseAuditors:[]}}),/LEASE_METADATA_MISSING/);
  assert.equal(h.get().gateHeld,true);
+});
+test('projection evidence alone cannot release a writer fence',async()=>{
+ const h=harness({verifiedWriterTermination:false});
+ await assert.rejects(()=>h.recovery.recoverOne(h.entry,{normalizedPlan:h.normalizedPlan}),/ATOMIC_RECOVERY_WRITER_TERMINATION_EVIDENCE_REQUIRED/);
+ assert.deepEqual(h.get(),{state:'UNCERTAIN',gateHeld:true,marked:0,released:0,leases:0});
 });

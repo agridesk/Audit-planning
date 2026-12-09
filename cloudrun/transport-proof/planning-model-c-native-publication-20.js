@@ -1,4 +1,4 @@
-const actions=new Set(['PLAN','APPROVE','ACCEPT','CANCEL','TRANSFER','EXT_APPLY','EXT_UNDO','COMPLETE','REJECT','VISIT_COMPOSITION_SEPARATELY']);
+const actions=new Set(['PLAN','APPROVE','ACCEPT','CANCEL','TRANSFER','READJUST','EXT_APPLY','EXT_UNDO','COMPLETE','REJECT','VISIT_COMPOSITION_SEPARATELY','BOOK_COMBINED_VISIT']);
 const kinds=new Set(['MODEL_C_AUDIT_TRAIL','MODEL_C_CERTIFICATION_NOTIFICATION','MODEL_C_LIFECYCLE_NOTIFICATION']);
 const legacyFields=['projectionWrites','projectionPreconditions','appendIntents','projectionEnsureRows'];
 export function validateNativeModelCPublication20({nativeEvents,action,nextSnapshot,nativeModelC,legacyIntents}){
@@ -41,6 +41,14 @@ export async function persistNativeModelCPublication20(tx,{operationId,auditId,a
   }
   for(const [priorId,prior] of previousEdits)tx.set('nativeModelCEvent',priorId,prior);
  }
- tx.set('nativeModelCEvent',operationId,{operationId,auditId,action,events,suppressedEvents,state:'PENDING',
+ const held=events.find(event=>event.payload?.requiresManagerRelease===true);
+ if(held){
+  const releaseId=operationId+'_ECAS_RELEASE';
+  if(await tx.get('nativeModelCEvent',releaseId))
+   throw Object.assign(Error('MODEL_C_NATIVE_PUBLICATION_CONFLICT'),{writeOutcome:'NOT_COMMITTED'});
+  tx.set('nativeModelCEvent',releaseId,{operationId:releaseId,auditId,action:action==='READJUST'?'READJUST':'TRANSFER',events:[held],
+   state:'AWAITING_MANAGER_RELEASE',nextEvent:0,attempts:0,createdAt:now});
+ }
+ tx.set('nativeModelCEvent',operationId,{operationId,auditId,action,events:held?events.filter(event=>event!==held):events,suppressedEvents,state:'PENDING',
   nextEvent:0,attempts:0,nextAttemptAt:scheduledAt+(buffering||action==='APPROVE'?600_000:0),createdAt:now});
 }

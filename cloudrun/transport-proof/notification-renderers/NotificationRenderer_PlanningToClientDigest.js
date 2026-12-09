@@ -160,7 +160,8 @@ function NB_renderExternalOperationalTableHtml_(normalizedItems) {
       html.push(NB_externalTdHtml_(NB_scopeBadgesHtml_(it.scopes || [],it.scopePresentation), ''));
       html.push(NB_externalTdHtml_(NB_externalScheduleTableHtml_(it), ''));
       html.push(NB_externalTd_(NB_externalFormatHoursNl_(it.plannedHours), 'text-align:center;white-space:nowrap'));
-      html.push(NB_externalTd_(NB_externalReasonText_(it) || '-', ''));
+      var reason = NB_html_(NB_externalReasonText_(it) || '-').replace(/\r\n|\r|\n/g, '<br>');
+      html.push(NB_externalTdHtml_(reason, ''));
       html.push('</tr>');
     }
 
@@ -347,6 +348,9 @@ function NB_externalScheduleBlockText_(b) {
 function NB_externalScheduleRows_(n) {
   n = n || {};
   var event=NB_clean_(n.eventCode || n.eventType || n.type).toUpperCase();
+  if(event==='ECAS_AUDIT_REJECTED_DIGEST' && (n.unplannedEcasReject === true || NB_clean_(n.ecasOrderReference)) && !((n.blocks||[]).length || (n.plannedDates||[]).length || (n.previousBlocks||[]).length || (n.previousPlannedDates||[]).length)) {
+    return [{date:'Niet ingepland',time:''}];
+  }
   // A canonical CANCEL clears live scheduling. Its external digest must
   // identify the *previously communicated* slot, never an unrelated new slot.
   if((event==='ECAS_AUDIT_CANCELLED_DIGEST'||event==='ECAS_AUDIT_REJECTED_DIGEST') && !((n.blocks||[]).length || (n.plannedDates||[]).length)) {
@@ -433,18 +437,19 @@ function NB_externalMissingRequiredFields_(n) {
   n = n || {};
   var missing = [];
   var externalCode=NB_clean_(n.eventCode || n.eventType || n.type).toUpperCase();
+  var unplannedReject=externalCode==='ECAS_AUDIT_REJECTED_DIGEST' && (n.unplannedEcasReject === true || NB_clean_(n.ecasOrderReference)) && !((n.blocks||[]).length || (n.plannedDates||[]).length || (n.previousBlocks||[]).length || (n.previousPlannedDates||[]).length);
   if (externalCode==='ECAS_AUDIT_CANCELLED_DIGEST' || externalCode==='ECAS_AUDIT_CHANGED_DIGEST' || externalCode==='ECAS_AUDIT_REJECTED_DIGEST') {
     if (!NB_clean_(n.ecasComment)) missing.push('ecasComment');
   }
   if (!NB_clean_(n.company)) missing.push('company');
   if (!NB_clean_(NB_mpsNumber_(n))) missing.push('mpsNumber');
-  if (!NB_clean_(n.auditorEmail || n.auditorName)) missing.push('auditor');
+  if (!unplannedReject && !NB_clean_(n.auditorEmail || n.auditorName)) missing.push('auditor');
   if (!n.scopes || !n.scopes.length) missing.push('scopes');
   if (!NB_externalScheduleRows_(n).length) missing.push('planning');
   if (externalCode==='ECAS_AUDIT_CHANGED_DIGEST') {
     if (!NB_externalScheduleRows_({blocks:n.previousBlocks||[],plannedDates:n.previousPlannedDates||[]}).length) missing.push('previousPlanning');
   }
-  if (n.plannedHours === '' || n.plannedHours === null || typeof n.plannedHours === 'undefined') missing.push('plannedHours');
+  if (!unplannedReject && (n.plannedHours === '' || n.plannedHours === null || typeof n.plannedHours === 'undefined')) missing.push('plannedHours');
   return missing;
 }
 

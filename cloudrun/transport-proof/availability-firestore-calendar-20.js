@@ -17,7 +17,8 @@ export function firestoreCalendarSlots20(audits,{fromDate,toDate,incompleteAudit
   const headers=snapshot.headers||[],row=snapshot.row||[];
   const cell=name=>clean(row[headers.indexOf(name)]);
   const auditorId=clean(audit.auditorId)||cell('Auditor_UID');
-  const details={auditId:audit.auditId,auditorId,company:cell('Company'),scopes:cell('Scopes_List'),location:cell('Location')};
+  const details={auditId:audit.auditId,auditorId,company:cell('Company'),scopes:cell('Scopes_List'),location:cell('Location'),
+   ...(snapshot.combinedVisitId?{combinedVisitId:snapshot.combinedVisitId}:{})};
   let blocks=audit.blocks;
   if((!Array.isArray(blocks)||!blocks.length)&&liveStatuses.has(state)&&cell('Planning JSON')){
    let parsed;
@@ -66,8 +67,15 @@ export function toolkitCalendarDays20(period,auditId){
     for(const id of segment.sourceIds){
      const record=period.auditDetails[id];
      if(!record)throw Error('TOOLKIT_AVAILABILITY_OCCUPANCY_UNVERIFIED');
-     if(record.auditId!==auditId)slots.push({kind:'audit',auditRef:record.auditId,start:segment.start,end:segment.end,
-      company:record.company,scopes:clean(record.scopes).split(/[,;|]/).map(clean).filter(Boolean),status:record.state});
+     if(record.auditId!==auditId){
+      const current={kind:'audit',auditRef:record.auditId,start:segment.start,end:segment.end,
+       company:record.company,scopes:clean(record.scopes).split(/[,;|]/).map(clean).filter(Boolean),status:record.state};
+      const previous=slots.at(-1);
+      if(record.combinedVisitId&&previous?.combinedVisitId===record.combinedVisitId&&previous.status===current.status&&previous.end===current.start){
+       previous.end=current.end;
+       previous.scopes=[...new Set([...previous.scopes,...current.scopes])];
+      }else slots.push(record.combinedVisitId?{...current,combinedVisitId:record.combinedVisitId}:current);
+     }
     }
    }
   }

@@ -59,9 +59,14 @@ export function renderEcasApprovalDigest20(briefings){
   const timestamp=new Date(briefings[0]?.renderedAt??NaN);
   if(Number.isFinite(timestamp.getTime()))context.NB_externalOperationalSubject_=()=>
    'Overzicht auditopdrachten Ecert — '+formatDate(timestamp,timeZone,'dd-MM-yyyy HH:mm');
-  const items=briefings.map(briefing=>context.NB_normalizePayload_(eventKey,{...briefing,
-   eventType:eventKey,resultStatus:'Accepted',skipAuditBriefing:true,validation:{},
-   scopePresentation:{},renderTimeZone:timeZone},config));
+  const items=briefings.map(briefing=>{
+   const type=briefing.eventType==='ECAS_AUDIT_REJECTED_DIGEST'?'ECAS_AUDIT_REJECTED_DIGEST':
+    briefing.auditorReassigned||briefing.scheduleReadjusted?'ECAS_AUDIT_CHANGED_DIGEST':eventKey;
+   const locations=(briefing.locationChanges||[]).map(change=>`${change.date}: locatie ${change.from} → ${change.to}`);
+   const ecasComment=locations.length?[briefing.ecasComment,...locations].filter(Boolean).join('\n'):briefing.ecasComment;
+   return context.NB_normalizePayload_(type,{...briefing,ecasComment,eventType:type,resultStatus:'Accepted',
+    skipAuditBriefing:true,validation:{},scopePresentation:{},renderTimeZone:timeZone},config);
+  });
   return context.NB_renderExternalOperationalDigest_('',items);
  });
 }

@@ -26,7 +26,9 @@ const readEnd=server.indexOf("if(['GET','POST'].includes(req.method)&&u.pathname
 const readRoute=server.slice(readStart,readEnd);
 assert.match(readRoute,/rotationHistoryStore\.read\(\)/);
 assert.match(readRoute,/rotationRealizedAuditRows20/);
-assert.match(readRoute,/result\.historySource=rotationHistoryFirestoreReadEnabled\?'DEV_FIRESTORE':'SHEETS'/);
+assert.match(readRoute,/const firestoreHistory=modelCNativeCutover\|\|rotationHistoryFirestoreReadEnabled/);
+assert.match(readRoute,/readRotationHistorySource\(\{includeCompleted:!firestoreHistory\}\)/);
+assert.match(readRoute,/result\.historySource=firestoreHistory\?'DEV_FIRESTORE':'SHEETS'/);
 assert.match(readRoute,/result\.rows=result\.rows\.filter\(row=>row\.auditorUid===uid\)/);
 assert.match(legacy,/assignedUid20\(h,row,\{required:true,assignedEmail:assignedTo\}\)/);
 assert.match(legacy,/lifecycleCapture\.realizedAudit=\{/);

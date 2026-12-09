@@ -27,7 +27,7 @@ has(r5,'class="compositionPanel20"','compact composition panel is part of existi
 has(r5,'class="scopeMinutes20" type="number" step="0.25"','composition controls accept quarter hours');
 has(r5,'minutes:Math.round(Number(field.value)*60)','hour inputs convert only in canonical payload');
 has(r5,'Save is unavailable: the secure DEV atomic writer','writer guard is visibly explained to manager');
-has(r5,"visits:[{...selected,blocks:selected.blocks.map(b=>({...b}))}]",
+has(r5,"visits:[{...selected,auditorUid:composition20.auditorIds.get(selected.auditorEmail)||auditorUidMap20.get(selected.auditorEmail)||'',blocks:selected.blocks.map(b=>({...b}))}]",
  'Separately commits only the selected scope, not all unsaved obligations');
 has(r5,"scopes.length<(previous?1:2)",
  'later final obligation can continue in the same canonical Planner');

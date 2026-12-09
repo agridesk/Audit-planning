@@ -17,7 +17,7 @@ const swapReadOnlyRoutes=new Set([
 
 ]);
 
-export function devCutoverFreezeDecision20({isDev,freezeEnabled,method,path,backfillWriteEnabled,legacyWritersFrozen,atomicPlanningEnabled=false,groupedVisitSaveEnabled=false,conceptReservationBridgeEnabled=false,scopeConstraintManagementEnabled=false,companyScopeFirestoreEnabled=false,addOnConfirmationEnabled=false,swapDirectRouteEnabled=false,swapProposalRouteEnabled=false,swapDirectWriteRoutesEnabled=false,nativeNotificationPreview=false,nativeNotificationTestMail=false}={}){
+export function devCutoverFreezeDecision20({isDev,freezeEnabled,method,path,backfillWriteEnabled,legacyWritersFrozen,atomicPlanningEnabled=false,groupedVisitSaveEnabled=false,conceptReservationBridgeEnabled=false,scopeConstraintManagementEnabled=false,companyScopeFirestoreEnabled=false,companyCreateFirestoreEnabled=false,addOnConfirmationEnabled=false,swapDirectRouteEnabled=false,swapProposalRouteEnabled=false,swapDirectWriteRoutesEnabled=false,nativeNotificationPreview=false,nativeNotificationTestMail=false,nativeReadjustTimeEnabled=false,nativeEcasReviewEnabled=false}={}){
  if(isDev!==true||freezeEnabled!==true)return {allow:true};
  const verb=String(method||'').toUpperCase();
  if(['GET','HEAD','OPTIONS'].includes(verb))return {allow:true};
@@ -36,8 +36,13 @@ export function devCutoverFreezeDecision20({isDev,freezeEnabled,method,path,back
   return {allow:true};
  if(atomicPlanningEnabled===true&&conceptReservationBridgeEnabled===true&&verb==='POST'&&path==='/api/v1/internal/concept-reservations')return {allow:true,atomicOwned:true};
  if(atomicPlanningEnabled===true&&groupedVisitSaveEnabled===true&&verb==='POST'&&path==='/api/v1/planning/grouped-visit-save')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&verb==='POST'&&(
+    nativeReadjustTimeEnabled===true&&path==='/api/v1/manager/readjust-time'||
+    nativeEcasReviewEnabled===true&&path==='/api/v1/notifications-manager-20/ecas-review'))return {allow:true,atomicOwned:true};
  if(atomicPlanningEnabled===true&&scopeConstraintManagementEnabled===true&&verb==='POST'&&
     path==='/api/v1/manager/scope-constraints')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&companyCreateFirestoreEnabled===true&&verb==='POST'&&
+    path==='/api/v1/manager/company-management/create')return {allow:true,atomicOwned:true};
  if(atomicPlanningEnabled===true&&companyScopeFirestoreEnabled===true&&verb==='POST'&&
     path==='/api/v1/manager/company-management/scopes/certification')return {allow:true,atomicOwned:true};
  if(atomicPlanningEnabled===true&&addOnConfirmationEnabled===true&&verb==='POST'&&

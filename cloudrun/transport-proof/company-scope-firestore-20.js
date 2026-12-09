@@ -14,7 +14,7 @@ const patched=(table,row,fields)=>({row:{...row,cells:table.headers.map((name,i)
 const created=(table,key,fields)=>({create:true,row:{key,rowIndex:Math.max(1,...table.rows.map(row=>row.rowIndex))+1,
  cells:table.headers.map(name=>fields[name]??'')}});
 
-export function createCompanyScopeFirestore20(store,{planning,validateDestination}={}){
+export function createCompanyScopeFirestore20(store,{planning,validateDestination,readAuditHeaders}={}){
  async function read(table){
   const result=await store.readTable(table);
   if(!result||result.meta.stale)throw error('COMPANY_REFERENCE_UNAVAILABLE');
@@ -92,11 +92,15 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
    const destination=clean(body.destination),sourceAuditId=clean(body.sourceAuditId);
    const windowFrom=clean(body.windowFrom),windowThrough=clean(body.windowThrough);
    if(!planning||!validateDestination)throw error('SCOPE_AUDIT_ROUTE_UNAVAILABLE');
-   if(!['NEW','EXISTING'].includes(destination)||!sourceAuditId||
+   if(!['NEW','EXISTING'].includes(destination)||destination==='EXISTING'&&!sourceAuditId||
       !/^\d{4}-\d{2}-\d{2}$/.test(windowFrom)||!/^\d{4}-\d{2}-\d{2}$/.test(windowThrough)||windowFrom>windowThrough)
     throw error('SCOPE_AUDIT_DESTINATION_REQUIRED',400);
+   const customHours=clean(body.customHours).replace(',','.');
+   if(customHours&&(!/^\d+(?:\.\d{1,2})?$/.test(customHours)||Number(customHours)<0.25||
+      Number(customHours)>200||!Number.isInteger(Number(customHours)*4)))
+    throw error('INVALID_COMPANY_HOURS',400);
    const operationId=createHash('sha256').update(JSON.stringify([
-    'COMPANY_SCOPE_AUDIT',actor.auditorId,companyUid,scopeCode,destination,sourceAuditId,windowFrom,windowThrough
+    'COMPANY_SCOPE_AUDIT',actor.auditorId,companyUid,scopeCode,destination,sourceAuditId,windowFrom,windowThrough,...(customHours?[Number(customHours)]:[])
    ])).digest('hex');
    const auditId=destination==='EXISTING'?sourceAuditId:'VIS-CS-'+operationId.slice(0,24);
    const prior=await planning.readOutbox(operationId);
@@ -105,8 +109,9 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
    const scope=checkScope(scopes,scopeCode);
    const company=find(companies,{Company_UID:companyUid})[0];
    const [bodies,versions,overrides,source]=await Promise.all([
-    read('certification_bodies'),read('scope_versions'),read('company_scope_hours'),planning.readAudit(sourceAuditId)
+    read('certification_bodies'),read('scope_versions'),read('company_scope_hours'),sourceAuditId?planning.readAudit(sourceAuditId):null
    ]);
+   if(sourceAuditId&&!source)throw error('SCOPE_AUDIT_POLICY_UNVERIFIED');
    const bodyId=clean(field(scopes,scope,'Certification_Body_ID'));
    if(!bodyId||find(bodies,{Certification_Body_ID:bodyId}).filter(row=>yes(field(bodies,row,'Active'))).length!==1)
     throw error('COMPANY_SCOPE_CB_NOT_ACTIVE');
@@ -122,6 +127,19 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
     .map(item=>({...item,Effective_From:effectiveDay(item.Effective_From),Effective_To:effectiveDay(item.Effective_To)}));
    const companyOverrides=records(overrides).filter(item=>clean(item.Company_UID)===companyUid&&clean(item.ScopeCode)===scopeCode)
     .map(item=>({...item,EffectiveFrom:effectiveDay(item.EffectiveFrom),EffectiveTo:effectiveDay(item.EffectiveTo)}));
+   let hoursOverride;
+   if(customHours){
+    if(existing||companyOverrides.length)throw error('SCOPE_AUDIT_CUSTOM_HOURS_ALREADY_CONFIGURED');
+    const overrideId='OV_'+operationId.slice(0,32);
+    const now=new Date().toISOString();
+    const effectiveFrom=windowFrom<now.slice(0,10)?windowFrom:now.slice(0,10);
+    const entry={OverrideId:overrideId,Company_UID:companyUid,ScopeCode:scopeCode,Hours:Number(customHours),
+     EffectiveFrom:effectiveFrom,Status:'ACTIVE',Revision:1,CreatedAt:now,CreatedBy:actor.email??actor.auditorId,
+     ChangeReason:'Company Management 2.0 scope assignment',ScopeVersionPolicy:'CURRENT_AT_OBLIGATION_CREATION'};
+    if(Object.keys(entry).some(name=>!overrides.headers.includes(name)))throw error('COMPANY_HOURS_SCHEMA_UNAVAILABLE');
+    hoursOverride=created(overrides,overrideId,entry).row;
+    companyOverrides.push(entry);
+   }
    const resolved=resolveCompanyScopeHours20({companyId:companyUid,scopeCode,effectiveDate:windowFrom,
     companyScopes:records({...relations,rows:[relation.row]}),overrides:companyOverrides,scopeVersions});
    const policy=await validateDestination({companyUid,scopeCode,destination,source,windowFrom,windowThrough});
@@ -133,13 +151,14 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
    const result=await planning.commitCompanyScopeAudit({
     operationId,actorId:actor.auditorId,companyUid,companyName:clean(field(companies,company,'Company')),
     scopeCode,scopeSlot:clean(field(scopes,scope,'SlotKey')),destination,sourceAuditId,auditId,obligationId,relation,
-    headers:source?.snapshot?.headers,expectedRevision:source?.revision??null,
+    headers:source?.snapshot?.headers??await readAuditHeaders(),expectedRevision:source?.revision??null,
+    ...(hoursOverride?{hoursOverride}:{}),
     windowFrom,windowThrough,formalHours,
     referenceVersions:[companies,relations,scopes,bodies,versions,overrides].map(({table,meta})=>({table,updateTime:meta.updateTime})),
     obligation:{...policy,companyUid,scopeCode,formalHours,scopeVersionId:resolved.scopeVersionId,
      companyScopeId:clean(field(relations,relation.row,'Company_Scope_ID')),certificationBodyId:bodyId,
      cycleKey,baseExpiry:'',effectiveExpiry:'',expirySource:recurring?'CERTIFICATE_PENDING':'',
-     formalHoursSource:resolved.source,windowFrom,windowTo:windowThrough,triggerSource:'COMPANY_SCOPE'}
+     formalHoursSource:resolved.source,...(resolved.overrideId?{hoursOverrideId:resolved.overrideId}:{}),windowFrom,windowTo:windowThrough,triggerSource:'COMPANY_SCOPE'}
    });
    return {ok:true,...result};
   }

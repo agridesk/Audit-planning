@@ -3,8 +3,8 @@ import {createPlanningOverlayService} from './availability-planning-overlay-serv
 import {createAvailabilityHttpRouter} from './availability-http-api-20.js';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const headers=['Audit ID','Status','Assigned to','Planning JSON','Company'];
-const row=(id,owner,date,company)=>[id,'Accepted',owner,JSON.stringify([{date,start:'09:00',end:'17:00'}]),company];
+const headers=['Audit ID','Status','Assigned to','Auditor_UID','Planning JSON','Company'];
+const row=(id,owner,date,company)=>[id,'Accepted',owner,owner.split('@')[0],JSON.stringify([{date,start:'09:00',end:'17:00'}]),company];
 const rows=[headers,row('a1','a@example.com','2026-01-13','Test Orchid'),row('a2','a@example.com','2027-08-27','Test Orchids West'),row('b1','b@example.com','2026-04-17','Test Orchids Other')];
 const auditors=[{auditorId:'a',email:'a@example.com'},{auditorId:'b',email:'b@example.com'}];
 const storage={read:async()=>({blocks:[]}),mutate:async()=>({success:true})};

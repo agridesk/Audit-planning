@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 const server=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 const portal=readFileSync(new URL('./manager-portal.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('./manager-portal.html',import.meta.url),'utf8');
-assert.match(server,/async function session\(req\)/);
+assert.match(server,/async function session\(req,\{firestoreRoster=false\}=\{\}\)/);
 assert.match(server,/\/api\/v1\/session/);
 assert.match(server,/actor\.role!=='manager'/);
 assert.match(server,/NOTIFICATION_QUEUE_SOURCE_TRUNCATED/);

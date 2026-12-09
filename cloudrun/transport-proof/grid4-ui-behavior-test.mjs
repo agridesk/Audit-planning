@@ -5,7 +5,7 @@ const begin=source.indexOf('var grid4State='),end=source.indexOf('function rende
 assert.ok(begin>=0&&end>begin,'Grid 4 UI code section present');
 const snippet=source.slice(begin,end);
 const code=new Function('locationText','gpsValue','effectiveExpiry','eligibilityConflictText',
-  'var currentView="open";'+snippet+';return {apply:grid4Apply,state:grid4State,view:v=>currentView=v};');
+  'var currentView="open",actorRole="manager";'+snippet+';return {apply:grid4Apply,state:grid4State,view:v=>currentView=v};');
 const grid=code(r=>r.location||'',r=>r.gps||'',r=>r.expirationDate||'',r=>r.latestComment||'');
 const sample=[
  {auditId:'A',company:'Alpha',scopesText:'ABC, GAP',requiredHours:8,planningWindowFrom:'2026-11-01'},

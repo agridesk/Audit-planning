@@ -65,7 +65,7 @@ assert.ok(ui.includes('auditor-head')&&ui.includes('auditor-cell'),'Auditor colu
 assert.ok(html.includes('body.actor-auditor .auditor-head,body.actor-auditor .auditor-cell{display:none}'),'Auditor Grid must hide redundant Auditor column');tests++;
 assert.ok(!html.includes('.region-head,.region-cell,.map-head,.map-cell,.self-head,.self-cell{display:none}'),'Auditor Grid must retain the Map column at laptop breakpoint');tests++;
 assert.ok(!html.includes('.region-head,.region-cell,.map-head,.map-cell,.self-head,.self-cell{display:none}'),'Laptop breakpoint must not hide Google Maps pin');tests++;
-assert.ok(html.includes('body.actor-auditor .expiry-head,body.actor-auditor .expiry-cell{display:none}')&&!html.includes('body.actor-auditor .required-head,body.actor-auditor .required-cell{display:none}'),'Auditor Grid must retain Required hours on laptop');tests++;
+assert.ok(html.includes('body.actor-auditor .expiry-head,body.actor-auditor .expiry-cell,body.actor-auditor .expiry-filter{display:none}')&&!html.includes('body.actor-auditor .required-head,body.actor-auditor .required-cell{display:none}'),'Auditor Grid must retain Required hours on laptop');tests++;
 assert.ok(html.includes('body.actor-auditor .table-wrap{overflow-x:clip;overflow-y:visible;width:100%;max-width:100%}')&&html.includes('body.actor-auditor table{min-width:0;width:100%;max-width:100%;table-layout:fixed}'),'Auditor Grid must not create a nested horizontal scroll container');tests++;
 assert.ok(html.includes('body.actor-auditor{overflow-x:clip}')&&html.includes('body.actor-auditor main{min-width:0;max-width:100%;overflow-x:clip}')&&html.includes('body.actor-auditor main>*{min-width:0;max-width:100%}'),'Auditor Grid must not create page-level horizontal overflow');tests++;
 assert.ok(html.includes('.selection-bar{display:none;align-items:center;gap:7px;flex-wrap:wrap;min-width:0;max-width:100%;')&&html.includes('class="grid-toolbar"'),'Auditor Grid controls must wrap inside the viewport');tests++;
@@ -75,12 +75,12 @@ assert.ok(html.includes('.table-wrap{overflow-x:auto;overflow-y:visible')&&html.
 for(const forbidden of ["'FULLY UNAVAILABLE'","'PARTLY OCCUPIED'","'SOFT WARNING'","'YES')+'</div>'"]){
   assert.equal(r5.includes(forbidden),false,'Legacy calendar label remains: '+forbidden);tests++;
 }
-for(const required of ["'Unavailable'","'Partly unavailable'","'Auditor less available'","'Company less available'","'Auditor + company less available'","s.start+'–'+s.end","'Earliest execution date: '+minExecutionDate+' (minimum interval)'","'Planning window expired: '+selectedWindow.to"]){
+for(const required of ["'Unavailable'","'Partly unavailable'","'Auditor less available'","'Company less available'","'Auditor + company less available'","s.start+'–'+s.end","row('Earliest execution','Hard · '+minimum+' (minimum interval)')","'No planning days available: the planning window ended on '+selectedWindow.to"]){
   assert.ok(r5.includes(required),'Missing calendar UX token: '+required);tests++;
 }
 
 assert.ok(ui.includes('selectionExcelSafeCell(v)'),'Excel export must sanitize spreadsheet cell values');tests++;
-assert.ok(ui.includes('"GPS / Map","Scopes","Status","Expiration date"'),'Export must include full Grid 2.0 columns including auditor-hidden expiration date');tests++;
+assert.ok(ui.includes('"GPS / Map","Scopes","Status","Valid until"'),'Export must include full Grid 2.0 columns including auditor-hidden expiration date');tests++;
 assert.ok(ui.includes('"Hours planned","Auditor","Alert"'),'Export must include hours, auditor and alert columns');tests++;
 assert.ok(!ui.slice(ui.indexOf('function selectionExportHeaders()'),ui.indexOf('function selectionExcelSafeCell(')).includes('"Audit ID"'),'Export must exclude internal Audit ID');tests++;
 assert.ok(ui.includes('gpsValue(r)'),'Export GPS links must use canonical grid GPS source');tests++;

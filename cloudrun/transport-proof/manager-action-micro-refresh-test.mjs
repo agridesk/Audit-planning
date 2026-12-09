@@ -110,7 +110,7 @@ assert.equal(syncFailure.didRelease(),true);
 
 const gateway=fs.readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 const failureStartOnServer=gateway.indexOf('function gridActionFailure20(');
-const failureEndOnServer=gateway.indexOf('async function respondToAtomicGridLifecycle(',failureStartOnServer);
+const failureEndOnServer=gateway.indexOf('\n}',failureStartOnServer)+2;
 assert.ok(failureStartOnServer>=0&&failureEndOnServer>failureStartOnServer);
 const logEntries=[];
 const errorContext=vm.createContext({randomUUID:()=> 'ref-generated',

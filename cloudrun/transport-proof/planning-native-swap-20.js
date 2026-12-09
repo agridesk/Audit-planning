@@ -113,6 +113,14 @@ export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, 
   const planning=JSON.parse(row[jsonColumn]);
   nextRow[jsonColumn]=JSON.stringify(Array.isArray(planning)?blocks:{...planning,blocks});
   nextRow[column(['dateplanned'])]=blocks.map(block=>block.date).sort()[0];
+  const internalReason=String(proposal.internalReason??'').trim();
+  if(internalReason){
+   const alertFields=new Map([['Manager comment (last)',internalReason],
+    ['Last manager decision','SWAP'],['Last decision timestamp',now]]);
+   headers.forEach((header,index)=>{
+    if(alertFields.has(header))nextRow[index]=alertFields.get(header);
+   });
+  }
   const revision=audit.revision+1;
   ecasAudits.push({auditId:id,companyUid:context.companyUid,auditorUid:audit.auditorId,
    approvalOperationId:audit.ecasApprovalOperationId??audit.lastOperationId??null,

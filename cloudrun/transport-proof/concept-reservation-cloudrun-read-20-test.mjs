@@ -16,7 +16,7 @@ const compositionPreflight = serverR15.slice(
 
 assert.ok(focused.includes("conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256'"),
   'Firestore cutover must skip reading the legacy reservation sheet');
-assert.ok(focused.includes('conceptReservationStore.list({from,to,auditorUids})'),
+assert.ok(focused.includes('workspaceReservationStore.list({from,to,auditorUids})')&&focused.includes('currentAuditorUid20(auditorValues,email,{required:true})'),
   'Firestore reservation projection must read by the eligible auditors canonical UIDs');
 assert.ok(focused.includes("col(auditorHeaders,['Auditor_UID','Auditor UID'])"),
   'Firestore reservation projection must resolve identity through Auditor_UID');
@@ -24,11 +24,11 @@ assert.ok(focused.includes('Object.assign(reservations,reservationProjection(pro
   'Firestore documents must pass through the existing canonical projection');
 assert.ok(focused.includes('conceptReservations:reservationSourceCount'),
   'the response count must reflect the selected reservation source');
-assert.doesNotMatch(focused, /conceptReservationStore\.(?:upsert|upsertBatch|release)\(/,
+assert.doesNotMatch(focused, /(?:conceptReservationStore|workspaceReservationStore)\.(?:upsert|upsertBatch|release)\(/,
   'the focused workspace read path must not write Firestore');
 assert.ok(directPlanning.includes("conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256'"),
   'direct planning must skip the legacy reservation sheet under the Firestore gate');
-assert.ok(directPlanning.includes('conceptReservationStore.list({from:dates[0],to:dates[dates.length-1],auditorUids:[auditorUid]})'),
+assert.ok(directPlanning.includes('reservationSource.list({from:dates[0],to:dates[dates.length-1],auditorUids:[auditorUid]})')&&directPlanning.includes('nativeSingle?native.reservationStore:conceptReservationStore'),
   'auditor self-planning collision checks must use reservations keyed by Auditor_UID');
 assert.ok(directPlanning.includes('if(!conceptReservationsFirestoreEnabled)for(let i=1;i<cr.length;i++)'),
   'the direct-planning projection must not write reservation rows to Sheets under the Firestore gate');

@@ -21,7 +21,8 @@ export function createPlanningFirestoreRoster20(readReferenceTable){
     emailColumn=column(table.headers,'E-mail','Email','E-mail address'),
     nameColumn=column(table.headers,'Name','Auditor Name','Full Name','Display Name'),
     roleColumn=column(table.headers,'Role','Function'),
-    activeColumn=column(table.headers,'Active','Is active');
+    activeColumn=column(table.headers,'Active','Is active'),
+    blockedWeekdaysColumn=column(table.headers,'Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays');
    if(uidColumn<0||emailColumn<0||roleColumn<0)
     throw Error('PLANNING_FIRESTORE_ROSTER_SCHEMA_INVALID');
    const all=table.rows.map(({key,cells})=>{
@@ -32,7 +33,8 @@ export function createPlanningFirestoreRoster20(readReferenceTable){
     if(!auditorId||!email||!role||String(key??'').trim()!==auditorId)
      throw Error('PLANNING_FIRESTORE_ROSTER_IDENTITY_INVALID');
     return {auditorId,email,displayName:String((nameColumn>=0?cells[nameColumn]:null)||cells[emailColumn]||'').trim(),
-     role,active:activeColumn<0||activeValue(cells[activeColumn])};
+     role,active:activeColumn<0||activeValue(cells[activeColumn]),
+     ...(blockedWeekdaysColumn<0?{}:{blockedWeekdays:String(cells[blockedWeekdaysColumn]??'').trim()})};
    });
    if(new Set(all.map(x=>x.auditorId)).size!==all.length||new Set(all.map(x=>x.email)).size!==all.length)
     throw Error('PLANNING_FIRESTORE_ROSTER_DUPLICATE_IDENTITY');

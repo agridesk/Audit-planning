@@ -1,13 +1,14 @@
-import {createGroupedVisitSave20} from './planning-grouped-visit-save-20.js';
+import {createCombinedVisitSave20,createGroupedVisitSave20} from './planning-grouped-visit-save-20.js';
 import {createCompanyScopeFirestore20} from './company-scope-firestore-20.js';
 import {companyFirstCertificationDate20} from './company-management-readmodel-20.js';
 import {createAuditRejectionReasons20} from './audit-rejection-reasons-20.js';
 import {createAuditorHistoryFirestore20} from './auditor-history-firestore-20.js';
 import {archivedGridBuilder20} from './planning-grid-source-registry-20.js';
+import {setFirestoreGridObligationSource20} from './planning-grid-source-registry-20.js';
 import {createPlanningSwapRoutes20} from './planning-swap-routes-20.mjs';
 import {createNativeModelCCancel20} from './planning-model-c-native-cancel-20.js';
 import {createNativeModelCApprove20} from './planning-model-c-native-approve-20.js';
-import {createNativeModelCComplete20} from './planning-model-c-native-complete-20.js';
+import {completedPlannedHours20,createNativeModelCComplete20} from './planning-model-c-native-complete-20.js';
 import {createNativeModelCReject20} from './planning-model-c-native-reject-20.js';
 import {buildModelCExtensionWriteSet20} from './planning-model-c-extension-writeset-20.js';
 import {createScopeExtensionFirestoreStore20} from './model-c-scope-extension-firestore-store-20.mjs';
@@ -27,6 +28,7 @@ import {buildRotationManager20} from './rotation-manager-20.mjs';
 import {createRotationRealizedAuditFirestoreStore20,portalCompletedDate20,prepareRotationRealizedAuditMigration20,rotationRealizedAuditRows20} from './rotation-realized-audit-firestore-20.mjs';
 import {diagnoseRotationUid20} from './rotation-uid-reconciliation-20.mjs';
 import {previewModelCVisitComposition20,firestoreModelCVisitInputs20} from './model-c-scope-visit-preview-20.mjs';
+import {createNativeReadjustTimeService20,prepareNativeReadjustTime20,readjustLocation20,readjustOnsite20} from './planning-native-readjust-20.js';
 import {requiredTogetherScopePairs20,requiredTogetherScopeGroups20,assertScopeSplitAllowed20,createFirestoreAddOnVisitValidator20,parentCertificatesFromFollowup20,withAddOnVisitExceptions20} from './scope-dependency-policy-20.mjs';
 import {devCutoverFreezeDecision20} from './dev-cutover-freeze-20.mjs';
 import {devCutoverConsole20} from './dev-cutover-console-20.mjs';
@@ -50,7 +52,7 @@ import {createFirestoreAvailabilityAdapter} from './availability-firestore-adapt
 import {createPlanningFirestoreAuthority} from './planning-firestore-authority-20.js';
 import {createPlanningDistributedGate,hasPlanningWriterTerminationEvidence,hasPlanningRecoveryWriterTerminationEvidence} from './planning-distributed-gate-20.js';
 import {createPlanningOutboxReconciler} from './planning-outbox-reconciler-20.js';
-import {createPlanningAtomicFirestoreStore} from './planning-atomic-firestore-store-20.js';
+import {createPlanningAtomicFirestoreStore,isPlanningDocumentId20} from './planning-atomic-firestore-store-20.js';
 import {createPlanningAtomicCommandService} from './planning-atomic-command-service-20.js';
 import {assertGasPlanningPreview20,normalizeGasPlanningRequest20,resolveGasPlanningManager20,resolveGasPlanningTarget20} from './planning-gas-bridge-20.mjs';
 import {createPlanningSchedulerOidcVerifier} from './planning-scheduler-oidc-20.mjs';
@@ -250,7 +252,8 @@ if(compositionWriteRequested&&(!runtime.isDev||!planningAtomicEnabled||
 const planningAtomicPrepEnabled=runtime.isDev&&process.env.AMS_DEV_ATOMIC_PREFLIGHT_ENABLED==='true';
 validatePlanningAtomicRuntime20({enabled:planningAtomicEnabled,legacyWriterRetired:process.env.AMS_GAS_LIFECYCLE_WRITER_RETIRED_VERIFIED==='true',managerOwnerShared:process.env.AMS_MANAGER_LIFECYCLE_OWNER_SHARED_VERIFIED==='true',backfillParityVerified:process.env.AMS_DEV_ATOMIC_BACKFILL_PARITY_VERIFIED==='true',liveWriterRouteParityVerified:process.env.AMS_DEV_ATOMIC_LIVE_WRITER_ROUTE_PARITY_VERIFIED==='true',otherAuthorityEnabled:planningAuthorityEnabled,deferredManagementRoutes:planningAtomicDeferredManagementRoutes20});
 const singleSavePilotAuditId=runtime.isDev?String(process.env.AMS_DEV_MODEL_C_PILOT_AUDIT_ID||''):'';
-const planningAtomicStore=(planningAtomicEnabled||planningAtomicPrepEnabled)?createPlanningAtomicFirestoreStore({projectId:project,getToken,singleSavePilotAuditId}):null;
+const planningAtomicStore=(planningAtomicEnabled||planningAtomicPrepEnabled)?createPlanningAtomicFirestoreStore({projectId:project,getToken,singleSavePilotAuditId,
+ automaticReadjustEcas:runtime.isDev&&process.env.AMS_DEV_AUTOMATIC_READJUST_ECAS==='true'}):null;
 const planningFirestoreRoster20=planningAtomicEnabled||planningAtomicPrepEnabled?createPlanningFirestoreRoster20(
  createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken}))):null;
 async function getPlanningRoster(){
@@ -452,9 +455,15 @@ const modelCNativeCutover=runtime.isDev&&process.env.AMS_DEV_MODEL_C_NATIVE_PUBL
 const companyScopeFirestore=modelCNativeCutover?createCompanyScopeFirestore20(
  createReferenceTablesFirestoreStore20({projectId:project,getToken}),{
   planning:planningAtomicStore,
+  async readAuditHeaders(){
+   const readBase=firestoreToolkitBaseSource20();
+   if(!readBase)throw Error('SCOPE_AUDIT_SCHEMA_UNAVAILABLE');
+   const [planning]=await readBase();
+   return planning[0];
+  },
   async validateDestination({companyUid,scopeCode,destination,source,windowFrom,windowThrough}){
-   if(!source||source.removed||!validateAddOnVisit)throw Error('SCOPE_AUDIT_POLICY_UNVERIFIED');
-   const context=await extensionModelCContext.readAuditContext({auditId:source.auditId,companyUid});
+   if(!validateAddOnVisit||destination==='EXISTING'&&(!source||source.removed))throw Error('SCOPE_AUDIT_POLICY_UNVERIFIED');
+   const context=source?await extensionModelCContext.readAuditContext({auditId:source.auditId,companyUid}):null;
    const existing=await extensionModelCContext.readCompanyObligations(companyUid);
    if(existing.some(item=>item.scopeCode===scopeCode&&['OPEN','LINKED_TO_VISIT'].includes(item.obligationState)))
     throw Error('SCOPE_AUDIT_ALREADY_OPEN');
@@ -724,6 +733,9 @@ const extensionModelCContext=runtime.isDev&&process.env.AMS_DEV_MODEL_C_LIFECYCL
  createScopeExtensionFirestoreStore20({projectId:project,getToken,
   migrationVerified:process.env.AMS_SCOPE_EXTENSION_MIGRATION_VERIFIED==='true',
   writerFenceVerified:process.env.AMS_SCOPE_EXTENSION_WRITER_FENCE_VERIFIED==='true'}):null;
+if(modelCNativeCutover&&extensionModelCContext)
+ setFirestoreGridObligationSource20(auditIds=>operationalFirestoreBoundary.run('manager-grid-obligations',
+  ()=>extensionModelCContext.readGridObligationValues(auditIds)));
 if(modelCNativeCutover&&(!extensionModelCContext||!planningAtomicEnabled||
  process.env.AMS_SCOPE_EXTENSION_AUTHORITY!=='FIRESTORE'||
  process.env.AMS_DEV_MODEL_C_NATIVE_EVENT_DELIVERY_VERIFIED!=='true'))
@@ -739,7 +751,7 @@ const verifiedNativeSaveReservations=verifiedNativeSaveEnabled?
 if(modelCNativeCutover||modelCSinglePilot||verifiedNativeSaveEnabled){
  if(!planningAtomicEnabled)
   throw Error('MODEL_C_NATIVE_PLAN_ANCILLARY_SOURCES_UNVERIFIED');
- setNativeSinglePlanSource20(async({auditId})=>{
+ setNativeSinglePlanSource20(async({auditId,readjust=false})=>{
   const pilot=modelCSinglePilot?.auditId===auditId;
   const contextStore=pilot?scopedSinglePilotContext:(verifiedNativeSaveContext??extensionModelCContext);
   const saveQualifications=pilot?pilotQualificationStore:(verifiedNativeSaveQualifications??scope20QualificationsStore);
@@ -749,7 +761,8 @@ if(modelCNativeCutover||modelCSinglePilot||verifiedNativeSaveEnabled){
   const [audit,base,qualification]=await Promise.all([
    planningAtomicStore.readAudit(auditId),firestoreToolkitBaseSource20()(),saveQualifications.readSnapshot()
   ]);
-  if(!audit||audit.removed||audit.pendingOperationId||audit.snapshot?.status!=='Pending Planning')
+  const statuses=readjust?['Pending Approval','Approved','Accepted']:['Pending Planning'];
+  if(!audit||audit.removed||audit.pendingOperationId||!statuses.includes(audit.snapshot?.status))
    throw Error('MODEL_C_NATIVE_PLAN_AUDIT_UNVERIFIED');
   const headers=audit.snapshot.headers,companyIndex=headers.indexOf('Company_UID');
   const companyUid=companyIndex<0?'':String(audit.snapshot.row[companyIndex]??'').trim();
@@ -806,6 +819,21 @@ const groupedVisitSave=groupedVisitSaveEnabled?createGroupedVisitSave20({
  readDependencies:readFirestoreScopeDependencies20,readRoster:getPlanningRoster,validateVisit:nativeSinglePlanPreflight20,
  availabilityService:service,hardGate:enforceAvailabilityHardGate20
 }):null;
+const combinedVisitSave=modelCNativeCutover&&groupedVisitSaveEnabled?createCombinedVisitSave20({
+ store:planningAtomicStore,gate:planningGlobalGate,readSource:nativeSinglePlanSource20,
+ readRoster:getPlanningRoster,validateVisit:nativeSinglePlanPreflight20,availabilityService:service,hardGate:enforceAvailabilityHardGate20
+}):null;
+const nativeReadjustTime=modelCNativeCutover&&process.env.AMS_DEV_NATIVE_READJUST_ENABLED==='true'?createNativeReadjustTimeService20({
+ store:planningAtomicStore,gate:planningGlobalGate,availabilityService:service,hardGate:enforceAvailabilityHardGate20,
+ readRoster:getPlanningRoster,validateVisit:async({actor,audit,auditor,planningJson})=>{
+  const planning=JSON.parse(planningJson);
+  const result=await nativeSinglePlanPreflight20({actor,readjust:true,body:{authorityPreflight:true,auditId:audit.auditId,
+   auditorUid:auditor.auditorId,auditorEmail:auditor.email,auditorName:auditor.displayName,
+   sourceRevision:audit.snapshot.sourceRevision,blocks:Array.isArray(planning)?planning:planning.blocks}});
+  return result.success===true&&result.authorityPreflight===true;
+ }
+}):null;
+const readyDateAdjustmentEnabled=Boolean(nativeReadjustTime&&runtime.isDev&&process.env.AMS_DEV_READY_DATE_ADJUSTMENT==='true');
 const planningAtomicComposition=compositionWriteRequested?createVisitCompositionAtomicService20({
  modelCCompositionEnabled:runtime.isDev&&process.env.AMS_DEV_MODEL_C_LIFECYCLE_WRITE_ENABLED==='true',
  store:planningAtomicStore,gate:planningGlobalGate,availabilityService:service,
@@ -1069,6 +1097,9 @@ const nativeAccept=modelCNativeCutover||verifiedNativeSaveEnabled?
  createNativeModelCApprove20({store:planningAtomicStore,gate:planningGlobalGate,readRoster:getPlanningRoster,action:'ACCEPT'}):null;
 const nativeCancel=modelCNativeCutover||verifiedNativeSaveEnabled?
  createNativeModelCCancel20({store:planningAtomicStore,gate:planningGlobalGate,readRoster:getPlanningRoster}):null;
+const nativeReadjustReplan=nativeReadjustTime?createNativeModelCCancel20({
+ store:planningAtomicStore,gate:planningGlobalGate,readRoster:getPlanningRoster,readjust:true
+}):null;
 const prodManagerLifecycle=runtime.mode==='PROD'&&process.env.AMS_PROD_MANAGER_LIFECYCLE_FIRESTORE_ENABLED==='true'?(()=>{
  const store=createPlanningAtomicFirestoreStore({
   projectId:runtime.project,getToken,prefix:'ams_planning_20_prod',productionManagerLifecycle:true
@@ -1126,6 +1157,7 @@ async function respondToAtomicGridLifecycle(req,res,{actor,body,action}){
 }
 const planningAtomicTransfer=modelCNativeCutover?createNativePlanningTransfer20({
  store:planningAtomicStore,gate:planningGlobalGate,
+ availabilityService:service,hardGate:enforceAvailabilityHardGate20,
  readCandidates:async({actor,auditId,fromUid})=>{
   const params=new URLSearchParams({auditId,fromUid});
   const response=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/manager/auditor-management/audit/transfer-candidates?'+params,
@@ -1384,14 +1416,14 @@ const overlay=createPlanningOverlayService({
  },
  listCanonicalAuditors:async({fresh=false}={})=>{
   const roster=await (planningAtomicEnabled?getPlanningRoster():rosterFor({fresh}));
-  return roster.filter(x=>x.auditorId&&!x.auditorId.startsWith('manager:')).map(x=>({auditorId:x.auditorId,email:x.email}));
+  return roster.filter(x=>x.auditorId&&!x.auditorId.startsWith('manager:')).map(x=>({auditorId:x.auditorId,email:x.email,blockedWeekdays:x.blockedWeekdays}));
  }
 });
 const availability=createAvailabilityHttpRouter({service:overlay,resolveIdentity:req=>session(req,{firestoreRoster:planningAtomicEnabled}),listAuditors:async actor=>{
  const roster=await (planningAtomicEnabled?getPlanningRoster():rosterFor());
  return {
   directory:roster.filter(x=>actor.role==='auditor'?x.auditorId===actor.auditorId:x.role==='auditor').map(x=>({auditorId:x.auditorId,displayName:x.displayName})),
-  canonicalAuditors:roster.filter(x=>x.auditorId&&!x.auditorId.startsWith('manager:')).map(x=>({auditorId:x.auditorId,email:x.email}))
+  canonicalAuditors:roster.filter(x=>x.auditorId&&!x.auditorId.startsWith('manager:'))
  };
 }});
 async function legacyAvailabilityDiagnostic(req,res){
@@ -1452,6 +1484,29 @@ async function legacyHardMigration(req,res){
  const result=await migrateLegacyHardHistory({plan,adapter,dryRun:false});
  res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
  res.end(JSON.stringify(result));
+}
+async function ecasTransferReview(req,res){
+ const send=(code,body)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
+ if(!runtime.isDev||!planningAtomicStore)return send(404,{error:'ECAS_REVIEW_UNAVAILABLE'});
+ const actor=await session(req);
+ if(actor?.role!=='manager')return send(actor?403:401,{error:'MANAGER_SESSION_REQUIRED'});
+ if(req.method==='GET'){
+  const items=await planningAtomicStore.listNativeNotificationOverview();
+  return send(200,{items:items.flatMap(item=>item.review?[item.review]:[])});
+ }
+ if(req.headers.origin!=='https://'+req.headers.host)return send(403,{error:'ORIGIN_REJECTED'});
+ let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8192)return send(413,{error:'REQUEST_TOO_LARGE'});}
+ let body;try{body=JSON.parse(raw);}catch{return send(400,{error:'INVALID_JSON'});}
+ const operationId=String(body?.operationId??''),recipientEmail=String(body?.recipientEmail??'').trim().toLowerCase(),reason=String(body?.reason??'').trim();
+ if(!/^[A-Za-z0-9_-]{1,200}_ECAS_RELEASE$/.test(operationId)||recipientEmail.length>254||!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(recipientEmail)||!reason||reason.length>2000)
+  return send(400,{error:'ECAS_RELEASE_INPUT_INVALID'});
+ try{
+  const result=await planningAtomicStore.releaseEcasTransfer({operationId,actorUid:actor.auditorId||actor.email,recipientEmail,reason});
+  return send(200,{ok:true,...result});
+ }catch(error){
+  if(/^ECAS_RELEASE_/.test(error.message))return send(409,{error:error.message});
+  throw error;
+ }
 }
 async function notificationsManagerOverview(req,res){
  const actor=await session(req);
@@ -2397,6 +2452,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify({success:false,error:'NOT_FOUND'}));return;
   }
+  const companyCreateFirestoreEnabled=Boolean(runtime.isDev&&modelCNativeCutover&&rejectReferences);
   const cutoverFreeze=devCutoverFreezeDecision20({
    isDev:runtime.isDev,
    freezeEnabled:process.env.AMS_DEV_CUTOVER_HTTP_WRITE_FREEZE_ENABLED==='true',
@@ -2407,9 +2463,12 @@ http.createServer(async(req,res)=>{
    groupedVisitSaveEnabled:Boolean(groupedVisitSave),
    scopeConstraintManagementEnabled:Boolean(scopeConstraintManagement),
    companyScopeFirestoreEnabled:Boolean(companyScopeFirestore),
+   companyCreateFirestoreEnabled,
    addOnConfirmationEnabled:Boolean(modelCNativeCutover&&validateAddOnVisit),
    nativeNotificationPreview:Boolean(notificationPreviewFirestore),
    nativeNotificationTestMail:Boolean(notificationTestFirestore),
+   nativeReadjustTimeEnabled:Boolean(nativeReadjustTime),
+   nativeEcasReviewEnabled:Boolean(modelCNativeCutover&&planningAtomicStore),
    conceptReservationBridgeEnabled:conceptReservationsFirestoreEnabled,
    swapDirectRouteEnabled:swap20DirectRouteEnabled,
    swapProposalRouteEnabled:swap20ProposalRouteEnabled,
@@ -2497,6 +2556,99 @@ http.createServer(async(req,res)=>{
    if(prodManagerAction&&!Object.hasOwn(prodManagerLifecycle,action)){await proxy(req,res,Buffer.from(raw));return;}
    const actorCtx={...actor,cookie:String(req.headers.cookie||'')};
    await respondToAtomicGridLifecycle(req,res,{actor:actorCtx,body,action});return;
+  }
+  if(req.method==='GET'&&u.pathname==='/planning-readjust-panel-20.js'){
+   if(!nativeReadjustTime||(await session(req))?.role!=='manager'){res.writeHead(404);res.end();return;}
+   const {readFile}=await import('node:fs/promises');
+   res.writeHead(200,{'content-type':'application/javascript; charset=utf-8','cache-control':'no-store'});
+   res.end(await readFile(new URL('./planning-readjust-panel-20.js',import.meta.url)));return;
+  }
+  if(req.method==='POST'&&u.pathname==='/api/v1/planning/ready-date-adjustment'){
+   const reply=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
+   if(!readyDateAdjustmentEnabled)return reply(404,{error:'ADJUSTMENT_UNAVAILABLE'});
+   if(req.headers.origin!=='https://'+req.headers.host)return reply(403,{error:'ORIGIN_REJECTED'});
+   const actor=await session(req);
+   const body=await readBoundedJson(req,16384);
+   if(!actor)return reply(401,{error:'SESSION_REQUIRED'});
+   if(!isPlanningDocumentId20(body?.auditId))return reply(400,{error:'ADJUSTMENT_INPUT_INVALID'});
+   try{
+    const audit=await planningAtomicStore.readAudit(body.auditId);
+    if(!audit)return reply(404,{error:'READJUST_AUDIT_NOT_FOUND'});
+    let result;
+    if(body.intent==='propose'&&actor.role==='manager'){
+     if(!Array.isArray(body.dates)||body.dates.length!==audit.blocks.length)return reply(400,{error:'ADJUSTMENT_INPUT_INVALID'});
+     const blocks=audit.blocks.map((block,index)=>({date:body.dates[index],start:block.start,end:block.end}));
+     const change=prepareNativeReadjustTime20({audit,actorRole:'manager',actorUid:actor.auditorId,allowDateChange:true,
+      expectedSourceRevision:body.baseRevision,requestedBlocks:blocks,reason:'Proposed date change',now:new Date().toISOString()});
+     if(change.unchanged)return reply(400,{error:'ADJUSTMENT_DATE_UNCHANGED'});
+     result=await planningAtomicStore.saveReadyAdjustment({auditId:body.auditId,actor,proposalId:randomUUID(),baseRevision:body.baseRevision,
+      bookingRevision:body.bookingRevision,blocks,scopes:[],externalReason:body.externalReason});
+    }else if(actor.role==='auditor'&&audit.auditorId===actor.auditorId){
+     const proposal=audit.snapshot.readyAdjustment;
+     if(!proposal||proposal.proposalId!==body.proposalId||proposal.state!=='AWAITING_ACCEPTANCE')
+      return reply(409,{error:'ADJUSTMENT_NOT_PENDING'});
+     if(body.intent==='decline')result=await planningAtomicStore.declineReadyAdjustment({auditId:body.auditId,actor,proposalId:body.proposalId});
+     else if(body.intent==='accept')result=await nativeReadjustTime({actor,proposal,body:{auditId:body.auditId,
+      expectedRevision:proposal.bookingRevision,expectedSourceRevision:proposal.baseRevision,requestedBlocks:proposal.blocks,
+      reason:'Accepted proposed audit date',externalReason:proposal.externalReason}});
+     else return reply(400,{error:'ADJUSTMENT_INPUT_INVALID'});
+    }else return reply(403,{error:'ADJUSTMENT_REQUEST_FORBIDDEN'});
+    planningCache.invalidate();
+    return reply(200,{success:true,result});
+   }catch(error){return reply(409,{error:String(error.message||'ADJUSTMENT_FAILED')});}
+  }
+  if(['GET','POST'].includes(req.method)&&u.pathname==='/api/v1/manager/readjust-time'){
+   const reply=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
+   if(!nativeReadjustTime)return reply(404,{error:'READJUST_UNAVAILABLE'});
+   const actor=await session(req);
+   if(actor?.role!=='manager')return reply(actor?403:401,{error:'MANAGER_SESSION_REQUIRED'});
+   if(req.method==='GET'){
+    const auditId=String(u.searchParams.get('auditId')??'').trim();
+    if(!auditId)return reply(200,{enabled:true,today:new Date().toISOString().slice(0,10)});
+    if(!isPlanningDocumentId20(auditId))return reply(400,{error:'READJUST_INPUT_INVALID'});
+    const audit=await planningAtomicStore.readAudit(auditId);
+    if(!audit)return reply(404,{error:'READJUST_AUDIT_NOT_FOUND'});
+    try{
+     prepareNativeReadjustTime20({audit,actorRole:actor.role,actorUid:actor.auditorId,expectedSourceRevision:audit.snapshot?.sourceRevision,
+      requestedBlocks:audit.blocks,reason:'Readjust preview',now:new Date().toISOString()});
+     if(!await planningAtomicStore.hasNativePlanWriterFence(auditId)||!audit.claimIds?.length)
+      return reply(409,{error:'READJUST_EXISTING_CLAIMS_UNVERIFIED'});
+     const ecasReviewRequired=audit.snapshot.status==='Accepted';
+     let ecasDeliveryVerified=false,ecasLegacyBaseline=false;
+     if(ecasReviewRequired){
+      try{const briefing=await planningAtomicStore.readReadjustEcasBriefing(audit);
+       ecasLegacyBaseline=briefing?.legacyReadjustBaseline===true;
+       ecasDeliveryVerified=Boolean(briefing)&&!ecasLegacyBaseline;}
+      catch(error){if(error.message!=='READJUST_ECAS_EVIDENCE_UNVERIFIED')throw error;}
+     }
+     const planning=JSON.parse(audit.snapshot.row[audit.snapshot.headers.indexOf('Planning JSON')]);
+     const saved=Array.isArray(planning)?planning:planning.blocks;
+     return reply(200,{auditId,auditorUid:audit.auditorId,status:audit.snapshot.status,assignedTo:audit.snapshot.assignedTo,
+      assignedName:audit.snapshot.transferFollowup?.toName,planningJson:audit.snapshot.planningJson,
+      revision:audit.revision,sourceRevision:audit.snapshot.sourceRevision,ecasReviewRequired,ecasDeliveryVerified,ecasLegacyBaseline,
+      automaticEcas:runtime.isDev&&process.env.AMS_DEV_AUTOMATIC_READJUST_ECAS==='true',
+      readyDateAdjustmentEnabled,
+      blocks:saved.map(block=>({date:block.date,start:block.start,end:block.end,
+       execLoc:readjustOnsite20(block)?readjustLocation20(block):null}))});
+    }catch(error){
+     if(error.writeOutcome==='NOT_COMMITTED')return reply(409,{error:error.message});
+     throw error;
+    }
+   }
+   if(req.headers.origin!=='https://'+req.headers.host)return reply(403,{error:'ORIGIN_REJECTED'});
+   const body=await readBoundedJson(req,16384);
+   try{
+    const result=await operationalFirestoreBoundary.run('native-readjust',()=>body?.intent==='replan'?
+     nativeReadjustReplan.commit({actor,body}):nativeReadjustTime({actor,body}));
+    planningCache.invalidate();
+    return reply(200,{success:true,...result});
+   }catch(error){
+    const critical=String(error.message).match(/^(PLANNING_CRITICAL_PERIOD_[A-Z_]+)(?:\s*·\s*([A-Za-z0-9 _-]{1,60}))?$/);
+    if(critical)return reply(409,{error:critical[1],scope:critical[2]});
+    if(/^(READJUST_|LIFECYCLE_NATIVE_CANCEL_|PLANNING_|AUDITOR_|ROTATION_|AVAILABILITY_|EXECUTION_|PROVISIONAL_|OFFSITE_|MODEL_C_|SCOPE_|CRITICAL_)[A-Z0-9_]+$/.test(error.message))
+     return reply(409,{error:error.message});
+    throw error;
+   }
   }
   if(req.method==='POST'&&planningAtomicTransfer&&u.pathname==='/api/v1/manager/auditor-management/audit/transfer'){
    const actor=await session(req);
@@ -3027,6 +3179,42 @@ http.createServer(async(req,res)=>{
    return;
   }
   const companyScopeCommand=/^\/api\/v1\/manager\/company-management\/scopes\/(assign|hours|save|certification)$/.exec(u.pathname)?.[1];
+  if(req.method==='POST'&&u.pathname==='/api/v1/manager/company-management/create'){
+   const reply=(status,data)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data));};
+   if(!companyCreateFirestoreEnabled)return reply(503,{ok:false,error:'Company creation is unavailable.'});
+   if(req.headers.origin!==runtime.origin)return reply(403,{ok:false,error:'ORIGIN_REJECTED'});
+   const actor=await session(req,{firestoreRoster:true});
+   if(actor?.role!=='manager'||!actor.auditorId)return reply(actor?403:401,{ok:false,error:'MANAGER_REQUIRED'});
+   try{
+    const body=await readBoundedJson(req,8192);
+    const fields={Company:body?.name,Number:body?.number,Region:body?.region,Country:body?.country};
+    for(const key of Object.keys(fields)){
+     const value=fields[key]??'';
+     if(typeof value!=='string'||value.trim().length>200)return reply(400,{ok:false,error:'Check the company fields.'});
+     fields[key]=value.trim();
+    }
+    if(!fields.Company)return reply(400,{ok:false,error:'Enter a company name.'});
+    const companyUid='COMP_'+randomUUID();
+    await operationalFirestoreBoundary.run('company-create',async()=>{
+     const table=await rejectReferences.readTable('companies');
+     const {headers,rows,meta}=table;
+     if(!meta?.updateTime||meta.stale)throw Error('Company records could not be verified.');
+     const index=key=>headers.indexOf(key);
+     const values={...fields,Company_UID:companyUid,Status:'Active','Active Audits':'No',
+      Locations_JSON:JSON.stringify([{code:'HQ',name:'HQ',active:true,hq:true}])};
+     if(Object.keys(values).some(key=>key!=='Active Audits'&&index(key)<0))throw Error('Company fields are unavailable.');
+     const normalize=value=>String(value??'').trim().toLowerCase();
+     if(rows.some(row=>fields.Number&&normalize(row.cells[index('Number')])===normalize(fields.Number)||
+      normalize(row.cells[index('Company')])===normalize(fields.Company)&&normalize(row.cells[index('Country')])===normalize(fields.Country)))
+      throw Error('A company with this name and country or company number already exists.');
+     const row={key:companyUid,rowIndex:rows.reduce((last,item)=>Math.max(last,item.rowIndex),0)+1,cells:headers.map(key=>values[key]??'')};
+     await rejectReferences.commitChanges([{table:'companies',meta,headers,rowCount:rows.length+1,writer:'COMPANY_CREATE',puts:[{row,create:true}]}],
+      {auditEvent:{id:companyUid,entityUid:companyUid,actorUid:actor.auditorId,action:'COMPANY_CREATE',at:new Date().toISOString()}});
+    });
+    planningCache.invalidate();
+    return reply(201,{ok:true,companyUid});
+   }catch(error){return reply(409,{ok:false,error:String(error.message||'Company could not be created.')});}
+  }
   const companyHoursRead=['/api/v1/manager/company-scope-hours','/api/v1/manager/company-scope-hours/resolve'].includes(u.pathname);
   if(companyScopeFirestore&&(req.method==='POST'&&companyScopeCommand||req.method==='GET'&&companyHoursRead)){
    const actor=await session(req,{firestoreRoster:true});
@@ -3374,8 +3562,19 @@ http.createServer(async(req,res)=>{
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('PLANNING_BODY_INVALID');}
    const members=Array.isArray(body.visitAuditIds)?body.visitAuditIds.map(String).filter(Boolean):[],
     extra=members.filter(id=>id!==String(body.auditId||''));
-   if(extra.length||Array.isArray(body.visitMembers)&&body.visitMembers.some(x=>String(x?.auditId||'')!==String(body.auditId||'')))
-    throw Error('PLANNING_MULTI_AUDIT_HANDOFF_ATOMIC_NOT_MIGRATED');
+   if(extra.length||Array.isArray(body.visitMembers)&&body.visitMembers.some(x=>String(x?.auditId||'')!==String(body.auditId||''))){
+    if(!combinedVisitSave)throw Error('PLANNING_MULTI_AUDIT_HANDOFF_ATOMIC_NOT_MIGRATED');
+    let outcome;
+    try{outcome=await operationalFirestoreBoundary.run('native-combined-visit-save',()=>combinedVisitSave({actor,body}));}
+    catch(error){
+     if(error.writeOutcome!=='NOT_COMMITTED')throw error;
+     res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
+     res.end(JSON.stringify({ok:false,success:false,writeOutcome:'NOT_COMMITTED',error:error.message}));return;
+    }
+    planningCache.invalidate();
+    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({ok:true,result:outcome}));return;
+   }
    const outcome=await planningAtomicCommands.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body});
    if(outcome.commitStatus==='COMMITTED')dispatchAtomicOutbox(outcome.operationId);
    planningCache.invalidate();
@@ -3764,11 +3963,12 @@ http.createServer(async(req,res)=>{
     res.writeHead(403);res.end();return;
    }
    const roster=await getPlanningRoster();
-   if(!roster.some(person=>person.role==='auditor'&&person.auditorId===auditorId)){
+   const selectedAuditor=roster.find(person=>person.role==='auditor'&&person.auditorId===auditorId);
+   if(!selectedAuditor){
     res.writeHead(404);res.end();return;
    }
    const fromDate=u.searchParams.get('from'),toDate=u.searchParams.get('to');
-   const period=await operationalFirestoreBoundary.run('toolkit-availability',()=>overlay.period({actor:{role:actor.role,id:actor.auditorId},auditorId,fromDate,toDate,canonicalAuditors:roster}));
+   const period=await operationalFirestoreBoundary.run('toolkit-availability',()=>overlay.period({actor:{role:actor.role,id:actor.auditorId},auditorId,fromDate,toDate,canonicalAuditors:roster,useProfileWeekdays:true}));
    const days=toolkitCalendarDays20(period,auditId);
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify({ok:true,source:'FIRESTORE',days}));return;
@@ -4249,7 +4449,7 @@ http.createServer(async(req,res)=>{
      const realizedRow=[...legacyShape[index]];
      if(completedDateColumn>=0)realizedRow[completedDateColumn]=portalCompletedDate20(record,snapshot);
      logRows.push([...realizedRow,record.auditId,byUid.get(record.auditorUid)?.email??'',
-      cell('Location'),canonicalDate||usable?.date||'',cell('Hours planned','Planned hours','Hours Planned'),
+      cell('Location'),canonicalDate||usable?.date||'',completedPlannedHours20(snapshot)??'',
       snapshot?.hoursDedicated??'']);
     }
     const build=archivedGridBuilder20();
@@ -4368,6 +4568,7 @@ http.createServer(async(req,res)=>{
   if(req.method==='POST'&&u.pathname==='/api/v1/notifications-manager-20/events'){await notificationEventMutation(req,res);return;}
   if(req.method==='POST'&&u.pathname==='/api/v1/notifications-manager-20/cb-settings'){await notificationCbSettingMutation(req,res);return;}
   if(req.method==='GET'&&u.pathname==='/api/v1/notifications-manager-20/overview'){await notificationsManagerOverview(req,res);return;}
+  if(['GET','POST'].includes(req.method)&&u.pathname==='/api/v1/notifications-manager-20/ecas-review'){await ecasTransferReview(req,res);return;}
   if(req.method==='GET'&&u.pathname==='/notifications-manager-20'){
    const actor=await session(req);
    if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}

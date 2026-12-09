@@ -28,7 +28,7 @@ async function runActualSave(mode,payload){
  const helperStart=r5Source.indexOf('function closePlanningEditor20(){');
  const helperEnd=r5Source.indexOf('\nfunction selectedCandidate()',helperStart);
  const saveStart=r5Source.indexOf('async function save(){syncVisibleSlotEditors();');
- const saveEnd=r5Source.indexOf("\n  fetch('/api/v1/planning/workspace?auditId='",saveStart);
+ const saveEnd=r5Source.indexOf('\n  function loadWorkspace20(){',saveStart);
  assert.ok(helperStart>=0&&helperEnd>helperStart&&saveStart>=0&&saveEnd>saveStart,
   'actual Save functions must be available for execution');
  const source=r5Source.slice(helperStart,helperEnd)+'\n'+r5Source.slice(saveStart,saveEnd);
@@ -243,12 +243,18 @@ assert.ok(r5.includes('handlePlanningSaveResponse20(r.ok,x,true,planningSaveUi20
 assert.ok(scopeStart>=0&&scopeEnd>scopeStart&&
  r5.slice(scopeStart,scopeEnd).includes('handlePlanningSaveResponse20(r.ok,result,false,planningSaveUi20())'),
  'Together and Separately must use the same response handler');
-assert.ok(r5.includes('&&!saveCompleted&&!saveOutcomeBlocked20&&scopePlanningValid20()'),
+assert.ok(r5.includes('&&!saveCompleted&&!saveOutcomeBlocked20&&(visitAuditIds.size>1||scopePlanningValid20())'),
  'committed and unknown outcomes must prevent a second Save');
+assert.match(r5,/renderPlanningConstraints\(\);renderWarnings\(\);return !q\('#save'\)\.disabled\}/,
+ 'the click handler and visible Save button must share the same validation outcome');
 assert.ok(!r5.includes("'Saved '+dot+"),
  'the projected-success path must not reference the removed undefined separator');
 assert.ok(r5.includes('commitStatus:receipt.commitStatus,projectionStatus:receipt.projectionStatus'));
 assert.ok(r15.includes('JSON.stringify({ok:true,result,writeOwner:'));
+const r4Workspace=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
+const r8Workspace=readFileSync(new URL('./server-r8.js',import.meta.url),'utf8');
+assert.match(r4Workspace,/requiredHours:z\.requiredHours,\.\.\.\(readToolkitBase\?\{sourceRevision:directRowRevision\(x\.h,x\.row\)\}:\{\}\)/);
+assert.match(r8Workspace,/function enrichWorkspaceJson\(obj\)\{if\(obj\?\.proof==='AMS_DEV_FIRESTORE_WORKSPACE'\)return obj;/);
 assert.ok(r9.includes('responseBody?.ok===true&&responseBody?.result?.success===true'),
  'the existing R9 consumer requires the wrapped response');
 assert.ok(manager.includes("msg.projectionStatus!=='PROJECTED'"),

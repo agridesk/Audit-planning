@@ -47,7 +47,7 @@ export function resolveAuditorScopeQualifications20({auditors,catalog,relations,
 }
 
 // Complete sources are required: an unresolved owner must not hide an open audit.
-export function qualificationOpenAuditImpact20({auditors,planning,auditorUid,scopeColumns}={}){
+export function qualificationOpenAuditImpact20({auditors,planning,auditorUid,scopeColumns,identityVersions=[],unresolvedAuditIds}={}){
  if(!Array.isArray(auditors)||!Array.isArray(auditors[0])||auditors.length>=1000||
     !Array.isArray(planning)||!Array.isArray(planning[0])||planning.length>=2500||
     !norm(auditorUid)||!Array.isArray(scopeColumns)||!scopeColumns.length)
@@ -63,6 +63,7 @@ export function qualificationOpenAuditImpact20({auditors,planning,auditorUid,sco
   assigned=column(ph,['Assigned to','Assigned auditor','Auditor']),
   assignedUid=column(ph,['Auditor_UID','Assigned_Auditor_UID']),
   preassigned=column(ph,['Preassigned Auditor']),statusColumn=column(ph,['Status']),
+  canonicalPreassigned=column(ph,['Firestore Preassignment UID'],true),
   auditColumn=column(ph,['Audit ID','Audit_ID','AuditId']);
  if(scopeColumns.some(i=>!Number.isSafeInteger(i)||i<0||i>=ph.length||
     !headerKey(ph[i])||ph.filter(h=>headerKey(h)===headerKey(ph[i])).length!==1))
@@ -79,10 +80,17 @@ export function qualificationOpenAuditImpact20({auditors,planning,auditorUid,sco
   }
  }
  if(!byUid.has(norm(auditorUid)))throw Error('QUALIFICATION_IMPACT_IDENTITY_INVALID');
- const resolve=value=>{
+ const historical=new Map();
+ for(const {email,uid} of identityVersions){
+  const alias=key(email),owner=norm(uid);
+  if(!alias||!owner)continue;
+  const ids=historical.get(alias)||new Set();ids.add(owner);historical.set(alias,ids);
+ }
+ const resolve=(value,allowHistorical=false)=>{
   const alias=key(value);if(!alias)return '';
-  const ids=aliases.get(alias);
-  if(!ids||ids.size!==1)throw Error('QUALIFICATION_IMPACT_OWNER_UNRESOLVED');
+  const current=aliases.get(alias),previous=allowHistorical?historical.get(alias):undefined;
+  const ids=new Set([...(current||[]),...(previous||[])]);
+  if(ids.size!==1||!byUid.has([...ids][0]))throw Error('QUALIFICATION_IMPACT_OWNER_UNRESOLVED');
   return [...ids][0];
  };
  const ids=new Set(),impacted=[];
@@ -94,13 +102,20 @@ export function qualificationOpenAuditImpact20({auditors,planning,auditorUid,sco
   const auditId=norm(row[auditColumn]);
   if(!auditId||ids.has(auditId))throw Error('QUALIFICATION_IMPACT_AUDIT_ID_INVALID');
   ids.add(auditId);
+  try{
   const uid=norm(row[assignedUid]),assignedValue=norm(row[assigned]);
   if(uid&&!byUid.has(uid))throw Error('QUALIFICATION_IMPACT_OWNER_UNRESOLVED');
   // An old display email is not allowed to reassign a UID-bound audit.
   const assignedAlias=assignedValue&&(!uid||aliases.has(key(assignedValue)))?resolve(assignedValue):'';
   if(uid&&assignedAlias&&uid!==assignedAlias)throw Error('QUALIFICATION_IMPACT_OWNER_CONFLICT');
-  const preassignedUid=resolve(row[preassigned]);
+  const hasCanonicalPreassignment=canonicalPreassigned>=0&&typeof row[canonicalPreassigned]==='string';
+  const preassignedUid=hasCanonicalPreassignment?norm(row[canonicalPreassigned]):resolve(row[preassigned],true);
+  if(preassignedUid&&!byUid.has(preassignedUid))throw Error('QUALIFICATION_IMPACT_OWNER_UNRESOLVED');
   if((uid||assignedAlias)===norm(auditorUid)||preassignedUid===norm(auditorUid))impacted.push(auditId);
+  }catch(error){
+   if(!unresolvedAuditIds||!['QUALIFICATION_IMPACT_OWNER_UNRESOLVED','QUALIFICATION_IMPACT_OWNER_CONFLICT'].includes(error.message))throw error;
+   unresolvedAuditIds.push(auditId);
+  }
  }
  return impacted;
 }

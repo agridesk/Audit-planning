@@ -26,6 +26,13 @@ export function setFirestoreGridReferenceSource20(source){
 }
 export const firestoreGridReferenceSource20=()=>referenceSource;
 
+let obligationSource=null;
+export function setFirestoreGridObligationSource20(source){
+ if(typeof source!=='function')throw Error('GRID_OBLIGATION_SOURCE_INVALID');
+ obligationSource=source;
+}
+export const firestoreGridObligationSource20=()=>obligationSource;
+
 let toolkitBaseSource=null;
 export function setFirestoreToolkitBaseSource20(source){
  if(typeof source!=='function')throw Error('TOOLKIT_SOURCE_INVALID');

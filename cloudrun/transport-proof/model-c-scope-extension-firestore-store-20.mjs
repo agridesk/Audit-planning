@@ -138,9 +138,38 @@ export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchIm
   });
   return copy(rows);
  }
+ async function readGridObligationValues(auditIds){
+  if(!Array.isArray(auditIds)||auditIds.length>2000||!auditIds.every(id))throw Error('EXT_GRID_AUDIT_IDS_INVALID');
+  const wanted=[...new Set(auditIds)];
+  const obligationRows=[['Obligation_ID','Company_UID','ScopeCode','Cycle_Key','Obligation_State','Trigger_Source',
+   'Extension_Applied','Extension_Metadata_JSON','Base_Expiry_Date','Effective_Expiry_Date','Planning_Window_From','Planning_Window_To']];
+  const linkRows=[['Audit_ID','Obligation_ID','Link_State']];
+  for(let offset=0;offset<wanted.length;offset+=30){
+   const group=wanted.slice(offset,offset+30);
+   const response=await request(base+':runQuery','POST',{structuredQuery:{
+    from:[{collectionId:prefix+'_obligation'}],
+    where:{fieldFilter:{field:{fieldPath:'payload.auditId'},op:'IN',value:{arrayValue:{values:group.map(stringValue=>({stringValue}))}}}},
+    limit:3001
+   }});
+   if(!response.ok)throw Error('EXT_GRID_OBLIGATIONS_READ_'+response.status);
+   const documents=(await response.json()).filter(row=>row.document).map(row=>row.document);
+   if(documents.length>3000)throw Error('EXT_GRID_OBLIGATIONS_TRUNCATED');
+   for(const document of documents){
+    const record=decode(document.fields.payload);
+    if(!group.includes(record.auditId)||!id(record.obligationId)||document.name.split('/').at(-1)!==record.obligationId)
+     throw Error('EXT_GRID_OBLIGATION_LINEAGE_INVALID');
+    if(record.linkState!=='ACTIVE')continue;
+    obligationRows.push([record.obligationId,record.companyUid,record.scopeCode,record.cycleKey??'',
+     record.obligationState??'',record.triggerSource??'',record.extensionApplied===true?'Yes':'',
+     record.extensionMetadata??'',record.baseExpiry??'',record.effectiveExpiry??'',record.windowFrom??'',record.windowTo??'']);
+    linkRows.push([record.auditId,record.obligationId,record.linkState]);
+   }
+  }
+  return [{values:obligationRows},{values:linkRows}];
+ }
  if(scopedPilot)return Object.freeze({readAuditContext});
  return Object.freeze({runAtomic,readAuditContext,
   readCompanyObligations:uid=>readLinkedObligations('companyUid',uid,200),
   readScopeObligations:code=>readLinkedObligations('scopeCode',code,2000),
-  readOutbox,listOutbox,markProjected});
+  readGridObligationValues,readOutbox,listOutbox,markProjected});
 }

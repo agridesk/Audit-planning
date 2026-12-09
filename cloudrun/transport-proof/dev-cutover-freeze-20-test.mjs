@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {devCutoverFreezeDecision20 as gate} from './dev-cutover-freeze-20.mjs';
 const freeze=(method,path,overrides={})=>gate({isDev:true,freezeEnabled:true,method,path,backfillWriteEnabled:false,legacyWritersFrozen:false,...overrides});
+for(const [path,flag] of [['/api/v1/manager/company-management/create','companyCreateFirestoreEnabled'],['/api/v1/manager/readjust-time','nativeReadjustTimeEnabled'],
+ ['/api/v1/notifications-manager-20/ecas-review','nativeEcasReviewEnabled']]){
+ assert.deepEqual(freeze('POST',path,{atomicPlanningEnabled:true,[flag]:true}),{allow:true,atomicOwned:true});
+ assert.equal(freeze('POST',path,{atomicPlanningEnabled:true}).status,423);
+ assert.equal(freeze('POST',path,{[flag]:true}).status,423);
+ assert.equal(freeze('PUT',path,{atomicPlanningEnabled:true,[flag]:true}).status,423);
+}
 assert.deepEqual(freeze('POST','/api/v1/manager/realized-hours-direct'),{allow:false,status:423,error:'DEV_CUTOVER_WRITES_FROZEN'});
 assert.deepEqual(freeze('POST','/api/v1/manager/realized-hours-direct',{atomicPlanningEnabled:true}),{allow:true,atomicOwned:true});
 assert.deepEqual(freeze('POST','/api/v1/availability/mutate',{atomicPlanningEnabled:true}),{allow:true,atomicOwned:true});

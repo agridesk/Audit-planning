@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 
-const root=path.resolve(new URL('../..',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1'));
+const root=fileURLToPath(new URL('../..',import.meta.url));
 const exts=new Set(['.js','.mjs','.html','.json','.txt','.md']);
 const needles=[
   /scheduledHours/i,

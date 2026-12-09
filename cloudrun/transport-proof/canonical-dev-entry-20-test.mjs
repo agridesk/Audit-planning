@@ -58,7 +58,9 @@ assert.deepEqual(canonicalDevEntry20({...base,host:preflight,method:'GET',url:'/
 const runtime=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 assert.ok(runtime.includes("taggedPreflightReadOnly:process.env.AMS_DEV_PREFLIGHT_READONLY_BROWSER_ENABLED==='true'"),'R15 must explicitly opt into preflight read-only gate');
 assert.ok(runtime.includes("requestHost===noMailCandidateHost&&noMailAuthRoutes.has(writerPath)"),'No-mail tag auth proxy allows only official OTP/logout routes');
-assert.ok(runtime.includes("existingPreflightAuthRoute&&writerPath==='/auth/dev-login'"),'DEV tester shortcut exception remains limited to the existing preflight/recovery hosts');
+assert.ok(runtime.includes("(existingPreflightAuthRoute||emailTestAuthRoute)&&writerPath==='/auth/dev-login'"),'DEV tester form exception stays on the named DEV routes');
+assert.match(runtime,/const emailTestAuthRoute=runtime\.isDev&&requestHost==='auditor-email-test---'\+new URL\(runtime\.origin\)\.hostname&&\s*Boolean\(process\.env\.AMS_DEV_AUDITOR_EMAIL_TEST_UID\)&&\['\/auth\/dev-login','\/auth\/logout'\]\.includes\(writerPath\)/,'Email test route requires the exact DEV host, an enabled test identity and an allowed auth action');
+assert.ok(runtime.includes('[preflightHost,recoveryHost].includes(requestHost)&&preflightAuthRoutes.has(writerPath)'),'Preflight and recovery retain an explicit host and route allowlist');
 assert.ok(runtime.includes("requestOrigin!==expectedPreflightOrigin&&!samePreflightForm"),'Preflight auth requires exact origin or verified same-origin form');
 assert.ok(runtime.includes("writerPath==='/auth/dev-login'&&")&&runtime.includes("(!requestOrigin||requestOrigin==='null')")&&runtime.includes("String(req.headers['sec-fetch-site']||'')==='same-origin'")&&runtime.includes("String(req.headers['sec-fetch-mode']||'')==='navigate'")&&runtime.includes("String(req.headers['sec-fetch-dest']||'')==='document'"),'Only a protected same-origin top-level browser DEV-login form may omit Origin or send null');
 assert.ok(runtime.includes("preflightAuthRoutes.has(writerPath)"),'Only login/logout requests receive the trusted auth bridge');

@@ -37,10 +37,35 @@ const helper=source.slice(start,end);
   'an active Firestore read failure cannot request stale Sheets planning rows');
 }
 
-assert.match(source,/const combined=firestoreSource\?\[\{values:buildPlanningValuesFromAudits20\(await firestoreSource\(\)\)\},\.\.\.result\]:result;/,
- 'manager enrichment must replace its planning snapshot with the active Firestore source');
+{
+ const start=source.indexOf('async function managerEnrichmentSource20(email){');
+ const end=source.indexOf('\n}',start)+2;
+ const references=['scope','company','auditor'].map(name=>({values:[[name]]}));
+ const obligations=['obligation','link'].map(name=>({values:[[name]]}));
+ let fail=false;
+ const enrich=new Function('firestoreGridAuditSource20','firestoreGridReferenceSource20',
+  'firestoreGridObligationSource20','buildPlanningValuesFromAudits20','sheetsBatchGet','managerOpenRead',
+  source.slice(start,end)+';return managerEnrichmentSource20;')(
+   ()=>async()=>[{auditId:'canonical-audit'},{auditId:'removed-audit',removed:true}],
+   ()=>async()=>references,
+   ()=>async ids=>{
+    assert.deepEqual(ids,['canonical-audit']);
+    if(fail)throw Error('obligation read failed');
+    return obligations;
+   },
+   ()=>[['planning']],
+   async()=>assert.fail('native manager enrichment attempted a Sheets read'),
+   async(_email,loaded)=>{assert.deepEqual(loaded,[{values:[['planning']]},...references]);return {};}
+  );
+ const result=await enrich('manager@example.test');
+ assert.equal(result.base.gridSource,'FIRESTORE');
+ assert.equal(result.base.gridTimings.referenceSource,'FIRESTORE');
+ assert.deepEqual(result.datasets,['planning','scope','auditor','obligation','link'].map(name=>[[name]]));
+ fail=true;
+ await assert.rejects(enrich('manager@example.test'),/obligation read failed/);
+}
 assert.match(source,/const firestoreSource=firestoreGridAuditSource20\(\);[\s\S]{0,350}ranges=firestoreSource\s*\?/,
  'auditor Grid must omit the Sheets planning range while Firestore is active');
-assert.match(source,/const vr=firestoreSource\s*\?\[\{values:buildPlanningValuesFromAudits20\(await firestoreSource\(\)\)\},\.\.\.sheetValues\]/,
- 'auditor Grid must compose its planning rows from Firestore');
+assert.match(source,/if\(firestoreSource&&process\.env\.AMS_RUNTIME_ENV==='DEV'\)\{[\s\S]*?readBase\(\{includePreassignment:true\}\)[\s\S]*?vr=\[planning,scopes,companies,auditors,history,/,
+ 'DEV auditor Grid must read planning and history from the Firestore toolkit source');
 console.log('Planning Grid authority: active Firestore never falls back to stale Sheets planning rows');

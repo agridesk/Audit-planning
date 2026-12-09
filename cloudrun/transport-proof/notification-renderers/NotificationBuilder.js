@@ -684,6 +684,8 @@ function NB_normalizePayload_(eventCode, data, cfg) {
     reason:NB_reasonText_(data, briefing),
     // External ECAS operational explanation is distinct from internal lifecycle comments.
     ecasComment:NB_clean_(data.ecasComment),
+    ecasOrderReference:NB_clean_(data.ecasOrderReference),
+    unplannedEcasReject:data.unplannedEcasReject===true,
     previousPlanningJson:NB_clean_(data.previousPlanningJson),
     previousBlocks:NB_normalizeBlocks_(data.previousBlocks || [], data.previousPlanningJson || ''),
     previousPlannedDates:Array.isArray(data.previousPlannedDates) ? data.previousPlannedDates.slice() : [],

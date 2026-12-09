@@ -22,7 +22,7 @@ async function exerciseSave(planningRow,role='manager'){
  const col=(h,names)=>{for(const name of names){const i=h.findIndex(x=>key(x)===key(name));if(i>=0)return i;}return -1;};
  const env={u:{pathname:'/api/v1/manager/auditor-management/qualification/save'},req,res:{},
   process:{env:{AMS_RUNTIME_ENV:'DEV'}},sessionFromRequestValidated:async()=>({role,email:'manager@example.test'}),
-  scope20CanonicalQualificationReadEnabled:()=>false,clean,col,val:(row,i)=>i>=0?clean(row[i]):'',
+  nativeReferenceProfileWrites20:false,scope20CanonicalQualificationReadEnabled:()=>false,clean,col,val:(row,i)=>i>=0?clean(row[i]):'',
   yes:x=>['x','yes','true','1','ja'].includes(clean(x).toLowerCase()),qualificationOpenAuditImpact20,createHash,
   directResolveAuditorEmail:(_aud,value)=>clean(value).toLowerCase(),
   sheetsBatchGet:async ranges=>{
@@ -176,10 +176,10 @@ assert.ok(server.includes("error:'TRANSFER_TARGET_NOT_QUALIFIED'"),'Transfer qua
 assert.ok(server.includes("error:'TRANSFER_STALE_STATUS'"),'Transfer stale status guard');
 assert.ok(server.includes("'AUDIT_TRANSFER'"),'Transfer audit trail');
 assert.ok(ui.includes('Transfer → Pending Planning'),'Transfer action visible in conflict dossier');
-assert.ok(ui.includes('Availability is NOT confirmed'),'Transfer availability warning');
+assert.ok(ui.includes('The new auditor is unavailable for one or more booked slots.')&&ui.includes("body.bookingMode='REPLAN'"),'Transfer states a booking conflict and offers explicit replanning');
 assert.ok(server.includes('col(h,[scope.code,scope.name,def?.slotKey].filter(Boolean))'),'Qualification read model matches write column aliases');
 assert.ok(server.includes("'/api/v1/manager/auditor-management/audit/transfer-candidates'"),'Transfer candidates endpoint');
-assert.ok(server.includes('rotationReadFromLoaded(auditId,email,ap,av,sc,log,versions)'),'Rotation checked for candidate list');
+assert.ok(server.includes('rotationReadFromLoaded(auditId,email,ap,av,sc,log,versions,null,candidateUid)'),'Rotation checked by canonical auditor UID for each candidate');
 assert.ok(server.includes('v211AssignmentHardCheck({auditorEmail:email'),'Assignment eligibility checked for candidates');
 assert.ok(server.includes('TRANSFER_ROTATION_BLOCKED'),'Transfer commit hard-blocks rotation');
 assert.ok(server.includes('TRANSFER_ELIGIBILITY_BLOCKED'),'Transfer commit hard-blocks ineligible auditors');
@@ -233,7 +233,7 @@ assert.ok(server.includes('async function auditorIdentityReadinessRead()'),'UID 
 assert.ok(server.includes("import {previewSheet} from './auditor-uid-backfill-preview.js'"),'UID backfill preflight uses shared read-only preview');
 assert.ok(server.includes('AUDITOR_UID_BACKFILL_REQUIRED'),'Readiness reports incomplete UID migration');
 assert.ok(server.includes('ROTATION_HISTORICAL_AUDITOR_IDENTITY_MISSING'),'Versioned rotation rejects ownerless historical audits');
-assert.ok(server.includes('rotationReadFromLoaded(auditId,email,ap,av,sc,log,versions)'),'Transfer candidate rotation uses historical UID versions');
+assert.ok(server.includes('rotationReadFromLoaded(auditId,email,ap,av,sc,log,versions,null,candidateUid)'),'Transfer candidate rotation uses historical UID versions');
 assert.ok(server.includes('IDENTITY_HISTORICAL_AUDIT_SCHEMA_MISSING'),'UID readiness requires historical audit log');
 assert.ok(server.includes('historicalUnresolved'),'UID readiness checks historical unresolved aliases');
 assert.ok(server.includes('historicalConflicts'),'UID readiness checks conflicting historical UID ownership');

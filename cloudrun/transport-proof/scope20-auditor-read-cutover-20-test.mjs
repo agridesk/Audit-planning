@@ -17,7 +17,8 @@ assert.ok(code.includes('scope20FirestoreQualificationSnapshot20(auditors)'),'Fi
 assert.ok(code.includes('createAuditorScopeQualificationsFirestore20({projectId:project,getToken:accessToken}).readSnapshot()'),'Canonical Firestore store supplies the relation rows');
 assert.ok(code.includes("vr[versioned?6:5]?.values"),'List source index must account for identity versions');
 assert.ok(code.includes("firestoreQualificationRead?undefined:vr[9]?.values"),'Detail reads skip the Sheet relation source during Firestore cutover');
-assert.ok((code.match(/requireCanonicalQualifications:canonicalQualificationRead/g)||[]).length>=4,'All auditor list, Toolkit and transfer validators use canonical grants');
+assert.ok((code.match(/requireCanonicalQualifications:canonicalQualificationRead/g)||[]).length>=3,'Auditor list and transfer validators use canonical grants');
+assert.ok(code.includes('requireWorkspaceQualifications=Boolean(readToolkitBase)||canonicalQualificationRead')&&code.includes('requireCanonicalQualifications:requireWorkspaceQualifications'),'Toolkit requires canonical grants for native and explicitly gated reads');
 assert.equal((code.match(/CANONICAL_QUALIFICATIONS_NOT_LOADED/g)||[]).length>=2,true);
 const auditor=[['Auditor_UID','E-mail','Active','Role','MPS-ABC'],['UID-1','old@example.com','YES','Auditor','x']];
 const catalog=[{scopeCode:'MPS-ABC',slotKey:'SCOPE_01'}];
@@ -51,6 +52,8 @@ const transfer=code.slice(transferStart,transferStart+8500);
 assert.ok(candidates.includes('canonicalQualificationRead')&&candidates.includes('qualificationRelations'),'Transfer candidate preview must use canonical relations');
 assert.ok(candidates.includes('requireCanonicalQualifications:canonicalQualificationRead'),'Candidate preview must honor canonical hard gate');
 assert.ok(candidates.includes("v211AuditorQualified(av,catalog,[scope]"),'Candidate missingScopes uses canonical scope qualification');
+assert.match(candidates,/if\(fromUid!==assignedUid&&fromUid!==planningPreassignedAuditorUid20\(/,
+ 'An assigned owner must not depend on resolving an old preassignment');
 assert.ok(transfer.includes('const transferRanges=')&&transfer.includes("canonicalQualificationRead&&!firestoreQualificationRead"),'Transfer reads the legacy relation only before Firestore cutover');
 assert.ok(transfer.includes('required=catalog.filter(x=>canonicalQualificationRead?'),'Transfer mutation must derive dynamic scopes without physical columns');
 assert.ok(transfer.includes('requireCanonicalQualifications:canonicalQualificationRead'),'Transfer mutation must honor canonical hard gate');

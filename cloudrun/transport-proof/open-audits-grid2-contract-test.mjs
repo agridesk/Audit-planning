@@ -11,7 +11,7 @@ const multiStart=manager.indexOf('async function extAction(o,command,button){');
 const multiEnd=manager.indexOf('function showExtObligations(data){',multiStart);
 const multiExtensionBody=multiStart>=0&&multiEnd>multiStart?manager.slice(multiStart,multiEnd):'';
 const checks=[
-['1.0 parity columns', ['Company','Locations','Region','GPS / Map','Scopes','Status','Expiration date','Planning window','Self planning','Date planned','To be planned','Hours planned','Auditor','Actions'].every(x=>manager.includes(x))],
+['Open audits columns include the Valid until date', ['Company','Locations','Region','GPS / Map','Scopes','Status','Valid until','Planning window','Self planning','Date planned','To be planned','Hours planned','Auditor','Actions'].every(x=>manager.includes(x))&&manager.includes('["expirationDate","Valid until","date"]')],
 ['single planning entry only',!manager.includes('<th>Planning 2.0</th>')&&!manager.includes('class=\"planning2-cell\"')&&manager.includes('ui.push({key:"plan",label:"Plan"})')&&manager.includes('if(action==="plan"){var w=window.open("/planning?auditId="')],
 ['focused single planning link',manager.includes('/planning?auditId=')&&manager.includes('Single Planning 2.0')],
 ['broken overview route not exposed',!html.includes('id="planningWorkspace"')&&!manager.includes('getElementById("planningWorkspace")')&&!manager.includes('window.location.href="/planning"')],
@@ -59,7 +59,8 @@ return[
 ['server enrichment bridge',r10.includes("'externalmanageropenenriched'")],
 ['direct action layer caches Google access token',r4.includes("let accessTokenCache={token:'',expiresAt:0}")&&r4.includes("now<accessTokenCache.expiresAt-60000")&&r4.includes("Number(j.expires_in)||300")],
 ['manager enrichment layer caches Google access token',r10.includes("let accessTokenCache={token:'',expiresAt:0}")&&r10.includes("now<accessTokenCache.expiresAt-60000")&&r10.includes("Number(j.expires_in)||300")],
-['base open grid is not synchronously enriched by r10',!r10.includes("u.pathname==='/api/v1/manager/open'&&ct.includes('application/json')")&&manager.includes('var enrichment=loadOpenEnrichment(seq);')&&manager.includes('enrichment.then(function(){return loadSwap20CanonicalGridDates(seq)}')],
+['base open grid is not synchronously enriched by r10',!r10.includes("u.pathname==='/api/v1/manager/open'&&ct.includes('application/json')")&&manager.includes("role==='manager'?loadOpenEnrichment(seq):Promise.resolve()")&&manager.includes('enrichment.then(function(){return loadSwap20CanonicalGridDates(seq,role)}')],
+['SWAP overlay receives the role verified for the open grid',r4.includes("{...grid,actorRole:role==='auditor'?'Auditor':'Manager'}")&&manager.includes('String(x.actorRole||actorRole).toLowerCase()')&&manager.includes('function loadSwap20CanonicalGridDates(seq,role)')],
 ['base open grid is not synchronously enriched by r12',!r12.includes("u.pathname==='/api/v1/manager/open'&&ct.includes('application/json')")&&!r12.includes('await enrichOpen(j)')],
 ['manager first paint excludes Model C extension-link reads',r4.includes("sheetsBatchGet(['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256'])")&&r4.includes('out.fastFirstPaint=true')&&!r4.includes("managerOpenRead(email){const t=Date.now(),actorEmail=clean(email).toLowerCase(),vr=await sheetsBatchGet(['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256','Audit_Obligations!A1:Z1000'")],
 ['server extension direct writer',r10.includes("/api/v1/manager/extension-direct")&&r10.includes('DIRECT_EXTENSION_PROXY_FAILED')],

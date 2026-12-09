@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
+import {ecasProvisionedScopes20} from './ecas-lifecycle-notification-intent-20.mjs';
 
 const clean=value=>String(value??'').trim();
 const actionable=new Set(['Pending Planning','Pending Approval','Approved','Accepted']);
@@ -15,10 +16,11 @@ export function createNativeModelCReject20({store,gate,readContext,readCompanyOb
   const auditId=clean(body?.auditId),actorId=clean(actor?.auditorId);
   const reason=clean(body?.options?.reason??body?.options?.comment);
   const reasonCode=clean(body?.options?.reasonCode);
-  if(actor?.role!=='manager'||!auditId||!actorId||!reason||reason.length>4000||
+  const externalReason=clean(body?.options?.externalReason);
+  if(actor?.role!=='manager'||!auditId||!actorId||!reason||reason.length>4000||externalReason.length>2000||
      reasonCode&&(!/^[A-Z][A-Z0-9_]{1,39}$/.test(reasonCode)||!resolveReason))throw failure('INPUT_INVALID');
   const operationId=createHash('sha256').update(JSON.stringify(['MODEL_C_REJECT',auditId,actorId,reason,
-   clean(body.options?.expectedRevision??body.expectedRevision),...(reasonCode?[reasonCode]:[])])).digest('hex');
+   clean(body.options?.expectedRevision??body.expectedRevision),...(reasonCode?[reasonCode]:[]),...(externalReason?[['externalReason',externalReason]]:[])])).digest('hex');
   const prior=await store.readOutbox(operationId);
   if(prior){
    if(prior.action!=='REJECT'||prior.auditId!==auditId||prior.actorId!==actorId||prior.publication!=='FIRESTORE_ONLY'||prior.state!=='PROJECTED')
@@ -64,10 +66,19 @@ export function createNativeModelCReject20({store,gate,readContext,readCompanyOb
    const nativeRejectState={companyUid,relations,companiesRevision:companies.meta.revision,scopesRevision:scopeMeta.revision,
     companyObligations:companyObligations.map(ob=>({obligationId:ob.obligationId,revision:ob.revision}))};
    const company=clean(snap.row[headers.indexOf('Company')])||companyUid;
-   const payload={auditId,companyUid,company,operationId,action:'REJECT',reason,actorId,
+   const payload={auditId,companyUid,company,operationId,action:'REJECT',reason,actorId,actorRole:actor.role,timestamp:now,
     auditorUid:previous.auditorId??null,scopeCodes:closed.map(ob=>ob.scopeCode)};
    const nativeEvents=[{kind:'MODEL_C_AUDIT_TRAIL',payload}];
    if(payload.auditorUid)nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload});
+   if(externalReason&&snap.status==='Pending Planning'&&!previous.blocks?.length){
+    const config=await readReference('config_scopes');
+    const ecasScopes=ecasProvisionedScopes20(config.headers,config.rows.map(item=>item.cells),[...new Set(payload.scopeCodes)]);
+    const mpsNumber=clean(companies.rows.find(item=>item.key===companyUid)?.cells[companies.headers.indexOf('Number')]);
+    if(!ecasScopes.length||!mpsNumber)throw failure('ECAS_ORDER_UNVERIFIED');
+    nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{eventType:'ECAS_AUDIT_REJECTED_DIGEST',
+     deliveryProfile:'BUFFERED_EXTERNAL',ecasBriefing:{eventType:'ECAS_AUDIT_REJECTED_DIGEST',
+      auditId,companyUid,company,mpsNumber,scopes:ecasScopes,unplannedEcasReject:true,ecasComment:externalReason,renderedAt:now}}});
+   }else if(externalReason)throw failure('ECAS_ORDER_UNVERIFIED');
    attempted=true;
    const receipt=await store.commitMulti({operationId,actorId,action:'REJECT',entities,projectionPlan:nextSnapshot,
     modelCLifecycle:{companyUid,closed,created:[],links:[]},nativeRejectState,

@@ -21,7 +21,7 @@ function run(options={}){
  let status=0;
  const res={writeHead:(s)=>{status=s},end:()=>{}};
  const process={env:{AMS_DEV_PREFLIGHT_READONLY_BROWSER_ENABLED:flag}};
- const out=adapter(req,res,{...headers},{isDev:dev},process,path);
+ const out=adapter(req,res,{...headers},{isDev:dev,origin:'https://ams-fase12-dev-zwtcar7xpa-ew.a.run.app'},process,path);
  return {status,headers:out?.headers||{},blocked:!out};
 }
 for(const path of ['/auth/dev-login','/auth/otp/request','/auth/otp/verify','/auth/logout']){

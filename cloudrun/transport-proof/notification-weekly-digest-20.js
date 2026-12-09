@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 const dayMs=86_400_000;
 const yes=value=>['YES','TRUE','1'].includes(String(value).trim().toUpperCase());
 const clean=value=>String(value??'').trim();
-const sections=()=>({critical:[],urgent:[],upcoming:[],pendingApproval:[],pendingAcceptance:[],comingUp:[],pendingCompletion:[],swaps:[]});
+const sections=()=>({critical:[],urgent:[],upcoming:[],pendingApproval:[],pendingAcceptance:[],comingUp:[],pendingCompletion:[],swaps:[],transfers:[]});
 
 function day(value){
  if(typeof value==='number'&&Number.isInteger(value)&&value>0&&value<100000)return value-25569;
@@ -59,12 +59,26 @@ export async function buildWeeklyFirestoreDigests20({store,references,today}){
  if(!Number.isSafeInteger(comingDays)||comingDays<0)throw Error('WEEKLY_DIGEST_COMING_UP_DAYS_INVALID');
  const auditCompanies=new Map();
  for(const audit of audits){
-  if(audit.removed)continue;
+  if(audit.removed&&!audit.snapshot?.transferFollowup?.acceptanceOperationId)continue;
   const {headers,row}=audit.snapshot;
   const field=key=>row[headers.indexOf(key)];
   const status=clean(field('Status')).toUpperCase().replaceAll('_',' ');
   const company=clean(field('Company'));
   if(!company)continue;
+  const transfer=audit.snapshot.transferFollowup;
+  if(transfer&&(transfer.acceptanceOperationId||status==='APPROVED')){
+   let nextAction='Awaiting auditor acceptance';
+   if(transfer.acceptanceOperationId){
+    const source=await store.readNativeModelCEvent(transfer.acceptanceOperationId);
+    const job=source?.batchOperationId?await store.readNativeModelCEvent(source.batchOperationId):source;
+    const eventIndex=source?.events?.findIndex(event=>event.payload?.eventType==='ECAS_AUDIT_APPROVAL_DIGEST');
+    const delivered=source?.batchOperationId?job?.state==='PROVIDER_ACCEPTED':eventIndex>=0&&Boolean(job?.deliveryReceipts?.[eventIndex]);
+    nextAction=delivered?'':!job||['BLOCKED','SUPPRESSED','DELIVERY_UNCONFIRMED','PROCESSED'].includes(job.state)||
+     job.suppressedEvents?.includes(eventIndex)?'Check ECAS delivery':'ECAS update pending';
+   }
+   if(nextAction)manager.transfers.push({company,planned:day(transfer.plannedDate),fromUid:transfer.fromUid,toUid:transfer.toUid,nextAction});
+  }
+  if(audit.removed)continue;
   auditCompanies.set(audit.auditId,company);
   const blocks=audit.blocks??[];
   const planned=blocks.map(block=>day(block.date)).filter(value=>value!==null).sort((a,b)=>a-b)[0]??day(field('Date - Planned'));
@@ -114,7 +128,7 @@ export async function previewWeeklyFirestoreDigests20({store,references,today}){
  const reportDate=displayDay(day(today));
  const render=(group,levels,uid)=>{
   if(!Object.values(group).some(items=>items.length))return null;
-  const blocks=Object.fromEntries(Object.entries(group).filter(([key])=>key!=='swaps').map(([key,items])=>[key,items.map(item=>{
+  const blocks=Object.fromEntries(Object.entries(group).filter(([key])=>!['swaps','transfers'].includes(key)).map(([key,items])=>[key,items.map(item=>{
    const company=companies.get(item.companyUid)??{};
    const plannedDays=item.blocks.map(block=>day(block.date)).filter(value=>value!==null).sort((a,b)=>a-b);
    return {...item,number:company.Number,country:company.Country,assigned:name(item.auditorUid),preassigned:name(item.preassignedAuditorUid),
@@ -127,6 +141,10 @@ export async function previewWeeklyFirestoreDigests20({store,references,today}){
   const subject=uid?`Weekly audit actions - ${auditorName} - ${reportDate}`:`Weekly manager audit overview - ${reportDate}`;
   const thresholds={criticalDays:levels[0],urgentDays:levels[1]??levels[0],upcomingDays:levels.at(-1)};
   let htmlBody=renderWeeklyNotificationHtml20({manager:!uid,auditorName,blocks,thresholds,scopeStyles,reportDate});
+  if(group.transfers.length){
+   const html=group.transfers.map(item=>`<li>${escape(item.company)} · ${escape(displayDay(item.planned)||'Date unknown')} · ${escape(name(item.fromUid)||item.fromUid)} → ${escape(name(item.toUid)||item.toUid)} · ${escape(item.nextAction)}</li>`).join('');
+   htmlBody+=`<section><h3>Pending issues</h3><ul>${html}</ul></section>`;
+  }
   if(group.swaps.length){
    const formatBlocks=values=>(values??[]).map(block=>escape(`${block.date} ${block.start}–${block.end}`)).join(', ');
    const html=group.swaps.map(swap=>`<li>${escape(digest.auditCompanies.get(swap.auditA)||swap.auditA)} ${formatBlocks(swap.afterA)}<br>${escape(digest.auditCompanies.get(swap.auditB)||swap.auditB)} ${formatBlocks(swap.afterB)}</li>`).join('');

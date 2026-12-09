@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {ecasAwaitingManagerRelease20} from './notification-ecas-approval-firestore-20.js';
 
 export function createNativeModelCEventDispatcher20({store,deliver,decide=null,holdForEcasBatch=null,prepareSwap=null}){
  if(typeof deliver!=='function')throw Error('MODEL_C_EVENT_DELIVERY_REQUIRED');
@@ -13,16 +14,19 @@ export function createNativeModelCEventDispatcher20({store,deliver,decide=null,h
    let providerMessageId;
    try{
     if(event.kind!=='MODEL_C_AUDIT_TRAIL'&&!job.suppressedEvents?.includes(index)){
-     const decision=decide?decide(event,{createdAt:job.createdAt}):true;
+     if(ecasAwaitingManagerRelease20(event))
+      return store.settleNativeModelCEvent(operationId,job.leaseToken,index,'DEFER',Date.now()+60_000);
+     const createdAt=event.payload?.requiresManagerRelease===true?event.payload.managerRelease.releasedAt:job.createdAt;
+     const decision=decide?decide(event,{createdAt}):true;
      if(!decision){
       const settlement=await store.settleNativeModelCEvent(operationId,job.leaseToken,index+1,'SUPPRESS');
       if(index+1===job.events.length)return settlement;
       continue;
      }
-     if(decision.notBefore>Date.now())
-      return store.settleNativeModelCEvent(operationId,job.leaseToken,index,'DEFER',decision.notBefore);
      if(holdForEcasBatch?.(event,job,index))
       return store.settleNativeModelCEvent(operationId,job.leaseToken,index,'DEFER',Date.now()+60_000);
+     if(decision.notBefore>Date.now())
+      return store.settleNativeModelCEvent(operationId,job.leaseToken,index,'DEFER',decision.notBefore);
      let prepared=event;
      if(event.kind==='DEV_ECAS_SWAP'){
       if(!decide||!prepareSwap)throw Object.assign(Error('ECAS_SWAP_FIRESTORE_POLICY_REQUIRED'),{permanent:true});

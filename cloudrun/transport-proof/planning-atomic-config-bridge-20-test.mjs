@@ -158,8 +158,8 @@ for(const scenario of [
  assert.deepEqual(events,[]);
 }
 const r15=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
-assert.ok(r15.includes('planningAtomicConfigBridge&&atomicConfigurationRoutes20.includes(u.pathname)'));
-assert.ok(r15.includes('planningAtomicConfigBridge.commit({actor,path:u.pathname,body'));
+assert.ok(r15.includes('planningAtomicConfigBridge&&(atomicConfigurationRoutes20.includes(u.pathname)||nativeScopeProfile||nativeAuditorGovernance)'));
+assert.match(r15,/const input=\{actor,path:u\.pathname,body,[^\n]+\};\s*const result=await \(nativeProfile\?writeNativeReferenceProfile20\(input\):planningAtomicConfigBridge\.commit\(input\)\)/);
 assert.ok(r15.includes('res.writeHead(result.status,'),'HTTP error status must be preserved');
 // Guard that both additional manager configuration mutations are fenced
 // at the live R15 entrypoint, not just via helper-only tests.

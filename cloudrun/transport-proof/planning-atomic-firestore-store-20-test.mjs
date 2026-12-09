@@ -1,5 +1,6 @@
 import {createNativeModelCApprove20} from './planning-model-c-native-approve-20.js';
 import {createNativePlanningTransfer20} from './planning-atomic-transfer-service-20.js';
+import {createCombinedVisitSave20} from './planning-grouped-visit-save-20.js';
 import {createNativeModelCCancel20} from './planning-model-c-native-cancel-20.js';
 import {createNativeModelCEventDispatcher20} from './planning-model-c-native-event-dispatch-20.js';
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ const encode=v=>{
  if(Array.isArray(v))return {arrayValue:{values:v.map(encode)}};
  return {mapValue:{fields:Object.fromEntries(Object.entries(v).map(([k,x])=>[k,encode(x)]))}};
 };
-const decode=v=>'nullValue'in v?null:'stringValue'in v?v.stringValue:'integerValue'in v?Number(v.integerValue):'booleanValue'in v?v.booleanValue:'arrayValue'in v?(v.arrayValue.values||[]).map(decode):Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));
+const decode=v=>'nullValue'in v?null:'stringValue'in v?v.stringValue:'integerValue'in v?Number(v.integerValue):'doubleValue'in v?Number(v.doubleValue):'booleanValue'in v?v.booleanValue:'arrayValue'in v?(v.arrayValue.values||[]).map(decode):Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));
 const response=(status,json)=>({ok:status>=200&&status<300,status,async json(){return copy(json)}});
 function hasDirectNestedArray(value,inArray=false){
  if(!value||typeof value!=='object')return false;
@@ -510,17 +511,37 @@ console.log('Multi-document Firestore transaction, replay, occupancy, crash ambi
   obligation:{companyUid,scopeCode,formalHours:5,windowFrom:'2027-01-03',windowTo:'2027-03-25'},...overrides
  });
  const create=input('MPS-GAP','SCOPE_02','scope-audit-gap','scope-audit-op-gap');
- await assert.rejects(authority.commitCompanyScopeAudit({...create,destination:'REGISTER_ONLY'}),/DESTINATION_REQUIRED|STATE_CHANGED/);
+ await assert.rejects(authority.commitCompanyScopeAudit({...create,destination:'REGISTER_ONLY'}),/EVIDENCE_REQUIRED|DESTINATION_REQUIRED|STATE_CHANGED/);
  assert.equal(await authority.readAudit(auditId),null);
  await authority.commitCompanyScopeAudit(create);
  assert.equal((await authority.commitCompanyScopeAudit(create)).replayed,true);
- const attach=input('GRASP','SCOPE_04','scope-audit-grasp','scope-audit-op-grasp',{destination:'EXISTING',expectedRevision:0});
+ const attach=input('GRASP','SCOPE_04','scope-audit-grasp','scope-audit-op-grasp',{destination:'EXISTING',sourceAuditId:auditId,expectedRevision:0});
  await assert.rejects(authority.commitCompanyScopeAudit({...attach,windowFrom:'2027-04-01',windowThrough:'2027-04-30'}),/WINDOWS_DO_NOT_OVERLAP/);
  assert.equal(store.has('ams_reference_20_dev_company_scopes/cs-GRASP'),false);
  await authority.commitCompanyScopeAudit(attach);
  assert.deepEqual((await authority.readAudit(auditId)).snapshot.obligationIds,['scope-audit-gap','scope-audit-grasp']);
  assert.equal((await authority.readAudit(auditId)).snapshot.formalHours,10);
  assert.equal(decode(store.get(metaPath).fields.payload).rowCount,2);
+ const hoursPath='ams_reference_20_dev_meta/company_scope_hours';
+ insert(hoursPath,{table:'company_scope_hours',revision:1,rowCount:0,headers:['OverrideId','Hours']});
+ const first=input('MPS-ABC','SCOPE_02','scope-audit-first-ob','scope-audit-first-op',{
+  auditId:'scope-audit-first',sourceAuditId:'',formalHours:6.25,
+  referenceVersions:[{table:'company_scopes',updateTime:store.get(metaPath).updateTime},
+   {table:'company_scope_hours',updateTime:store.get(hoursPath).updateTime}],
+  hoursOverride:{key:'scope-audit-test-hours',rowIndex:2,cells:['scope-audit-test-hours',6.25]},
+  obligation:{companyUid,scopeCode:'MPS-ABC',formalHours:6.25}
+ });
+ conflict=true;
+ await assert.rejects(authority.commitCompanyScopeAudit(first),/TRANSACTION_CONFLICT/);
+ assert.equal(await authority.readAudit(first.auditId),null);
+ const hoursRow='ams_reference_20_dev_company_scope_hours/'+first.hoursOverride.key;
+ assert.equal(store.has(hoursRow),false);
+ await authority.commitCompanyScopeAudit(first);
+ assert.equal((await authority.readAudit(first.auditId)).snapshot.formalHours,6.25);
+ assert.equal(await authority.hasNativePlanWriterFence(first.auditId),true);
+ assert.equal(decode(store.get(hoursRow).fields.payload).cells[1],6.25);
+ assert.equal(decode(store.get(hoursPath).fields.payload).rowCount,1);
+ assert.equal((await authority.commitCompanyScopeAudit(first)).replayed,true);
 }
 
 {
@@ -534,7 +555,8 @@ console.log('Multi-document Firestore transaction, replay, occupancy, crash ambi
  const obligation={obligationId,auditId,companyUid,scopeCode:'GRASP',linkState:'ACTIVE',
   obligationState:'OPEN',formalHours:4,revision:0};
  add(auditColl,auditId,{auditId,revision:0,claimIds:[],pendingOperationId:null,snapshot:{auditId,status:'Pending Planning',
-  headers,row:[auditId,companyUid,'Reject company','Pending Planning','',''],sourceRevision:'original'}});
+  headers,row:[auditId,companyUid,'Reject company','Pending Planning','',''],sourceRevision:'original',
+  ecasIncomingOrder:{verified:true,auditId,reference:'ECAS-TEST-1',company:'Reject company',recipientEmail:'test@example.invalid',mpsNumber:'1234'}}});
  add(obColl,obligationId,obligation);
  add(contextColl,auditId,{auditId,companyUid,obligationIds:[obligationId],writerFenceVerified:true,
   writerFreezeEvidenceRef:'DEV-verified-freeze'});
@@ -549,12 +571,18 @@ console.log('Multi-document Firestore transaction, replay, occupancy, crash ambi
   acquire:async()=>({token:'reject-gate'}),release:async()=>{released++;},uncertain:async()=>{throw Error('Unexpected lock uncertainty');}},
   readContext:async()=>({auditId,companyUid,obligations:[obligation]}),readCompanyObligations:async()=>[obligation],
   resolveReason:async code=>{assert.equal(code,'NO_CERTIFICATE');return {code,label:'No certificate issued'};},
-  readReference:async key=>key==='companies'?{meta:companyMeta}:{meta:scopesMeta,headers:scopesMeta.headers,rows:[scopeRow]}});
- const input={actor:{role:'manager',auditorId:'manager-1'},body:{auditId,options:{reason:'Fixture reason',reasonCode:'NO_CERTIFICATE',expectedRevision:'original'}}};
+  readReference:async key=>key==='companies'?{meta:companyMeta,headers:['Number'],rows:[{key:companyUid,cells:['1234']}]}:
+   key==='config_scopes'?{headers:['ScopeCode','Provisioning source'],rows:[{cells:['GRASP','ECAS']}]}:
+   {meta:scopesMeta,headers:scopesMeta.headers,rows:[scopeRow]}});
+ const input={actor:{role:'manager',auditorId:'manager-1'},body:{auditId,options:{reason:'Fixture reason',reasonCode:'NO_CERTIFICATE',expectedRevision:'original',externalReason:'External rejection reason'}}};
  await assert.rejects(service.commit({...input,body:{auditId,options:{reason:'Fixture reason',expectedRevision:'bad'}}}),/AUDIT_REVISION_CONFLICT/);
  assert.equal((await authority.readAudit(auditId)).removed,undefined);
  assert.equal(await authority.readRejectedAudit(auditId),null);
  const receipt=await service.commit(input);
+ const rejectEvents=(await authority.readNativeModelCEvent(receipt.operationId)).events;
+ assert.equal(rejectEvents[1].payload.ecasBriefing.unplannedEcasReject,true);
+ assert.deepEqual(rejectEvents[1].payload.ecasBriefing.scopes,['GRASP']);
+ assert.equal(rejectEvents[1].payload.ecasBriefing.ecasComment,'External rejection reason');
  assert.equal(receipt.authority,'FIRESTORE');
  assert.equal((await authority.readAudit(auditId)).removed,true);
  assert.equal((await authority.readAudit(auditId)).pendingOperationId,null);
@@ -786,10 +814,147 @@ console.log('Multi-document Firestore transaction, replay, occupancy, crash ambi
   row:[auditId,companyUid,'Pilot company','Pending Approval',auditorUid,JSON.stringify({blocks}),'2027-09-01','',''],sourceRevision}});
  const add=(collection,id,payload)=>store.set(collection+'/'+id,{name:db+'/'+collection+'/'+id,updateTime:'seed-'+id,fields:{payload:encode(payload)}});
  const contextCollection='ams_scope_extension_20_dev_auditcontext',obligationCollection='ams_scope_extension_20_dev_obligation';
+ const readjustId='readjust-same-day',occupiedId='readjust-occupied';
+ const readjustAuditor='readjust-auditor';
+ const readjustDate=new Date(Date.now()+15*86400000).toISOString().slice(0,10);
+ const previousBlocks=[{date:readjustDate,start:'09:00',end:'10:00'}];
+ const occupiedBlocks=[{date:readjustDate,start:'11:00',end:'12:00'}];
+ const readjustHeaders=[...headers,'Last manager decision','Last decision timestamp','Manager comment (last)'];
+ for(const [id,slots] of [[readjustId,previousBlocks],[occupiedId,occupiedBlocks]]){
+  await authority.seed({auditId:id,auditorId:readjustAuditor,blocks:slots,snapshot:{auditId:id,status:'Approved',
+   sourceRevision,headers:readjustHeaders,row:[id,companyUid,'Pilot company','Approved',readjustAuditor,JSON.stringify({blocks:slots}),readjustDate]}});
+  const obligationId=id+'-obligation';
+  add(contextCollection,id,{auditId:id,companyUid,lifecycleStatus:'APPROVED',obligationIds:[obligationId],writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+  add(obligationCollection,obligationId,{auditId:id,companyUid,obligationId,linkState:'ACTIVE'});
+ }
+ const readjust={auditId:readjustId,actorRole:'manager',actorUid:'native-manager',operationId:'readjust-op',expectedRevision:0,
+  expectedSourceRevision:sourceRevision,requestedBlocks:[{date:readjustDate,start:'09:30',end:'10:30'}],reason:'Requested later start'};
+ assert.deepEqual(await authority.commitReadjustTime({...readjust,requestedBlocks:previousBlocks}),{unchanged:true,replayed:true,revision:0});
+ await assert.rejects(authority.commitReadjustTime({...readjust,requestedBlocks:occupiedBlocks}),/PLANNING_SLOT_ALREADY_CLAIMED/);
+ assert.equal((await authority.readAudit(readjustId)).revision,0);
+ assert.deepEqual(await authority.commitReadjustTime(readjust),{revision:1,replayed:false});
+ assert.deepEqual(await authority.commitReadjustTime(readjust),{revision:1,replayed:true});
+ await assert.rejects(authority.commitReadjustTime({...readjust,operationId:'readjust-stale'}),/READJUST_REVISION_CONFLICT/);
+ assert.equal((await authority.readAudit(readjustId)).snapshot.status,'Approved');
+ assert.deepEqual((await authority.readAudit(readjustId)).blocks,readjust.requestedBlocks);
+ assert.equal((await authority.readNativeModelCEvent(readjust.operationId)).events[0].payload.reason,readjust.reason);
+ assert.equal((await authority.inspectAuditClaimIndex(readjustId,{expectedRevision:1,exactSchedule:true})).ok,true);
+ const revised=await authority.readAudit(readjustId),previousOperation='readjust-previous-ecas';
+ const readyRow=revised.snapshot.row.slice();readyRow[headers.indexOf('Status')]='Accepted';
+ const communicated={...revised,snapshot:{...revised.snapshot,row:readyRow,status:'Accepted'}};
+ add(contextCollection,readjustId,{auditId:readjustId,companyUid,lifecycleStatus:'ACCEPTED',writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ add('ams_planning_20_dev_audits',readjustId,communicated);
+ const readyProposal={auditId:readjustId,proposalId:'ready-adjustment-test',actor:{role:'manager',auditorId:'native-manager'},
+  baseRevision:communicated.snapshot.sourceRevision,bookingRevision:communicated.revision,
+  blocks:[{...communicated.blocks[0],date:'2027-12-01'}],scopes:['MPS-ABC'],externalReason:'New proposed date'};
+ const candidateAdjustment=await authority.saveReadyAdjustment(readyProposal);
+ assert.equal(candidateAdjustment.state,'AWAITING_ACCEPTANCE');
+ const awaitingAdjustment=await authority.readAudit(readjustId);
+ assert.deepEqual(awaitingAdjustment.blocks,communicated.blocks);
+ assert.deepEqual(awaitingAdjustment.claimIds,communicated.claimIds);
+ assert.equal(awaitingAdjustment.snapshot.status,'Accepted');
+ const [adjustmentHeaders,...adjustmentRows]=buildPlanningValuesFromAudits20([awaitingAdjustment],{includePreassignment:true});
+ const adjustmentCell=adjustmentHeaders.indexOf('Firestore Ready Adjustment');
+ assert.deepEqual(JSON.parse(adjustmentRows.at(-1)[adjustmentCell]),{proposalId:readyProposal.proposalId,state:'AWAITING_ACCEPTANCE',
+  currentDates:[readjustDate],proposedDates:['2027-12-01'],proposedScopes:['MPS-ABC']});
+ const changedBooking={...awaitingAdjustment,revision:awaitingAdjustment.revision+1};
+ assert.equal(buildPlanningValuesFromAudits20([changedBooking],{includePreassignment:true})[0].includes('Firestore Ready Adjustment'),false);
+ await assert.rejects(authority.declineReadyAdjustment({...readyProposal,actor:{role:'auditor',auditorId:'other-auditor'}}),/ADJUSTMENT_WRONG_AUDITOR/);
+ assert.equal((await authority.declineReadyAdjustment({...readyProposal,actor:{role:'auditor',auditorId:readjustAuditor}})).state,'DECLINED');
+ assert.deepEqual((await authority.readAudit(readjustId)).blocks,communicated.blocks);
+ add('ams_planning_20_dev_audits',readjustId,communicated);
+ await assert.rejects(authority.commitReadjustTime({...readjust,operationId:'ready-no-ecas-receipt',expectedRevision:communicated.revision,
+  expectedSourceRevision:communicated.snapshot.sourceRevision,requestedBlocks:previousBlocks,externalReason:'Start time corrected'}),/READJUST_ECAS_EVIDENCE_UNVERIFIED/);
+ add('ams_planning_20_dev_audits',readjustId,{...communicated,ecasApprovalOperationId:previousOperation});
+ add('ams_planning_20_dev_model_c_events',previousOperation,{operationId:previousOperation,state:'PROVIDER_ACCEPTED',
+  deliveryReceipts:{0:{providerMessageId:'previous-receipt'}},events:[{kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{
+   eventType:'ECAS_AUDIT_APPROVAL_DIGEST',ecasBriefing:{auditId:readjustId,companyUid,auditorUid:readjustAuditor,blocks:communicated.blocks}}}]});
+ const externalChange={...readjust,operationId:'readjust-external',expectedRevision:communicated.revision,
+  expectedSourceRevision:communicated.snapshot.sourceRevision,requestedBlocks:previousBlocks};
+ const automaticStore=createPlanningAtomicFirestoreStore({projectId:'audit-management-system-dev',
+  getToken:async()=> 'token',fetchImpl,automaticReadjustEcas:true});
+ const saveAutomatic=async(operationId,requestedBlocks,externalReason)=>{
+  const current=await automaticStore.readAudit(readjustId);
+  return automaticStore.commitReadjustTime({...externalChange,operationId,requestedBlocks,externalReason,
+   expectedRevision:current.revision,expectedSourceRevision:current.snapshot.sourceRevision});
+ };
+ assert.equal((await saveAutomatic('readjust-auto-first',previousBlocks,'First change')).ecasQueued,true);
+ const firstId='readjust-auto-first_ECAS_RELEASE';
+ const firstNotice=await automaticStore.readNativeModelCEvent(firstId);
+ assert.equal(firstNotice.nextAttemptAt-Date.parse(firstNotice.createdAt),600_000);
+ assert.equal(await automaticStore.claimNativeModelCEvent(firstId),null);
+ const correctedBlocks=[{date:readjustDate,start:'10:00',end:'11:00'}];
+ assert.equal((await saveAutomatic('readjust-auto-corrected',correctedBlocks,'Corrected change')).ecasQueued,true);
+ assert.equal((await automaticStore.readNativeModelCEvent(firstId)).state,'SUPPRESSED');
+ const correctedId='readjust-auto-corrected_ECAS_RELEASE';
+ const correctedNotice=await automaticStore.readNativeModelCEvent(correctedId);
+ assert.deepEqual(correctedNotice.events[0].payload.ecasBriefing.previousBlocks,communicated.blocks);
+ assert.equal(correctedNotice.events[0].payload.ecasBriefing.ecasComment,'Corrected change');
+ assert.equal((await saveAutomatic('readjust-auto-restored',communicated.blocks,'Restore booking')).ecasQueued,undefined);
+ assert.equal((await automaticStore.readNativeModelCEvent(correctedId)).state,'SUPPRESSED');
+ assert.equal((await automaticStore.readAudit(readjustId)).ecasApprovalOperationId,previousOperation);
+ add('ams_planning_20_dev_audits',readjustId,communicated);
+ assert.equal((await saveAutomatic('legacy-readjust-first',previousBlocks,'Legacy change')).ecasQueued,true);
+ const legacyNotice=await automaticStore.readNativeModelCEvent('legacy-readjust-first_ECAS_RELEASE');
+ assert.equal(legacyNotice.baselineOperationId,null);
+ assert.equal(legacyNotice.events[0].payload.ecasBriefing.legacyReadjustBaseline,true);
+ assert.equal((await saveAutomatic('legacy-readjust-restored',communicated.blocks,'Restore booking')).ecasQueued,undefined);
+ assert.equal((await automaticStore.readAudit(readjustId)).ecasApprovalOperationId,null);
+ add('ams_planning_20_dev_audits',readjustId,{...communicated,ecasApprovalOperationId:previousOperation});
+ await assert.rejects(authority.commitReadjustTime(externalChange),/READJUST_ECAS_REASON_REQUIRED/);
+ assert.deepEqual(await authority.commitReadjustTime({...externalChange,externalReason:'Start time corrected'}),
+  {revision:2,replayed:false,ecasReviewQueued:true});
+ const readjustReleaseId=externalChange.operationId+'_ECAS_RELEASE';
+ const readjustDraft=await authority.readNativeModelCEvent(readjustReleaseId);
+ assert.equal(readjustDraft.state,'AWAITING_MANAGER_RELEASE');
+ assert.equal(await authority.claimNativeModelCEvent(readjustReleaseId),null);
+ assert.equal(readjustDraft.events[0].payload.ecasBriefing.ecasComment,'Start time corrected');
+ assert.deepEqual(readjustDraft.events[0].payload.ecasBriefing.previousBlocks,communicated.blocks);
+ assert.deepEqual(await authority.releaseEcasTransfer({operationId:readjustReleaseId,actorUid:'native-manager',
+  recipientEmail:'ecas@example.test',reason:'Confirmed start time correction'}),{replayed:false});
+ const replan=createNativeModelCCancel20({store:authority,readjust:true,readRoster:async()=>[
+  {auditorId:readjustAuditor,role:'auditor',email:'auditor@example.test'}],
+  gate:{acquire:async()=>({token:'gate'}),release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')}});
+ const reopen={actor:{role:'manager',auditorId:'native-manager'},body:{auditId:occupiedId,expectedRevision:sourceRevision,
+  options:{reason:'Change audit date'}}};
+ await assert.rejects(replan.commit(reopen),/INPUT_INVALID/);
+ const reopened=await replan.commit({...reopen,body:{...reopen.body,confirmPendingPlanning:true}});
+ assert.equal(reopened.newStatus,'Pending Planning');
+ const afterReopen=await authority.readAudit(occupiedId);
+ assert.equal(afterReopen.snapshot.status,'Pending Planning');
+ assert.deepEqual(afterReopen.claimIds,[]);
+ assert.equal((await authority.readNativeModelCEvent(reopened.operationId)).events[0].payload.action,'READJUST');
+ assert.equal((await authority.readNativeModelCEvent(reopened.operationId)).events[0].payload.beforeBlocks.length,1);
+ await assert.rejects(replan.commit({...reopen,body:{...reopen.body,auditId:readjustId,confirmPendingPlanning:true,
+  expectedRevision:(await authority.readAudit(readjustId)).snapshot.sourceRevision}}),/READJUST_REOPEN_REVIEW_REQUIRED/);
+ const readyForDateChange=await authority.readAudit(readjustId);
+ const {ecasApprovalOperationId,...withoutReceipt}=readyForDateChange;
+ add('ams_planning_20_dev_audits',readjustId,withoutReceipt);
+ const newDate=new Date(Date.now()+18*86400000).toISOString().slice(0,10);
+ const newBlocks=withoutReceipt.blocks.map(block=>({...block,date:newDate}));
+ await automaticStore.saveReadyAdjustment({...readyProposal,proposalId:'ready-date-acceptance',
+  baseRevision:withoutReceipt.snapshot.sourceRevision,bookingRevision:withoutReceipt.revision,blocks:newBlocks});
+ const acceptance=await automaticStore.commitReadjustTime({auditId:readjustId,operationId:'ready-date-commit',
+  readyProposalId:'ready-date-acceptance',actorRole:'auditor',actorUid:readjustAuditor,expectedRevision:withoutReceipt.revision,
+  expectedSourceRevision:withoutReceipt.snapshot.sourceRevision,requestedBlocks:newBlocks,reason:'Accept proposed appointment',externalReason:readyProposal.externalReason});
+ assert.equal(acceptance.ecasQueued,true);
+ const replaced=await automaticStore.readAudit(readjustId);
+ assert.equal(replaced.snapshot.row[headers.indexOf('Date - Planned')],newDate);
+ assert.deepEqual(replaced.blocks,newBlocks);
+ assert.equal(replaced.snapshot.readyAdjustment.state,'ECAS_PENDING');
+ assert.equal((await automaticStore.inspectAuditClaimIndex(readjustId,{expectedRevision:acceptance.revision,exactSchedule:true})).ok,true);
+ const readyEcasId=replaced.snapshot.readyAdjustment.ecasOperationId;
+ const readyNotice=await automaticStore.readNativeModelCEvent(readyEcasId);
+ add('ams_planning_20_dev_model_c_events',readyEcasId,{...readyNotice,nextAttemptAt:Date.now()-1});
+ const readyDelivery=await automaticStore.claimNativeModelCEvent(readyEcasId);
+ await automaticStore.settleNativeModelCEvent(readyEcasId,readyDelivery.leaseToken,1,'ADVANCE','test-provider-receipt');
+ const delivered=await automaticStore.readAudit(readjustId);
+ assert.equal(delivered.snapshot.readyAdjustment.state,'ECAS_SENT');
+ assert.equal(buildPlanningValuesFromAudits20([delivered],{includePreassignment:true})[0].includes('Firestore Ready Adjustment'),false);
  add(contextCollection,auditId,{auditId,companyUid,lifecycleStatus:'PENDING_APPROVAL',obligationIds:[obligationId],writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
  add(obligationCollection,obligationId,{auditId,companyUid,obligationId,linkState:'ACTIVE'});
  const actors=[{auditorId:'native-manager',role:'manager',email:'manager@example.test'},
-  {auditorId:auditorUid,role:'auditor',email:'auditor@example.test'}];
+  {auditorId:auditorUid,role:'auditor',email:'auditor@example.test',displayName:'Paco Pelota'}];
  const approve=createNativeModelCApprove20({store:authority,gate:{acquire:async()=>({token:'gate'}),
   release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},readRoster:async()=>actors});
  const actor=actors[0];
@@ -859,7 +1024,8 @@ console.log('Multi-document Firestore transaction, replay, occupancy, crash ambi
  const toUid='auditor-transfer-target';
  const transfer=createNativePlanningTransfer20({store:authority,gate:{acquire:async()=>({token:'gate'}),
   release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},
-  readCandidates:async()=>({sourceRevision:accepted.snapshot.sourceRevision,eligible:[{auditorUid:toUid}]})});
+  readCandidates:async()=>({sourceRevision:accepted.snapshot.sourceRevision,sourceEmail:'auditor@example.test',
+   eligible:[{auditorUid:toUid,email:'new@example.test'}]})});
  const request={actor,body:{auditId:acceptId,fromUid:auditorUid,toUid,
   expectedRevision:accepted.snapshot.sourceRevision,reason:'Qualification withdrawal'}};
  await assert.rejects(transfer.commit({...request,body:{...request.body,toUid:'ineligible'}}),/TRANSFER_TARGET_INELIGIBLE/);
@@ -872,8 +1038,115 @@ console.log('Multi-document Firestore transaction, replay, occupancy, crash ambi
  assert.deepEqual(next.claimIds,[]);
  assert.equal(decode(store.get(contextCollection+'/'+acceptId).fields.payload).lifecycleStatus,'PENDING_PLANNING');
  assert.equal((await authority.readOutbox(transferred.operationId)).publication,'FIRESTORE_ONLY');
- assert.equal((await authority.readNativeModelCEvent(transferred.operationId)).events[0].payload.toAuditorUid,toUid);
+ const replanEvents=(await authority.readNativeModelCEvent(transferred.operationId)).events;
+ assert.equal(replanEvents[0].payload.toAuditorUid,toUid);
+ assert.deepEqual(replanEvents.slice(1).map(event=>event.payload.recipientEmail),['new@example.test','auditor@example.test']);
+ assert.match(replanEvents[1].payload.body,/A new appointment needs to be planned/);
+ assert.doesNotMatch(replanEvents[1].payload.body,/accept this audit/);
  assert.equal((await transfer.commit(request)).idempotent,true);
+
+ const keptId='native-kept-transfer',keptOb='native-kept-transfer-ob';
+ await authority.seed({auditId:keptId,auditorId:auditorUid,blocks:acceptBlocks,snapshot:{
+  auditId:keptId,status:'Accepted',headers,sourceRevision,
+  row:[keptId,companyUid,'Pilot company','Accepted',auditorUid,JSON.stringify({blocks:acceptBlocks}),'2027-09-02','2027-08-20','2027-08-21']}});
+ add(contextCollection,keptId,{auditId:keptId,companyUid,lifecycleStatus:'ACCEPTED',obligationIds:[keptOb],
+  writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+ add(obligationCollection,keptOb,{auditId:keptId,companyUid,obligationId:keptOb,linkState:'ACTIVE',scopeCode:'GRASP'});
+ const reorderedTransferStore={...authority,readAudit:async id=>{
+  const audit=await authority.readAudit(id);
+  return {...audit,blocks:audit.blocks.map(block=>Object.fromEntries(Object.entries(block).reverse()))};
+ }};
+ const keep=createNativePlanningTransfer20({store:reorderedTransferStore,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},
+  readCandidates:async()=>({sourceRevision,sourceName:'Paco Pelota',sourceEmail:'auditor@example.test',
+   eligible:[{auditorUid:toUid,email:'new@example.test',name:'Isália Cruz'}]}),
+  availabilityService:{acquirePlanningLease:async()=>({token:'availability'}),releasePlanningLease:async()=>{}},hardGate:()=>{}});
+ const keepRequest={actor,body:{auditId:keptId,fromUid:auditorUid,toUid,expectedRevision:sourceRevision,reason:'Handover',externalReason:'Agreed with ECAS',bookingMode:'KEEP'}};
+ const kept=await keep.commit(keepRequest),keptAudit=await authority.readAudit(keptId);
+ assert.equal(keptAudit.snapshot.status,'Approved');
+ assert.equal(keptAudit.auditorId,toUid);
+ assert.deepEqual(keptAudit.blocks,acceptBlocks);
+ assert.equal(keptAudit.claimIds.length,16);
+ assert.equal(keptAudit.snapshot.row[8],'');
+ const transferEvents=(await authority.readNativeModelCEvent(kept.operationId)).events;
+ assert.equal(transferEvents[0].payload.actorRole,'manager');
+ assert.deepEqual(transferEvents.slice(1).map(event=>[event.payload.eventType,event.payload.recipientEmail]),[
+  ['AUDIT_TRANSFERRED_TO_AUDITOR','new@example.test'],['AUDIT_TRANSFERRED_FROM_AUDITOR','auditor@example.test']]);
+ for(const event of transferEvents.slice(1))assert.match(event.payload.body,/Internal reason: Handover/);
+ assert.ok(transferEvents.every(event=>event.payload.eventType!=='ECAS_AUDIT_APPROVAL_DIGEST'));
+ assert.equal(keptAudit.snapshot.transferFollowup.acceptanceOperationId,undefined);
+ assert.equal(keptAudit.snapshot.transferFollowup.fromName,'Paco Pelota');
+ assert.equal(keptAudit.snapshot.transferFollowup.toName,'Isália Cruz');
+ assert.equal((await keep.commit(keepRequest)).idempotent,true);
+ const targetActor={role:'auditor',auditorId:toUid,email:'new@example.test',displayName:'Isália Cruz'};
+ const acceptTransfer=createNativeModelCApprove20({action:'ACCEPT',store:authority,gate:{acquire:async()=>({token:'gate'}),
+  release:async()=>{},uncertain:async()=>assert.fail('unexpected uncertain outcome')},readRoster:async()=>[...actors,targetActor]});
+ await assert.rejects(acceptTransfer.commit({actor,body:{auditId:keptId,options:{expectedRevision:keptAudit.snapshot.sourceRevision,
+  confirmedOnBehalf:true}}}),/TRANSFER_REQUIRES_AUDITOR_ACCEPTANCE/);
+ const acceptedTransfer=await acceptTransfer.commit({actor:targetActor,body:{auditId:keptId,expectedRevision:keptAudit.snapshot.sourceRevision}});
+ assert.equal((await authority.readAudit(keptId)).snapshot.transferFollowup.acceptanceOperationId,acceptedTransfer.operationId);
+ const releaseId=acceptedTransfer.operationId+'_ECAS_RELEASE';
+ const draft=await authority.readNativeModelCEvent(releaseId);
+ assert.equal(draft.state,'AWAITING_MANAGER_RELEASE');
+ assert.equal(await authority.claimNativeModelCEvent(releaseId),null);
+ const ecasEvents=draft.events
+  .filter(event=>event.payload.eventType==='ECAS_AUDIT_APPROVAL_DIGEST');
+ assert.equal(ecasEvents.length,1);
+ assert.equal(ecasEvents[0].payload.ecasBriefing.auditorReassigned,true);
+ assert.equal(ecasEvents[0].payload.ecasBriefing.ecasComment,
+  'Eerder toegewezen aan Paco Pelota. De audit is overgedragen aan Isália Cruz.\nAgreed with ECAS');
+ const release={operationId:releaseId,actorUid:'manager',recipientEmail:'ecas@example.test',reason:'Manager-approved transfer reason'};
+ assert.deepEqual(await authority.releaseEcasTransfer(release),{replayed:false});
+ assert.deepEqual(await authority.releaseEcasTransfer(release),{replayed:true});
+ await assert.rejects(authority.releaseEcasTransfer({...release,reason:'Another reason'}),/ECAS_RELEASE_ALREADY_PROCESSED/);
+ const released=await authority.readNativeModelCEvent(releaseId);
+ assert.equal(released.state,'PENDING');
+ assert.equal(released.events[0].payload.ecasBriefing.ecasComment,release.reason);
+ assert.equal(released.events[0].payload.recipientEmail,release.recipientEmail);
+ const sendAttempts=[];
+ const releaseWorker=createNativeModelCEventDispatcher20({store:authority,decide:()=>({notBefore:0}),
+  deliver:async event=>{sendAttempts.push(event.payload.ecasBriefing.ecasComment);return {providerMessageId:'transfer-test-receipt'};}});
+ assert.equal((await releaseWorker.run(releaseId)).state,'PROVIDER_ACCEPTED');
+ assert.equal((await releaseWorker.run(releaseId)).state,'SKIPPED');
+ assert.deepEqual(sendAttempts,[release.reason]);
+
+ const visitIds=['combined-gap','combined-grasp'],scopeCodes=['MPS-GAP','GRASP'],hours=[9,5];
+ const combinedSources=new Map();
+ for(const [index,id] of visitIds.entries()){
+  const obligationId=id+'-obligation',scopeCode=scopeCodes[index],formalHours=hours[index];
+  await authority.seed({auditId:id,snapshot:{auditId:id,status:'Pending Planning',headers,sourceRevision,
+   row:[id,companyUid,'Pilot company','Pending Planning','','','','','']}});
+  add(contextCollection,id,{auditId:id,companyUid,lifecycleStatus:'PENDING_PLANNING',obligationIds:[obligationId],
+   writerFenceVerified:true,writerFreezeEvidenceRef:'DEV-verified-freeze'});
+  add(obligationCollection,obligationId,{auditId:id,companyUid,obligationId,linkState:'ACTIVE',scopeCode,formalHours,revision:0});
+  combinedSources.set(id,{obligations:[['Obligation_ID','ScopeCode'],[obligationId,scopeCode]],
+   modelCPlan:{companyUid,formalHours,obligationRevisions:{[obligationId]:0}}});
+ }
+ let blockSecond=true;
+ const saveCombined=createCombinedVisitSave20({store:authority,gate:{acquire:async()=>({token:'gate'}),release:async()=>{},
+  uncertain:async()=>assert.fail('unexpected uncertain outcome')},readRoster:async()=>actors,
+  readSource:async({auditId})=>combinedSources.get(auditId),availabilityService:{
+   acquirePlanningLease:async()=>({token:'availability'}),releasePlanningLease:async()=>{}},hardGate:()=>{},
+  validateVisit:async({body,groupedNativeSource})=>{
+   assert.equal(groupedNativeSource.combinedVisitBlocks.length,2);
+   if(blockSecond&&body.auditId===visitIds[1])throw Error('GRASP_CRITICAL_PERIOD_MISMATCH');
+   const planningJson=JSON.stringify({blocks:body.blocks});
+   return {success:true,expectedSourceRevision:sourceRevision,canonicalSnapshot:{auditId:body.auditId,status:'Approved',
+    headers,row:[body.auditId,companyUid,'Pilot company','Approved',auditorUid,planningJson,'2027-09-10','',''],
+    planningJson,blocks:body.blocks},notificationIntents:[Object.assign([],{1:'AUDIT_TRAIL',12:JSON.stringify({payload:{auditId:body.auditId}})})]};
+  }});
+ const requestVisit={actor,body:{auditId:visitIds[0],visitAuditIds:visitIds,
+  visitMembers:visitIds.map(auditId=>({auditId,sourceRevision})),auditorUid,auditorEmail:actors[1].email,
+  blocks:[{date:'2027-09-10',start:'09:00',end:'17:00'},{date:'2027-09-11',start:'09:00',end:'15:00'}]}};
+ await assert.rejects(saveCombined(requestVisit),/GRASP_CRITICAL_PERIOD_MISMATCH/);
+ assert.deepEqual(await Promise.all(visitIds.map(id=>authority.readAudit(id).then(audit=>audit.snapshot.status))),['Pending Planning','Pending Planning']);
+ blockSecond=false;
+ const booked=await saveCombined(requestVisit);
+ const records=await Promise.all(visitIds.map(id=>authority.readAudit(id)));
+ assert.deepEqual(records.map(audit=>audit.claimIds.length),[36,20]);
+ assert.ok(records.every(audit=>audit.snapshot.status==='Approved'&&audit.snapshot.combinedVisitId===booked.operationId));
+ assert.deepEqual(records.map(audit=>audit.blocks.at(-1).end),['10:00','15:00']);
+ assert.equal((await saveCombined(requestVisit)).replayed,true);
 }
 
 {

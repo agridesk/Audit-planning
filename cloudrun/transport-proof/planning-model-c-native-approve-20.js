@@ -12,6 +12,7 @@ export function prepareNativeManagerApprove20({audit,actor,expectedSourceRevisio
  const snapshot=audit?.snapshot,headers=snapshot?.headers;
  if((!onBehalf&&actor?.role!==(accepting?'auditor':'manager'))||!clean(actor?.auditorId))throw fail('ROLE_REQUIRED');
  if(onBehalf&&confirmedOnBehalf!==true)throw fail('EXTERNAL_CONFIRMATION_REQUIRED');
+ if(onBehalf&&snapshot?.transferFollowup)throw fail('TRANSFER_REQUIRES_AUDITOR_ACCEPTANCE');
  if(!audit?.auditId||audit.removed||audit.pendingOperationId||snapshot?.auditId!==audit.auditId||
     !Number.isSafeInteger(audit.revision)||!Array.isArray(headers)||!Array.isArray(snapshot.row))throw fail('AUDIT_INVALID');
  if(!expectedSourceRevision||snapshot.sourceRevision!==expectedSourceRevision)throw fail('SOURCE_REVISION_CONFLICT');
@@ -124,6 +125,19 @@ export function createNativeModelCApprove20({store,gate,readRoster,action='APPRO
    const external=notice('ECAS_AUDIT_APPROVAL_DIGEST',manager?.email||'','ECAS audit approval','BUFFERED_EXTERNAL');
    external.payload.ecasBriefing={company,companyUid:change.companyUid,auditId,auditorUid:change.auditorUid,
     auditorName:auditor.displayName||change.auditorUid,blocks:change.blocks,renderedAt:now};
+   const transfer=accepting&&audit.snapshot.transferFollowup;
+   if(transfer?.toUid===change.auditorUid){
+    change.nextSnapshot.transferFollowup={...transfer,acceptanceOperationId:operationId};
+    const previousAuditor=roster.find(record=>record.auditorId===transfer.fromUid);
+    const previousName=clean(transfer.fromName||previousAuditor?.displayName);
+    const newName=clean(transfer.toName||auditor.displayName);
+    const ecasComment=previousName&&newName&&!previousName.includes('@')&&!newName.includes('@')
+     ?`Eerder toegewezen aan ${previousName}. De audit is overgedragen aan ${newName}.`
+     :'Auditor gewijzigd';
+    Object.assign(external.payload.ecasBriefing,{auditorReassigned:true,previousBlocks:change.blocks,
+     ecasComment:[ecasComment,clean(transfer.externalReason)].filter(Boolean).join('\n')});
+    external.payload.requiresManagerRelease=true;
+   }
    const trail={kind:'MODEL_C_AUDIT_TRAIL',payload:change.auditTrail};
    const nativeEvents=accepting?[trail,
     notice('AUDIT_ACCEPTED',manager?.email||'','Audit accepted'+(onBehalf?' on behalf of auditor':''),'BUFFERED_COMPACT'),

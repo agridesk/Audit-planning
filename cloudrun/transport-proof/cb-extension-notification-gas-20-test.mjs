@@ -3,14 +3,21 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 const source=readFileSync(new URL('../../CB_Extension_Notifications_20.js',import.meta.url),'utf8');
 const sender=readFileSync(new URL('../../NotificationSender.js',import.meta.url),'utf8');
+const renderer=readFileSync(new URL('../../NotificationRenderer_PlanningToClientDigest.js',import.meta.url),'utf8');
+const ecasValidator=renderer.match(/function NB_requireEcasExtensionDetails_\(item\) \{[\s\S]*?\n\}/)?.[0];
+assert.ok(ecasValidator,'The test exercises the canonical ECAS validator');
 const createSheet=rows=>({
  rows:rows.map(x=>x.slice()),
+ getLastRow(){return this.rows.length},
  getDataRange(){return{getValues:()=>this.rows.map(x=>x.slice())}},
- getRange(row,col){return{setValue:value=>{while(this.rows.length<row)this.rows.push([]);this.rows[row-1][col-1]=value}}},
+ getRange(row,col,height=1,width=1){return{
+  getValues:()=>Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>this.rows[row-1+i]?.[col-1+j]??'')),
+  setValue:value=>{while(this.rows.length<row)this.rows.push([]);this.rows[row-1][col-1]=value}
+ }},
  appendRow(row){this.rows.push(row.slice())}
 });
 const header=['Event_ID','Operation_ID','Audit_ID','Obligation_ID','Company_UID','ScopeCode','Certification_Body_ID','Action','State_After','Created_At','Not_Before','Status','Notification_Recipient','Delivered_At','Last_Error','Details_JSON'];
-const details=JSON.stringify({company:'Example Company',baseExpiry:'2026-12-01',effectiveExpiry:'2027-03-01'});
+const details=JSON.stringify({company:'Example Company',baseExpiry:'2026-12-01',previousExpiry:'2026-12-01',effectiveExpiry:'2027-03-01'});
 const apply=['CB_EXT_A','A','AUD','OBL','COMP','GG-CB-A','CB-A','APPLY','APPLIED','2025-11-08T10:00:00Z','2025-11-08T10:10:00Z','BUFFERED','','','',details];
 const undo=['CB_EXT_B','B','AUD','OBL','COMP','GG-CB-A','CB-A','UNDO','NOT_APPLIED','2025-11-08T10:21:00Z','2025-11-08T10:31:00Z','BUFFERED','','','',details];
 const setup=(events,applied,enabled)=>{
@@ -25,10 +32,14 @@ const setup=(events,applied,enabled)=>{
  'Notification Queue':createSheet([['TimestampCreated','Status','Type','Recipient','Audit ID','Company','Subject','Body','Attempts','LastError','PayloadHash','TimestampSent','Reserved']])
  };
  const ss={getId:()=> '1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs',getSheetByName:name=>sheets[name]||null,getSpreadsheetTimeZone:()=>'Europe/Amsterdam'};
- const runtime={SpreadsheetApp:{getActiveSpreadsheet:()=>ss},Utilities:{
+ const runtime={SpreadsheetApp:{getActiveSpreadsheet:()=>ss},
+  StatusNotificationBridge_LoadMpsNumberFromCompaniesByUid_:(_source,companyUid)=>{
+   assert.equal(companyUid,'COMP');
+   return '123456';
+  },Utilities:{
   formatDate:()=> '2026-11-08 21:00',DigestAlgorithm:{MD5:1},computeDigest:()=>Array(16).fill(1)
  }};
- runInNewContext(source,runtime);
+ runInNewContext(ecasValidator+'\n'+source,runtime);
  return{...runtime,sheets};
 };
 {
@@ -95,6 +106,7 @@ const setup=(events,applied,enabled)=>{
  assert.equal(payload.certificationBodyId,'ECAS');
  assert.equal(payload.rendererProfile,'ECAS_AUDIT_APPROVAL_DIGEST');
  assert.equal(payload.templateKey,'ECAS_AUDIT_APPROVAL_DIGEST');
+ assert.equal(payload.extensionDetails.MPS_NUMBER,'123456');
  assert.equal(payload.extensionDetails.COMPANY_NAME,'Example Company');
  assert.equal(payload.extensionDetails.SCOPE_NAME,'GG-CB-A');
  assert.equal(x.CB_Extension_Outbox_PreflightSend_([{eventCode:row[2],payload}],row[3]).ok,true);

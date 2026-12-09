@@ -9,17 +9,21 @@ import {prepareNativeManagerCancel20} from './planning-model-c-native-cancel-20.
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const txt=x=>String(x??'').trim();
 
-export function createNativePlanningTransfer20({store,gate,readCandidates}){
+export function createNativePlanningTransfer20({store,gate,readCandidates,availabilityService,hardGate}){
  const reject=code=>Object.assign(Error(code),{writeOutcome:'NOT_COMMITTED'});
  return {async commit({actor,body}){
   const auditId=txt(body?.auditId),actorId=txt(actor?.auditorId);
   const fromUid=txt(body?.fromUid),toUid=txt(body?.toUid),revision=txt(body?.expectedRevision);
   const reason=txt(body?.reason);
+  const externalReason=txt(body?.externalReason);
   if(actor?.role!=='manager'||!actorId||!auditId||!fromUid||!toUid||fromUid===toUid||
-     !revision||!reason||reason.length>500)throw reject('TRANSFER_ATOMIC_REQUEST_FORBIDDEN');
-  const operationId=sha(['NATIVE_TRANSFER',auditId,actorId,fromUid,toUid,revision,reason]);
-  const result={ok:true,success:true,auditId,operationId,status:'Pending Planning',toUid,
-   authority:'FIRESTORE',projection:'PROJECTED',availabilityWarning:true};
+     !revision||!reason||reason.length>500||externalReason.length>1500)throw reject('TRANSFER_ATOMIC_REQUEST_FORBIDDEN');
+  if(body.bookingMode!==undefined&&!['KEEP','REPLAN'].includes(body.bookingMode))throw reject('TRANSFER_BOOKING_MODE_INVALID');
+  const keepBooking=body.bookingMode==='KEEP';
+  const operationId=sha(['NATIVE_TRANSFER',auditId,actorId,fromUid,toUid,revision,reason,...(keepBooking?['KEEP']:[]),
+   ...(keepBooking&&externalReason?[externalReason]:[])]);
+  const result={ok:true,success:true,auditId,operationId,status:keepBooking?'Approved':'Pending Planning',toUid,
+   authority:'FIRESTORE',projection:'PROJECTED',availabilityWarning:!keepBooking};
   const replay=await store.readOutbox(operationId);
   if(replay){
    if(replay.actorId!==actorId||replay.auditId!==auditId||replay.action!=='TRANSFER'||
@@ -27,29 +31,59 @@ export function createNativePlanningTransfer20({store,gate,readCandidates}){
    return {...result,idempotent:true};
   }
   const lock=await gate.acquire({operationId,actorId,kind:'ATOMIC_NATIVE_TRANSFER'});
-  let attempted=false,committed=false;
+  let attempted=false,committed=false,lease;
+  const leaseActor={role:'manager',id:actorId};
   try{
    const [audit,candidates]=await Promise.all([store.readAudit(auditId),readCandidates({actor,auditId,fromUid})]);
    if(!audit||audit.snapshot?.sourceRevision!==revision||candidates.sourceRevision!==revision)
     throw reject('TRANSFER_STALE_STATUS');
    const target=candidates.eligible.find(candidate=>candidate.auditorUid===toUid);
    if(!target)throw reject('TRANSFER_TARGET_INELIGIBLE');
+   if(keepBooking&&(target.planningWarnings?.length||target.dateRecheckRequired))throw reject('TRANSFER_BOOKING_DATE_RESTRICTED');
    if(target.planningWarnings?.length&&body.acknowledgeDateRestriction!==true)
     throw reject('TRANSFER_DATE_RESTRICTION_ACK_REQUIRED');
    const now=new Date().toISOString();
-   const evidence={expectedSourceRevision:revision,reason,now,transfer:{fromUid,toUid}};
+   const evidence={expectedSourceRevision:revision,reason,now,transfer:{fromUid,toUid,
+    ...(keepBooking?{keepBooking,fromName:txt(candidates.sourceName),toEmail:target.email,toName:target.name,
+     ...(externalReason?{externalReason}:{})}:{})}};
    const {nextSnapshot,companyUid}=prepareNativeManagerCancel20({audit,...evidence,actorId});
-   const trail={auditId,companyUid,actorId,fromAuditorUid:fromUid,toAuditorUid:toUid,action:'TRANSFER',
-    beforeStatus:audit.snapshot.status,afterStatus:'Pending Planning',reason,timestamp:now};
+   const trail={auditId,companyUid,actorId,actorRole:actor.role,fromAuditorUid:fromUid,toAuditorUid:toUid,action:'TRANSFER',
+    beforeStatus:audit.snapshot.status,afterStatus:result.status,reason,timestamp:now};
+   const nativeEvents=[{kind:'MODEL_C_AUDIT_TRAIL',payload:trail}];
+   const company=txt(nextSnapshot.row[nextSnapshot.headers.indexOf('Company')])||companyUid;
+   const details=['Company: '+company,'Audit ID: '+auditId,'Internal reason: '+trail.reason];
+   if(keepBooking){
+    lease=await availabilityService.acquirePlanningLease({actor:leaseActor,auditorId:toUid,auditId,auditorEmail:target.email,plannedBlocks:audit.blocks});
+    hardGate({document:lease.document,blocks:audit.blocks});
+   }
+   const nextStep=keepBooking?'Please review and accept this audit in the auditor portal.':'A new appointment needs to be planned.';
+   const schedule=keepBooking?audit.blocks.map(block=>`${block.date} ${block.start}–${block.end}`):[];
+   nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{...trail,operationId,
+    auditorUid:toUid,eventType:'AUDIT_TRANSFERRED_TO_AUDITOR',recipientEmail:target.email,
+    subject:'Audit reassigned to you – '+company,body:[nextStep,...details,...schedule].join('\n')}});
+   const sourceEmail=txt(candidates.sourceEmail);
+   if(sourceEmail){
+    nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{...trail,operationId,
+     auditorUid:fromUid,eventType:'AUDIT_TRANSFERRED_FROM_AUDITOR',recipientEmail:sourceEmail,
+     subject:'Audit transferred to another auditor – '+company,
+     body:['This audit has been transferred to another auditor.',...details].join('\n')}});
+   }
    attempted=true;
    const receipt=await store.commit({auditId,operationId,actorId,expectedRevision:audit.revision,nextSnapshot,
-    auditorId:null,blocks:[],action:'TRANSFER',modelCCancel:evidence,nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload:trail}]});
+    auditorId:keepBooking?toUid:null,blocks:keepBooking?audit.blocks:[],action:'TRANSFER',modelCCancel:evidence,nativeEvents});
    if(receipt.state!=='PROJECTED')throw Error('TRANSFER_ATOMIC_RECEIPT_INVALID');
    committed=true;
+   if(lease)await availabilityService.releasePlanningLease({actor:leaseActor,auditorId:toUid,token:lease.token});
    await gate.release({token:lock.token,verified:true,proof:'TRANSFER_FIRESTORE_COMMITTED'});
    return {...result,idempotent:receipt.replayed===true};
   }catch(error){
-   if(!attempted||error?.writeOutcome==='NOT_COMMITTED')
+   const safeRelease=!attempted||error?.writeOutcome==='NOT_COMMITTED';
+   if(lease&&!committed){
+    const input={actor:leaseActor,auditorId:toUid,token:lease.token};
+    if(safeRelease)await availabilityService.releasePlanningLease(input);
+    else await availabilityService.markPlanningLeaseUncertain({...input,reason:'TRANSFER_FIRESTORE_COMMIT_UNCERTAIN'});
+   }
+   if(safeRelease)
     await gate.release({token:lock.token,verified:true,proof:'TRANSFER_NOT_COMMITTED'});
    else if(!committed)await gate.uncertain({token:lock.token,reason:'TRANSFER_FIRESTORE_COMMIT_UNCERTAIN'});
    throw error;

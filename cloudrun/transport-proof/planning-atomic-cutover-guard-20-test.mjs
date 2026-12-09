@@ -52,7 +52,7 @@ for(const path of planningAtomicOwnedHttpRoutes20){
 const entrySource=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 for(const path of planningAtomicOwnedHttpRoutes20.filter(path=>!atomicConfigurationRoutes20.includes(path)&&!atomicScopeAdminRoutes20.includes(path)&&!atomicCompanyScopeRoutes20.includes(path)&&!atomicAuditorGovernanceRoutes20.includes(path)&&path!==atomicAuditorIdentityRoute20))
  assert.ok(entrySource.includes("'"+path+"'"),'Atomic route not recognized by R15: '+path);
-assert.ok(entrySource.includes('planningAtomicConfigBridge&&atomicConfigurationRoutes20.includes(u.pathname)'),
+assert.ok(entrySource.includes('planningAtomicConfigBridge&&(atomicConfigurationRoutes20.includes(u.pathname)||nativeScopeProfile||nativeAuditorGovernance)'),
  'R15 must dispatch the six verified metadata routes to their shared-gate bridge');
 for(const path of atomicConfigurationRoutes20)
  assert.ok(planningAtomicOwnedHttpRoutes20.includes(path),'Metadata route not in public atomic owner inventory');
@@ -147,8 +147,8 @@ assert.ok(entrySource.includes('deferredManagementRoutes:planningAtomicDeferredM
 
 const internalHandler=entrySource.indexOf("u.pathname==='/api/v1/internal/auditor/complete-direct'&&planningAtomicInternalComplete");
 assert.ok(internalHandler>0,'Internal auditor COMPLETE must dispatch to atomic multi lifecycle');
-const internalSource=entrySource.slice(internalHandler,internalHandler+2300);
-for(const evidence of ["timingSafeEqual(expected,supplied)","planningAtomicInternalComplete.commit({",
+const internalSource=entrySource.slice(internalHandler,internalHandler+3300);
+for(const evidence of ["timingSafeEqual(expected,supplied)","(nativeComplete??planningAtomicInternalComplete).commit(completeInput)",
  "getRoster()","matches[0].auditorId"])
  assert.ok(internalSource.includes(evidence),'Atomic internal auditor COMPLETION missing '+evidence);
 const r4=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');

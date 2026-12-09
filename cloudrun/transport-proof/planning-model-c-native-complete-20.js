@@ -133,13 +133,41 @@ export async function planNativeModelCComplete20({
  const certificateFollowup=needsCertificate?{state:'PENDING',companyUid,obligationIds:closed.map(item=>item.obligationId),
   scopeCodes:missingCertificateScopes,executedThrough,alertFrom:executedThrough?addMonths(executedThrough,3):null}:undefined;
  const projectionPlan={...base,row,status:'Completed',assignedTo:'',sourceRevision:directLifecycleRowRevision20(headers,row),
-  hoursDedicated,realizedAudit,portalCompletedAt:now,portalCompletedByUid:actor.auditorId,auditEndDate:executedThrough,
+  hoursDedicated,completedPlannedHours:completedPlannedHours20(snapshot,previous.blocks),
+  realizedAudit,portalCompletedAt:now,portalCompletedByUid:actor.auditorId,auditEndDate:executedThrough,
   ...(certificateFollowup?{certificateFollowup}:{})};
  const entities=[{auditId,expectedRevision:previous.revision,remove:true,blocks:[],auditorId:null,nextSnapshot:projectionPlan},...successors];
  const payload={auditId,companyUid,operationId,action:'COMPLETE',auditorUid:previous.auditorId,actorId:actor.auditorId,
   completedAt,hoursDedicated,successorAuditIds:successors.map(item=>item.auditId)};
  return {entities,projectionPlan,modelCLifecycle:{companyUid,closed,created,links},
   nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload}]};
+}
+
+export function completedPlannedHours20(snapshot,committedBlocks){
+ const stored=snapshot?.completedPlannedHours;
+ if(Number.isFinite(stored)&&stored>0)return stored;
+ let blocks=committedBlocks;
+ if(!Array.isArray(blocks)||blocks.length===0){
+  const index=snapshot?.headers?.findIndex(name=>['planning json','planning_json','planningjson','planning'].includes(String(name).trim().toLowerCase()));
+  const raw=snapshot?.row?.[index];
+  try{
+   const planning=typeof raw==='string'?JSON.parse(raw):raw;
+   blocks=Array.isArray(planning)?planning:planning?.blocks;
+  }catch{return null;}
+ }
+ if(!Array.isArray(blocks)||!blocks.length)return null;
+ const time=value=>{
+  if(value==='24:00')return 1440;
+  const match=/^([01]\d|2[0-3]):([0-5]\d)$/.exec(value??'');
+  return match?Number(match[1])*60+Number(match[2]):NaN;
+ };
+ let minutes=0;
+ for(const block of blocks){
+  const duration=time(block?.end)-time(block?.start);
+  if(!(duration>0))return null;
+  minutes+=duration;
+ }
+ return minutes/60;
 }
 
 export function createNativeModelCComplete20({store,gate,readContext,readCompanyObligations,readReference,readDependencies,qualifySuccessor}){

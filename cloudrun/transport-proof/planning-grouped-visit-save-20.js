@@ -7,6 +7,124 @@ const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex
 const fail=code=>Object.assign(Error(code),{writeOutcome:'NOT_COMMITTED'});
 const key=value=>String(value??'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
 
+export function splitCombinedVisitBlocks20(blocks,memberMinutes){
+ const minute=value=>/^(?:[01]\d|2[0-3]):(?:00|15|30|45)$/.test(value??'')?Number(value.slice(0,2))*60+Number(value.slice(3)):value==='24:00'?1440:NaN;
+ const clock=value=>String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0');
+ if(!Array.isArray(blocks)||!blocks.length||blocks.length>40||
+    memberMinutes.some(value=>!Number.isSafeInteger(value)||value<=0||value%15!==0))throw fail('COMBINED_VISIT_HOURS_INVALID');
+ const ordered=blocks.map(block=>({...block,begin:minute(block?.start),finish:minute(block?.end)}));
+ if(ordered.some(block=>!/^\d{4}-\d{2}-\d{2}$/.test(block.date??'')||!(block.begin<block.finish)))
+  throw fail('COMBINED_VISIT_BLOCK_INVALID');
+ ordered.sort((a,b)=>a.date.localeCompare(b.date)||a.begin-b.begin);
+ if(ordered.some((block,i)=>i>0&&ordered[i-1].date===block.date&&ordered[i-1].finish>block.begin))
+  throw fail('COMBINED_VISIT_BLOCK_OVERLAP');
+ if(ordered.reduce((total,block)=>total+block.finish-block.begin,0)!==memberMinutes.reduce((a,b)=>a+b,0))
+  throw fail('COMBINED_VISIT_HOURS_MUST_MATCH');
+ let cursor=0;
+ return memberMinutes.map(remaining=>{
+  const allocated=[];
+  while(remaining>0){
+   const {begin,finish,...block}=ordered[cursor];
+   const minutes=Math.min(remaining,finish-begin);
+   allocated.push({...block,start:clock(begin),end:clock(begin+minutes),hours:minutes/60});
+   remaining-=minutes;
+   if(begin+minutes===finish)cursor++;
+   else ordered[cursor].begin+=minutes;
+  }
+  return allocated;
+ });
+}
+
+export function createCombinedVisitSave20({store,gate,readSource,readRoster,validateVisit,availabilityService,hardGate}){
+ return async function saveCombinedVisit({actor,body}){
+  const actorId=actor?.auditorId,auditId=String(body?.auditId??'').trim(),members=body?.visitMembers;
+  if(actor?.role!=='manager'||!actorId||!auditId||!Array.isArray(members)||members.length<2||members.length>10||
+     members[0]?.auditId!==auditId||members.some(member=>!member?.auditId||!member.sourceRevision)||
+     new Set(members.map(member=>member.auditId)).size!==members.length||!Array.isArray(body.visitAuditIds)||
+     body.visitAuditIds.length!==members.length||body.visitAuditIds.some((id,i)=>id!==members[i].auditId))
+   throw fail('COMBINED_VISIT_INPUT_INVALID');
+  const operationId=hash(['BOOK_COMBINED_VISIT',actorId,body]);
+  const result={success:true,commitStatus:'COMMITTED',projectionStatus:'PROJECTED',auditId,operationId,newStatus:'Approved',reloadGrid:true};
+  const prior=await store.readOutbox(operationId);
+  if(prior?.action==='BOOK_COMBINED_VISIT'&&prior.actorId===actorId&&prior.publication==='FIRESTORE_ONLY'&&prior.state==='PROJECTED')
+   return {...result,replayed:true};
+  const lock=await gate.acquire({operationId,actorId,kind:'ATOMIC_COMBINED_VISIT'});
+  const leaseActor={role:'manager',id:actorId};
+  let lease,auditor,attempted=false,committed=false;
+  try{
+   const roster=await readRoster();
+   auditor=roster.find(record=>record.role==='auditor'&&record.active!==false&&record.email===String(body.auditorEmail??'').trim().toLowerCase());
+   if(!auditor?.auditorId||body.auditorUid&&body.auditorUid!==auditor.auditorId)throw fail('COMBINED_VISIT_AUDITOR_REQUIRED');
+   const inputs=await Promise.all(members.map(async member=>{
+    const [audit,source]=await Promise.all([store.readAudit(member.auditId),readSource({auditId:member.auditId})]);
+    if(!audit||audit.removed||audit.blocks?.length||audit.claimIds?.length||audit.snapshot?.status!=='Pending Planning'||
+       audit.snapshot.sourceRevision!==member.sourceRevision)throw fail('COMBINED_VISIT_SOURCE_CHANGED');
+    const [header,...obligations]=source.obligations;
+    const index=header.indexOf('ScopeCode'),idIndex=header.indexOf('Obligation_ID');
+    if(index<0||idIndex<0||!obligations.length||obligations.some(row=>!row[index]||!row[idIndex]))throw fail('COMBINED_VISIT_SCOPES_REQUIRED');
+    return {audit,source,obligationIds:obligations.map(row=>row[idIndex]),scopes:[...new Set(obligations.map(row=>row[index]))]};
+   }));
+   const companyUid=inputs[0].source.modelCPlan.companyUid;
+   if(!companyUid||inputs.some(input=>input.source.modelCPlan.companyUid!==companyUid))throw fail('COMBINED_VISIT_COMPANY_MISMATCH');
+   const portions=splitCombinedVisitBlocks20(body.blocks,inputs.map(input=>Math.round(input.source.modelCPlan.formalHours*60)));
+   const visitScopeCodes=[...new Set(inputs.flatMap(input=>input.scopes))];
+   const entities=[],nativeEvents=[];
+   for(const [index,{audit,source,obligationIds}] of inputs.entries()){
+    const together=obligationIds.length>1;
+    const allocations=together?splitCombinedVisitBlocks20(portions[index],obligationIds.map(id=>Math.round(source.formalHoursByObligation[id]*60))):null;
+    const blocks=allocations?allocations.flat():portions[index];
+    const scopeAllocations=allocations?.flatMap((parts,i)=>parts.map(block=>({blockId:[block.date,block.start,block.end].join('|'),
+     obligationId:obligationIds[i],minutes:Math.round(block.hours*60)})));
+    const preview=await validateVisit({actor,groupedNativeSource:{...source,combinedVisitBlocks:body.blocks,
+     validateAddOnVisit:source.validateAddOnVisit?input=>source.validateAddOnVisit({...input,visitScopeCodes}):null},body:{
+      auditId:audit.auditId,authorityPreflight:true,composition:together?'TOGETHER':'SINGLE',
+      auditorUid:auditor.auditorId,auditorEmail:auditor.email,auditorName:auditor.displayName,
+      blocks,scopeAllocations,executionExceptionApproved:body.executionExceptionApproved===true}});
+    const snapshot=preview?.canonicalSnapshot;
+    if(preview?.success!==true||snapshot?.auditId!==audit.auditId||snapshot.status!=='Approved'||preview.expectedSourceRevision!==audit.snapshot.sourceRevision)
+     throw fail('COMBINED_VISIT_PREFLIGHT_FAILED');
+    const row=snapshot.row.slice(),column=snapshot.headers.findIndex(header=>key(header)==='PLANNINGJSON');
+    if(column<0)throw fail('COMBINED_VISIT_ROW_SCHEMA');
+    const planningJson=JSON.stringify({...JSON.parse(snapshot.planningJson),combinedVisitId:operationId});
+    row[column]=planningJson;
+    const {sourceRow,...canonical}=snapshot;
+    entities.push({auditId:audit.auditId,expectedRevision:audit.revision,auditorId:auditor.auditorId,blocks:snapshot.blocks,
+     modelCPlan:source.modelCPlan,nextSnapshot:{...canonical,row,planningJson,combinedVisitId:operationId,
+      sourceRevision:directLifecycleRowRevision20(snapshot.headers,row)}});
+    for(const entry of preview.notificationIntents||[]){
+     const payload={...JSON.parse(entry[12]).payload,combinedVisitId:operationId};
+     nativeEvents.push(entry[1]==='AUDIT_TRAIL'?{kind:'MODEL_C_AUDIT_TRAIL',payload}:
+      {kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{...payload,eventType:payload.eventType||entry[1],
+       recipientEmail:entry[3],subject:entry[6],body:entry[7],dedupeKey:hash([operationId,entry[10]])}});
+    }
+   }
+   lease=await availabilityService.acquirePlanningLease({actor:leaseActor,auditorId:auditor.auditorId,auditId,
+    auditorEmail:auditor.email,plannedBlocks:body.blocks});
+   hardGate({document:lease.document,blocks:body.blocks});
+   attempted=true;
+   const receipt=await store.commitMulti({operationId,actorId,action:'BOOK_COMBINED_VISIT',entities,
+    projectionPlan:{auditId,combinedVisitId:operationId},nativeEvents});
+   if(receipt.state!=='PROJECTED')throw Error('COMBINED_VISIT_RECEIPT_INVALID');
+   committed=true;
+   await availabilityService.releasePlanningLease({actor:leaseActor,auditorId:auditor.auditorId,token:lease.token});
+   await gate.release({token:lock.token,verified:true,proof:'COMBINED_VISIT_COMMITTED'});
+   return {...result,replayed:receipt.replayed===true};
+  }catch(error){
+   const safe=!attempted||committed||error.writeOutcome==='NOT_COMMITTED';
+   if(lease&&!committed){
+    const input={actor:leaseActor,auditorId:auditor.auditorId,token:lease.token};
+    if(safe)await availabilityService.releasePlanningLease(input);
+    else await availabilityService.markPlanningLeaseUncertain({...input,reason:'COMBINED_VISIT_WRITE_UNCERTAIN'});
+   }
+   if(safe){
+    await gate.release({token:lock.token,verified:true,proof:committed?'COMBINED_VISIT_COMMITTED':'COMBINED_VISIT_NOT_COMMITTED'});
+    if(!committed)error.writeOutcome='NOT_COMMITTED';
+   }else await gate.uncertain({token:lock.token,reason:'COMBINED_VISIT_COMMIT_UNCERTAIN'});
+   throw error;
+  }
+ };
+}
+
 export function createGroupedVisitSave20({store,gate,readSource,readDependencies,readRoster,validateVisit,availabilityService,hardGate}){
  return async function saveGroupedVisit({actor,body}){
   const auditId=String(body?.auditId??'').trim(),actorId=actor?.auditorId;

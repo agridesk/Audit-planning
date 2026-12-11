@@ -153,16 +153,26 @@ export async function mountPlanningReadjustPanel20(auditId, showDate, refresh, s
   form.addEventListener('submit',async event=>{
    event.preventDefault();if(newAuditorSelected)return;save.disabled=true;status.textContent='Saving…';
    try{
-    const response=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
+    const response=await fetch(endpoint,{method:'POST',signal:AbortSignal.timeout(20000),headers:{'content-type':'application/json'},body:JSON.stringify({
      auditId,expectedRevision:booking.revision,expectedSourceRevision:booking.sourceRevision,requestedBlocks:fields.map(read=>read()),
      reason:reason.value.trim(),externalReason:externalReason.value.trim()})});
-    const result=await response.json();if(!response.ok)throw Error((errors[result.error]||result.error)+(result.scope?' ('+result.scope+')':''));
+    const result=await response.json().catch(()=>null);
+    if(response.status>=500||!result)throw new Error('READJUST_SAVE_UNCONFIRMED');
+    if(!response.ok||result.success!==true)throw Error((errors[result.error]||result.error||'Readjust could not be saved.')+(result.scope?' ('+result.scope+')':''));
     form.replaceChildren();status.style.color=result.unchanged?'':'#166534';
     status.textContent=result.unchanged?'No change to save.':
      result.ecasQueued?'Saved. ECAS update queued for the test account.':
      result.ecasReviewQueued?'Saved. Review and release the ECAS update in Notifications.':'Saved. The booking has been updated.';
     if(!result.unchanged)refresh();
-   }catch(error){status.textContent=error.message;save.disabled=false;}
+   }catch(error){
+    if(error.name==='TimeoutError'||error instanceof TypeError||error.message==='READJUST_SAVE_UNCONFIRMED'){
+     status.textContent='Save could not be confirmed. Close and reopen Readjust to check the saved appointment.';
+     refresh();
+    }else{
+     status.textContent=error.message;
+     save.disabled=false;
+    }
+   }
   });
  }catch(error){status.textContent=error.message;}
 }

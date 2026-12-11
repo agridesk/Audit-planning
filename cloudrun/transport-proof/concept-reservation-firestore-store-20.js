@@ -93,12 +93,19 @@ export function createConceptReservationFirestoreStore({
   projectId,
   getToken,
   fetchImpl = fetch,
-  collection = RESERVATION_COLLECTION,
-  outboxCollection = OUTBOX_COLLECTION,
+  productionReadOnly = false,
+  productionReleaseOnly = false,
+  collection = productionReadOnly || productionReleaseOnly ? 'ams_concept_reservations_20_prod' : RESERVATION_COLLECTION,
+  outboxCollection = productionReleaseOnly ? 'ams_concept_reservation_outbox_20_prod' : OUTBOX_COLLECTION,
   now = () => new Date().toISOString()
 } = {}) {
-  if (projectId !== DEV_PROJECT || collection !== RESERVATION_COLLECTION ||
-      outboxCollection !== OUTBOX_COLLECTION || typeof getToken !== 'function' ||
+  if (productionReadOnly && productionReleaseOnly) throw Error('CONCEPT_RESERVATION_PROD_MODE_CONFLICT');
+  const production=productionReadOnly||productionReleaseOnly;
+  const expectedProject = production ? 'audit-management-system-2-prod' : DEV_PROJECT;
+  const expectedCollection = production ? 'ams_concept_reservations_20_prod' : RESERVATION_COLLECTION;
+  const expectedOutbox = productionReleaseOnly ? 'ams_concept_reservation_outbox_20_prod' : OUTBOX_COLLECTION;
+  if (projectId !== expectedProject || collection !== expectedCollection ||
+      outboxCollection !== expectedOutbox || typeof getToken !== 'function' ||
       typeof fetchImpl !== 'function' || typeof now !== 'function') {
     throw Error('CONCEPT_RESERVATION_DEV_CONFIGURATION_REQUIRED');
   }
@@ -344,5 +351,7 @@ export function createConceptReservationFirestoreStore({
     return { marked: true, replayed: false };
   }
 
+  if (productionReadOnly) return Object.freeze({ read, list, listAll });
+  if (productionReleaseOnly) return Object.freeze({ read, list, listAll, release });
   return Object.freeze({ read, list, listAll, upsert, upsertBatch, release, listOutbox, markProjected });
 }

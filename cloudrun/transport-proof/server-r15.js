@@ -1,3 +1,6 @@
+import {createProdPortalOriginAlias20} from './prod-portal-origin-alias-20.mjs';
+import {staffReady20,observerReady20,createStaffObserverStore20,observerAuthorizedAudits20} from './staff-observer-store-20.js';
+import {observerSessionHint20,observerGridRows20,renderObserverGrid20} from './observer-audit-grid-20.js';
 import {createCombinedVisitSave20,createGroupedVisitSave20} from './planning-grouped-visit-save-20.js';
 import {createCompanyScopeFirestore20} from './company-scope-firestore-20.js';
 import {companyFirstCertificationDate20} from './company-management-readmodel-20.js';
@@ -25,6 +28,7 @@ import {runtimeBundleProof20} from './runtime-bundle-proof-20.mjs';
 import {notificationOverview,projectNativeNotificationOverview} from './notification-overview-20.mjs';
 import {buildCbNotificationOverview20} from './certification-body-notification-overview-20.mjs';
 import {buildRotationManager20} from './rotation-manager-20.mjs';
+import {companyMapLocations20,companyMapWorkload20} from './company-map-data-20.mjs';
 import {createRotationRealizedAuditFirestoreStore20,portalCompletedDate20,prepareRotationRealizedAuditMigration20,rotationRealizedAuditRows20} from './rotation-realized-audit-firestore-20.mjs';
 import {diagnoseRotationUid20} from './rotation-uid-reconciliation-20.mjs';
 import {previewModelCVisitComposition20,firestoreModelCVisitInputs20} from './model-c-scope-visit-preview-20.mjs';
@@ -117,6 +121,8 @@ async function resolveProject(){
 }
 const runtime=resolveAmsRuntimeConfig(process.env,await resolveProject());
 if(!runtime.isDev)await verifyProdRuntimeIdentity(runtime.runtimeServiceAccount);
+const operationalFirestoreBoundary=createOperationalFirestoreBoundary20(globalThis.fetch,{always:runtime.firestoreOnly===true});
+const prodFirestoreOnly=!runtime.isDev&&runtime.firestoreOnly===true;
 const project=runtime.project;
 process.env.AMS_GCP_PROJECT=project;
 process.env.GOOGLE_CLOUD_PROJECT=project;
@@ -126,8 +132,15 @@ process.env.AMS_SSOT_SPREADSHEET_ID=spreadsheet;
 if(!runtime.isDev){
  process.env.AMS_GAS_WRITE_URL=runtime.gasWriteUrl;
  process.env.AMS_ALLOWED_ORIGIN=runtime.origin;
- process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY=process.env.AMS_PROD_EXTERNAL_WRITE_BRIDGE_KEY;
+ process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY=runtime.firestoreOnly?'':process.env.AMS_PROD_EXTERNAL_WRITE_BRIDGE_KEY;
  process.env.AMS_SESSION_SIGNING_SECRET=process.env.AMS_PROD_SESSION_SIGNING_SECRET;
+}
+if(runtime.firestoreOnly){
+ delete process.env.DEV_SSOT_SPREADSHEET_ID;
+ delete process.env.GAS_DEV_WRITE_URL;
+ delete process.env.AMS_GAS_WRITE_URL;
+ delete process.env.AMS_EXTERNAL_WRITE_BRIDGE_KEY;
+ globalThis.fetch=operationalFirestoreBoundary.fetch;
 }
 process.env.PORT=String(innerPort);
 await import('./server-r12.js');
@@ -190,7 +203,7 @@ async function session(req,{firestoreRoster=false}={}){
  const email=String(j.identity.email).trim().toLowerCase();
  // The verified R12 session grants the role; the roster provides the immutable UID.
  // Managers and auditors use the same canonical identity resolution.
- const useFirestore=firestoreRoster||planningAtomicEnabled;
+ const useFirestore=firestoreRoster||planningFirestoreReadEnabled;
  const records=useFirestore?await getPlanningRoster():await swapRoster();
  const signedAuditorUid=String(j.identity.auditorUid||'').trim();
  const user=useFirestore&&role==='auditor'&&signedAuditorUid
@@ -222,6 +235,27 @@ async function scope20QualificationSnapshot(auditors){
 const planningAuthority=planningAdapter?createPlanningFirestoreAuthority(planningAdapter):null;
 const planningAuthorityEnabled=runtime.isDev&&process.env.AMS_DEV_FIRESTORE_PLANNING_AUTHORITY_ENABLED==='true';
 const planningAtomicEnabled=runtime.isDev&&process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true';
+const planningFirestoreReadEnabled=planningAtomicEnabled||runtime.firestoreOnly;
+const prodNativeReadjustEnabled=prodFirestoreOnly&&process.env.AMS_PROD_NATIVE_READJUST_ENABLED==='true';
+const prodPlanningStore=prodFirestoreOnly?createPlanningAtomicFirestoreStore({
+ projectId:project,getToken,prefix:'ams_planning_20_prod',productionNativeWorkflow:true,
+ productionNativeReadjust:prodNativeReadjustEnabled,automaticReadjustEcas:prodNativeReadjustEnabled
+}):null;
+const prodObligationReadStore=prodFirestoreOnly?createScopeExtensionFirestoreStore20({
+ projectId:project,getToken,prefix:'ams_scope_extension_20_prod',productionReadOnly:true
+}):null;
+const prodQualificationReadStore=prodFirestoreOnly?createAuditorScopeQualificationsFirestore20({
+ projectId:project,getToken,productionReadOnly:true
+}):null;
+const prodReservationStore=prodFirestoreOnly?createConceptReservationFirestoreStore({
+ projectId:project,getToken,productionReleaseOnly:true
+}):null;
+const readReferenceStore=planningFirestoreReadEnabled?createReferenceTablesFirestoreStore20({
+ projectId:project,getToken,productionReadOnly:prodFirestoreOnly
+}):null;
+const prodCompanyManagement=prodFirestoreOnly?createReferenceTablesFirestoreStore20({
+ projectId:project,getToken,productionCompanyManagement:true
+}):null;
 const planningNoMailTest=createPlanningNoMailTestConfig({
  enabledValue:process.env.AMS_DEV_NO_MAIL_TEST_ENABLED,
  operationId:process.env.AMS_DEV_NO_MAIL_TEST_OPERATION_ID,
@@ -254,15 +288,15 @@ validatePlanningAtomicRuntime20({enabled:planningAtomicEnabled,legacyWriterRetir
 const singleSavePilotAuditId=runtime.isDev?String(process.env.AMS_DEV_MODEL_C_PILOT_AUDIT_ID||''):'';
 const planningAtomicStore=(planningAtomicEnabled||planningAtomicPrepEnabled)?createPlanningAtomicFirestoreStore({projectId:project,getToken,singleSavePilotAuditId,
  automaticReadjustEcas:runtime.isDev&&process.env.AMS_DEV_AUTOMATIC_READJUST_ECAS==='true'}):null;
-const planningFirestoreRoster20=planningAtomicEnabled||planningAtomicPrepEnabled?createPlanningFirestoreRoster20(
- createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken}))):null;
+const planningFirestoreRoster20=planningFirestoreReadEnabled||planningAtomicPrepEnabled?createPlanningFirestoreRoster20(
+ createVersionedReferenceTableReader20(readReferenceStore??createReferenceTablesFirestoreStore20({projectId:project,getToken}))):null;
 async function getPlanningRoster(){
  if(!planningFirestoreRoster20)throw Error('PLANNING_FIRESTORE_UID_ROSTER_NOT_ENABLED');
  return planningFirestoreRoster20.list();
 }
-const readToolkitReference20=planningAtomicEnabled?createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken})):null;
+const readToolkitReference20=readReferenceStore?createVersionedReferenceTableReader20(readReferenceStore):null;
 const criticalPeriods20=readToolkitReference20?createFirestoreCriticalPeriods20({
- store:createReferenceTablesFirestoreStore20({projectId:project,getToken}),
+ store:readReferenceStore,
  readRealizedAudits:()=>{
   if(!rotationHistoryStore)throw Error('PLANNING_CRITICAL_PERIOD_HISTORY_UNAVAILABLE');
   return rotationHistoryStore.read();
@@ -270,16 +304,16 @@ const criticalPeriods20=readToolkitReference20?createFirestoreCriticalPeriods20(
 }):null;
 const scopeConstraintManagement=readToolkitReference20
  ?createScopeConstraintManagement20(createReferenceTablesFirestoreStore20({projectId:project,getToken})):null;
-const validateAddOnVisit=runtime.isDev&&readToolkitReference20&&process.env.AMS_DEV_SCOPE_ADD_ON_POLICY_ENABLED==='true'
+const validateAddOnVisit=readToolkitReference20&&(runtime.firestoreOnly||runtime.isDev&&process.env.AMS_DEV_SCOPE_ADD_ON_POLICY_ENABLED==='true')
  ?createFirestoreAddOnVisitValidator20({readTable:readToolkitReference20,readRealizedAudits:()=>rotationHistoryStore.read(),
   readParentCertificates:async companyUid=>parentCertificatesFromFollowup20(await readVersionedPlanningAudits(),companyUid)})
  :null;
-const readVersionedPlanningAudits=planningAtomicEnabled?createVersionedPlanningAuditSource20(planningAtomicStore):null;
-if(planningAtomicEnabled){
+const readVersionedPlanningAudits=planningFirestoreReadEnabled?createVersionedPlanningAuditSource20(prodPlanningStore??planningAtomicStore):null;
+if(planningFirestoreReadEnabled){
  const readReference=readToolkitReference20;
  setFirestoreScopeDependenciesSource20(async()=>referenceMatrix20(await readReference('scope_dependencies')));
  const readAudits=readVersionedPlanningAudits;
- setFirestoreToolkitBaseSource20(async({includePreassignment=false,workspaceAuditId}={})=>{
+ setFirestoreToolkitBaseSource20(async({includePreassignment=false,workspaceAuditId,auditorGrid=false,includeIdentityVersions=false}={})=>{
   const [records,auditors,scopes,companies,history]=await Promise.all([
    readAudits(),readReference('auditors'),readReference('config_scopes'),readReference('companies'),rotationHistoryStore.read()
   ]);
@@ -287,14 +321,22 @@ if(planningAtomicEnabled){
   const planning=buildPlanningValuesFromAudits20(records,{includePreassignment});
   const auditorRows=referenceMatrix20(auditors);
   const base=[planning,auditorRows,scopeRows,referenceMatrix20(companies),rotationRealizedAuditRows20(history,scopeRows)];
+  if(auditorGrid){
+   const gridQualificationStore=prodQualificationReadStore??verifiedNativeSaveQualifications??scope20QualificationsStore;
+   if(!gridQualificationStore)throw Error('AUDITOR_GRID_FIRESTORE_QUALIFICATIONS_UNAVAILABLE');
+   const [qualification,identityVersions]=await Promise.all([gridQualificationStore.readSnapshot(),
+    includeIdentityVersions?readReference('auditor_identity_versions'):null]);
+   assertAuditorQualificationFirestoreRoster20(auditorRows,qualification);
+   return [...base,{qualificationRelations:qualification.relations,identityVersions}];
+  }
   if(!workspaceAuditId)return base;
   const [headers,...rows]=planning;
   const auditColumn=headers.indexOf('Audit ID'),companyColumn=headers.indexOf('Company_UID');
   const auditRow=rows.find(row=>String(row[auditColumn]??'').trim()===workspaceAuditId);
   if(!auditRow)return base;
   const companyUid=String(auditRow[companyColumn]??'').trim();
-  const contextStore=createScopeExtensionFirestoreStore20({projectId:project,getToken,migrationVerified:true,writerFenceVerified:true});
-  const qualificationStore=verifiedNativeSaveQualifications??scope20QualificationsStore;
+  const contextStore=prodObligationReadStore??createScopeExtensionFirestoreStore20({projectId:project,getToken,migrationVerified:true,writerFenceVerified:true});
+  const qualificationStore=prodQualificationReadStore??verifiedNativeSaveQualifications??scope20QualificationsStore;
   if(!qualificationStore)throw Error('TOOLKIT_FIRESTORE_QUALIFICATIONS_UNAVAILABLE');
   const [companyObligations,qualification]=await Promise.all([
    contextStore.readCompanyObligations(companyUid),qualificationStore.readSnapshot()
@@ -317,21 +359,24 @@ if(planningAtomicEnabled){
     ['OPEN','LINKED_TO_VISIT'].includes(item.obligationState)&&item.windowFrom&&item.windowTo&&item.windowFrom<=item.windowTo)
    .map(item=>({auditId:item.auditId,scopeCode:item.scopeCode,expirySource:item.expirySource,
     window:{from:item.windowFrom,through:item.windowTo}}))}):[];
-  return [...base,{obligations,links,qualificationRelations:qualification.relations,criticalPeriods}];
+  return [...base,{obligations,links,qualificationRelations:qualification.relations,criticalPeriods,
+   reservationStore:prodReservationStore??verifiedNativeSaveReservations??conceptReservationStore}];
  });
 }
 // Manager Grid reads Firestore instead of Sheets only with this explicit DEV flag; r4 falls back to Sheets on any error.
-const gridFirestoreReadEnabled=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&
+const gridFirestoreReadEnabled=runtime.firestoreOnly||runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&
  process.env.AMS_DEV_FIRESTORE_GRID_READ_ENABLED==='true'&&Boolean(planningAtomicStore);
-if(gridFirestoreReadEnabled)setFirestoreGridAuditSource20(createVersionedPlanningAuditSource20(planningAtomicStore));
+if(gridFirestoreReadEnabled)setFirestoreGridAuditSource20(createVersionedPlanningAuditSource20(prodPlanningStore??planningAtomicStore));
+if(prodObligationReadStore)setFirestoreGridObligationSource20(prodObligationReadStore.readGridObligationValues);
 // Reference tables for the Grid from Firestore (only together with the Grid flag); r4 falls back to Sheets on error.
-const gridReferenceFirestoreReadEnabled=gridFirestoreReadEnabled&&process.env.AMS_DEV_FIRESTORE_REFERENCE_READ_ENABLED==='true';
-if(gridReferenceFirestoreReadEnabled)setFirestoreGridReferenceSource20(createGridReferenceSource20(createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken}))));
+const gridReferenceFirestoreReadEnabled=gridFirestoreReadEnabled&&(runtime.firestoreOnly||process.env.AMS_DEV_FIRESTORE_REFERENCE_READ_ENABLED==='true');
+if(gridReferenceFirestoreReadEnabled)setFirestoreGridReferenceSource20(createGridReferenceSource20(readToolkitReference20??createVersionedReferenceTableReader20(createReferenceTablesFirestoreStore20({projectId:project,getToken}))));
 // Reference tables write-through (DEV only): every in-process Sheets write to Auditors/Companies/Config_Scopes
 // commits to Firestore first; Sheets is the projection. The optional facade serves their value reads from Firestore.
 // Both stay off in traffic until GAS writers and manual Sheet edits on these tabs are fenced.
-const referenceGatewayWriteEnabled=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&process.env.AMS_DEV_FIRESTORE_REFERENCE_WRITE_ENABLED==='true';
+const referenceGatewayWriteEnabled=!runtime.firestoreOnly&&runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'&&process.env.AMS_DEV_FIRESTORE_REFERENCE_WRITE_ENABLED==='true';
 const referenceGatewayFacadeReadEnabled=referenceGatewayWriteEnabled&&process.env.AMS_DEV_FIRESTORE_REFERENCE_FACADE_READ_ENABLED==='true';
+const nativeReferenceProfiles=runtime.isDev&&(runtime.firestoreOnly||referenceGatewayFacadeReadEnabled);
 if(referenceGatewayWriteEnabled){
  const originalFetch=globalThis.fetch;
  const referenceGateway=createReferenceTablesGateway20({spreadsheetId:spreadsheet,fetchImpl:originalFetch,readEnabled:referenceGatewayFacadeReadEnabled,
@@ -340,26 +385,27 @@ if(referenceGatewayWriteEnabled){
 }
 // Golf 2 (DEV): Sheets writes to Audit planning outside the atomic projectors are attributed per caller.
 // observe = log only, enforce = refuse (409) before Sheets. Atomic projectors use the trusted path.
-const auditPlanningGuardMode=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'?String(process.env.AMS_DEV_AUDIT_PLANNING_WRITE_GUARD||'').trim():'';
+const auditPlanningGuardMode=!runtime.firestoreOnly&&runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev'?String(process.env.AMS_DEV_AUDIT_PLANNING_WRITE_GUARD||'').trim():'';
 const auditPlanningGuard=['observe','enforce'].includes(auditPlanningGuardMode)?createAuditPlanningWriteGuard20({spreadsheetId:spreadsheet,fetchImpl:globalThis.fetch,mode:auditPlanningGuardMode,log:x=>console.log(JSON.stringify(x))}):null;
 const atomicProjectionFetch=auditPlanningGuard?auditPlanningGuard.trustedFetch:globalThis.fetch;
 if(auditPlanningGuard)globalThis.fetch=auditPlanningGuard.fetch;
-const operationalFirestoreBoundary=createOperationalFirestoreBoundary20(globalThis.fetch);
 globalThis.fetch=operationalFirestoreBoundary.fetch;
 const rotationHistoryMigrationEnabled=runtime.isDev&&process.env.K_SERVICE==='ams-fase12-dev';
 const rotationHistoryFirestoreReadEnabled=rotationHistoryMigrationEnabled&&
  process.env.AMS_DEV_ROTATION_HISTORY_FIRESTORE_READ_ENABLED==='true'&&
  process.env.AMS_DEV_ROTATION_HISTORY_WRITERS_CUTOVER_VERIFIED==='true';
-const rotationHistoryStore=rotationHistoryMigrationEnabled
- ?createRotationRealizedAuditFirestoreStore20({projectId:project,getToken}):null;
-const planningGlobalGate=(planningAuthorityEnabled||planningAtomicEnabled)?createPlanningDistributedGate(createFirestoreAvailabilityAdapter({projectId:project,getToken,collection:'ams_planning_write_gate_20_dev'})):null;
-async function writeNativeReferenceProfile20({actor,path,body,cookie,origin}){
+const rotationHistoryStore=rotationHistoryMigrationEnabled||runtime.firestoreOnly
+ ?createRotationRealizedAuditFirestoreStore20({projectId:project,getToken,productionReadOnly:prodFirestoreOnly}):null;
+const planningGlobalGate=(planningAuthorityEnabled||planningFirestoreReadEnabled)?createPlanningDistributedGate(createFirestoreAvailabilityAdapter({
+ projectId:project,getToken,collection:prodFirestoreOnly?'ams_planning_write_gate_20_prod':'ams_planning_write_gate_20_dev'
+})):null;
+async function writeNativeReferenceProfile20({actor,path,body,cookie,origin,staffProvision=false}){
  const operationId=createHash('sha256').update(JSON.stringify([actor.auditorId,path,body])).digest('hex');
  const lock=await planningGlobalGate.acquire({operationId,actorId:actor.auditorId,kind:'ATOMIC_CONFIG_SERIALIZED'});
  let confirmed=false;
  try{
   const upstream=await fetch('http://127.0.0.1:'+(port+9)+path,{
-   method:'POST',redirect:'manual',headers:{'content-type':'application/json',cookie,origin},
+   method:'POST',redirect:'manual',headers:{'content-type':'application/json',cookie,origin,...(staffProvision?{'x-ams-staff-provision':process.env.AMS_SESSION_SIGNING_SECRET}:{})},
    body:JSON.stringify(body)
   });
   const payload=await upstream.json();
@@ -445,16 +491,18 @@ const planningCutoverDataAudit=planningAtomicStore?createPlanningCutoverDataAudi
 const planningAtomicBackfill=planningAtomicStore?createPlanningBackfillRunner({
  atomicStore:planningAtomicStore,readPlanningRows,getRoster:getPlanningRoster
 }):null;
-const planningAtomicProjector=planningAtomicEnabled?createPlanningSheetsWritesetProjector({
+const planningAtomicProjector=planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningSheetsWritesetProjector({
  spreadsheetId:spreadsheet,getToken,fetchImpl:atomicProjectionFetch,verifyFence:async({operationId,gateToken})=>{
   const gate=await planningGlobalGate.read();
   if(gate.holder?.token!==gateToken||gate.holder.operationId!==operationId||gate.holder.state!=='ACTIVE')throw Error('PLANNING_ATOMIC_DISTRIBUTED_FENCE_LOST');
  }
 }):null;
 const modelCNativeCutover=runtime.isDev&&process.env.AMS_DEV_MODEL_C_NATIVE_PUBLICATION_ENABLED==='true';
-const companyScopeFirestore=modelCNativeCutover?createCompanyScopeFirestore20(
- createReferenceTablesFirestoreStore20({projectId:project,getToken}),{
-  planning:planningAtomicStore,
+if(runtime.isDev&&runtime.firestoreOnly&&(!modelCNativeCutover||!planningAtomicEnabled))
+ throw Error('AMS_DEV_FIRESTORE_NATIVE_WORKFLOW_REQUIRED');
+const companyScopeFirestore=(modelCNativeCutover||prodFirestoreOnly)?createCompanyScopeFirestore20(
+ prodCompanyManagement??createReferenceTablesFirestoreStore20({projectId:project,getToken}),{
+  planning:prodPlanningStore??planningAtomicStore,
   async readAuditHeaders(){
    const readBase=firestoreToolkitBaseSource20();
    if(!readBase)throw Error('SCOPE_AUDIT_SCHEMA_UNAVAILABLE');
@@ -463,8 +511,9 @@ const companyScopeFirestore=modelCNativeCutover?createCompanyScopeFirestore20(
   },
   async validateDestination({companyUid,scopeCode,destination,source,windowFrom,windowThrough}){
    if(!validateAddOnVisit||destination==='EXISTING'&&(!source||source.removed))throw Error('SCOPE_AUDIT_POLICY_UNVERIFIED');
-   const context=source?await extensionModelCContext.readAuditContext({auditId:source.auditId,companyUid}):null;
-   const existing=await extensionModelCContext.readCompanyObligations(companyUid);
+   const contextStore=prodObligationReadStore??extensionModelCContext;
+   const context=source?await contextStore.readAuditContext({auditId:source.auditId,companyUid}):null;
+   const existing=await contextStore.readCompanyObligations(companyUid);
    if(existing.some(item=>item.scopeCode===scopeCode&&['OPEN','LINKED_TO_VISIT'].includes(item.obligationState)))
     throw Error('SCOPE_AUDIT_ALREADY_OPEN');
    const visitScopeCodes=destination==='EXISTING'
@@ -495,7 +544,8 @@ const companyScopeFirestore=modelCNativeCutover?createCompanyScopeFirestore20(
    return {cycleKey:windowThrough.slice(0,4)};
   }
  }):null;
-const auditorHistoryFirestore=modelCNativeCutover?createAuditorHistoryFirestore20({projectId:project,getToken}):null;
+const auditorHistoryFirestore=modelCNativeCutover||prodFirestoreOnly
+ ?createAuditorHistoryFirestore20({projectId:project,getToken,productionReadOnly:prodFirestoreOnly}):null;
 const pilotRevision=String(process.env.AMS_DEV_MODEL_C_PILOT_REVISION||'');
 const modelCSinglePilot=pilotRevision&&process.env.K_REVISION===pilotRevision?Object.freeze({
  auditId:String(process.env.AMS_DEV_MODEL_C_PILOT_AUDIT_ID||''),
@@ -528,7 +578,7 @@ function rejectCloudLegacyPlanning(res){
 }
 async function planningAtomicPreflight20({actor,body}){
  if(actor?.role==='auditor'){
-  const canonical=await planningAtomicStore.readAudit(body.auditId);
+  const canonical=await (prodPlanningStore??planningAtomicStore).readAudit(body.auditId);
   if(canonical?.preassignment){
    const snapshot=canonical.snapshot;
    const assignedIndex=snapshot.headers.findIndex(x=>['auditor_uid','assigned_auditor_uid'].includes(String(x??'').trim().toLowerCase()));
@@ -538,7 +588,7 @@ async function planningAtomicPreflight20({actor,body}){
     throw Error('AUDITOR_SELF_PLANNING_NOT_AUTHORIZED');
   }
  }
- if(modelCNativeCutover||modelCSinglePilotFor(actor,body)||await verifiedNativeSaveFor(body)){
+ if(runtime.firestoreOnly||modelCNativeCutover||modelCSinglePilotFor(actor,body)||await verifiedNativeSaveFor(body)){
   if(actor?.gasPlanningBridge===true)throw Error('MODEL_C_LEGACY_PLANNING_BRIDGE_FENCED');
   return operationalFirestoreBoundary.run('native-model-c-single-save',()=>nativeSinglePlanPreflight20({actor,body}));
  }
@@ -571,15 +621,15 @@ async function planningAtomicPreflight20({actor,body}){
  if(actor?.gasPlanningBridge===true)assertGasPlanningPreview20(result,body);
  return result;
 }
-const planningAtomicAppendProjector=planningAtomicEnabled?createPlanningSheetsAppendProjector({
+const planningAtomicAppendProjector=planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningSheetsAppendProjector({
  spreadsheetId:spreadsheet,getToken,fetchImpl:atomicProjectionFetch,verifyFence:async({operationId,gateToken})=>{
   const gate=await planningGlobalGate.read();
   if(gate.holder?.token!==gateToken||gate.holder.operationId!==operationId||gate.holder.state!=='ACTIVE')throw Error('PLANNING_ATOMIC_APPEND_FENCE_LOST');
  }
 }):null;
 const planningPostCommit20=async({actor,body})=>{
- const selectedReservationStore=modelCSinglePilotFor(actor,body)?pilotReservationStore:
-  await verifiedNativeSaveFor(body)?verifiedNativeSaveReservations:conceptReservationStore;
+ const selectedReservationStore=prodReservationStore??(modelCSinglePilotFor(actor,body)?pilotReservationStore:
+  await verifiedNativeSaveFor(body)?verifiedNativeSaveReservations:conceptReservationStore);
  if(!selectedReservationStore)return {success:true,released:false,reason:'FIRESTORE_RESERVATION_CUTOVER_DISABLED'};
  const result=await selectedReservationStore.release({
   auditId:String(body?.auditId||'').trim(),actorUid:String(actor?.auditorId||'').trim(),
@@ -589,14 +639,14 @@ const planningPostCommit20=async({actor,body})=>{
  return {success:result.released===true||alreadyFinal,released:result.released===true,reason:result.reason,
   repairRequired:result.released!==true&&!alreadyFinal};
 };
-const planningAtomicCommands=planningAtomicEnabled?createPlanningAtomicCommandService({
- nativeModelCOnly:modelCNativeCutover, pilotFor:modelCSinglePilotFor,
- atomicStore:planningAtomicStore,gate:planningGlobalGate,availabilityService:service,
+const planningAtomicCommands=planningFirestoreReadEnabled?createPlanningAtomicCommandService({
+ nativeModelCOnly:runtime.firestoreOnly||modelCNativeCutover, pilotFor:modelCSinglePilotFor,
+ atomicStore:prodPlanningStore??planningAtomicStore,gate:planningGlobalGate,availabilityService:service,
  hardGate:enforceAvailabilityHardGate20,projector:planningAtomicProjector,appendProjector:planningAtomicAppendProjector,roster:getPlanningRoster,
  postCommit:planningPostCommit20,noMailTest:planningNoMailTest,
  preflight:planningAtomicPreflight20
 }):null;
-const planningAtomicConfigBridge=planningAtomicEnabled?createAtomicConfigurationBridge20({
+const planningAtomicConfigBridge=planningAtomicEnabled&&!runtime.firestoreOnly?createAtomicConfigurationBridge20({
  gate:planningGlobalGate,
  readRows:async tab=>{
   const ranges={Companies:'Companies!A1:Y2500',Auditors:'Auditors!A1:AZ1000',Config_Scopes:'Config_Scopes!A1:Z128'};
@@ -619,7 +669,7 @@ const planningAtomicConfigBridge=planningAtomicEnabled?createAtomicConfiguration
   return {status:response.status,payload:await response.json().catch(()=>null)};
  }
 }):null;
-const planningAtomicScopeAdmin=planningAtomicEnabled?createAtomicScopeAdminService20({
+const planningAtomicScopeAdmin=planningAtomicEnabled&&!runtime.firestoreOnly?createAtomicScopeAdminService20({
  gate:planningGlobalGate,
  readRows:async tab=>{
   if(!['Config_Scopes','ScopeVersions'].includes(tab))throw Error('ATOMIC_SCOPE_SOURCE_FORBIDDEN');
@@ -639,7 +689,7 @@ const planningAtomicScopeAdmin=planningAtomicEnabled?createAtomicScopeAdminServi
   return {status:response.status,payload:await response.json().catch(()=>null)};
  }
 }):null;
-const planningAtomicCompanyScopes=planningAtomicEnabled?createAtomicCompanyScopesService20({
+const planningAtomicCompanyScopes=planningAtomicEnabled&&!runtime.firestoreOnly?createAtomicCompanyScopesService20({
  gate:planningGlobalGate,
  readRows:async tab=>{
   if(!['Company_Scopes','Company_Scope_Hours'].includes(tab))throw Error('ATOMIC_COMPANY_SCOPES_TAB_FORBIDDEN');
@@ -658,7 +708,7 @@ const planningAtomicCompanyScopes=planningAtomicEnabled?createAtomicCompanyScope
   return {status:response.status,payload:await response.json().catch(()=>null)};
  }
 }):null;
-const planningAtomicAuditorGovernance=planningAtomicEnabled?createAtomicAuditorGovernanceService20({
+const planningAtomicAuditorGovernance=planningAtomicEnabled&&!runtime.firestoreOnly?createAtomicAuditorGovernanceService20({
  gate:planningGlobalGate,
  readRows:async tab=>{
   const limits={Auditors:1000,Config_Scopes:200,Auditor_Identity_Versions:2000};
@@ -678,7 +728,7 @@ const planningAtomicAuditorGovernance=planningAtomicEnabled?createAtomicAuditorG
   return {status:response.status,payload:await response.json().catch(()=>null)};
  }
 }):null;
-const planningAtomicAuditorIdentity=planningAtomicEnabled?createAtomicAuditorIdentityService20({
+const planningAtomicAuditorIdentity=planningAtomicEnabled&&!runtime.firestoreOnly?createAtomicAuditorIdentityService20({
  gate:planningGlobalGate,
  readRows:async tab=>{
   const limits={Auditors:1000,Auditor_Identity_Versions:2000,'Audit planning':2500,Auditor_Tokens:1024};
@@ -700,7 +750,7 @@ const planningAtomicAuditorIdentity=planningAtomicEnabled?createAtomicAuditorIde
   return {status:response.status,payload:await response.json().catch(()=>null)};
  }
 }):null;
-const planningAtomicNotificationScalar=planningAtomicEnabled?createAtomicNotificationScalarService20({
+const planningAtomicNotificationScalar=planningAtomicEnabled&&!runtime.firestoreOnly?createAtomicNotificationScalarService20({
  gate:planningGlobalGate,
  readRows:async tab=>{
   if(!['Notification_Rules','System_Config'].includes(tab))throw Error('ATOMIC_NOTIFICATION_TAB_FORBIDDEN');
@@ -715,13 +765,13 @@ const planningAtomicNotificationScalar=planningAtomicEnabled?createAtomicNotific
   ?notificationGasCall(actor,'updateRule',{ruleKey:key,value,expected})
   :notificationGasCall(actor,'updateDevMode',{mode:value,expected})
 }):null;
-const notificationConfigFirestore=runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_CONFIG_ENABLED==='true'
- ?createReferenceTablesFirestoreStore20({projectId:project,getToken}):null;
-const notificationPreviewFirestore=runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_PREVIEW_ENABLED==='true'
+const notificationConfigFirestore=runtime.firestoreOnly||runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_CONFIG_ENABLED==='true'
+ ?createReferenceTablesFirestoreStore20({projectId:project,getToken,productionNotificationAdmin:prodFirestoreOnly}):null;
+const notificationPreviewFirestore=runtime.firestoreOnly||runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_PREVIEW_ENABLED==='true'
  ?notificationConfigFirestore||createReferenceTablesFirestoreStore20({projectId:project,getToken}):null;
-const notificationTestFirestore=notificationPreviewFirestore&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_TEST_ENABLED==='true'
+const notificationTestFirestore=runtime.isDev&&notificationPreviewFirestore&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_TEST_ENABLED==='true'
  ?notificationPreviewFirestore:null;
-const extensionNotificationDispatch=runtime.isDev&&planningAtomicEnabled?createExtensionNotificationDispatch20({
+const extensionNotificationDispatch=runtime.isDev&&planningAtomicEnabled&&!runtime.firestoreOnly?createExtensionNotificationDispatch20({
  store:planningAtomicStore,
  createProjector:({verifyFence,onWrite})=>{
   const signal=AbortSignal.timeout(15000);
@@ -748,18 +798,18 @@ const verifiedNativeSaveQualifications=verifiedNativeSaveEnabled?
  createAuditorScopeQualificationsFirestore20({projectId:project,getToken}):null;
 const verifiedNativeSaveReservations=verifiedNativeSaveEnabled?
  createConceptReservationFirestoreStore({projectId:project,getToken}):null;
-if(modelCNativeCutover||modelCSinglePilot||verifiedNativeSaveEnabled){
- if(!planningAtomicEnabled)
+if(runtime.firestoreOnly||modelCNativeCutover||modelCSinglePilot||verifiedNativeSaveEnabled){
+ if(!planningFirestoreReadEnabled)
   throw Error('MODEL_C_NATIVE_PLAN_ANCILLARY_SOURCES_UNVERIFIED');
  setNativeSinglePlanSource20(async({auditId,readjust=false})=>{
   const pilot=modelCSinglePilot?.auditId===auditId;
-  const contextStore=pilot?scopedSinglePilotContext:(verifiedNativeSaveContext??extensionModelCContext);
-  const saveQualifications=pilot?pilotQualificationStore:(verifiedNativeSaveQualifications??scope20QualificationsStore);
-  const saveReservations=pilot?pilotReservationStore:(verifiedNativeSaveReservations??conceptReservationStore);
+  const contextStore=prodObligationReadStore??(pilot?scopedSinglePilotContext:(verifiedNativeSaveContext??extensionModelCContext));
+  const saveQualifications=prodQualificationReadStore??(pilot?pilotQualificationStore:(verifiedNativeSaveQualifications??scope20QualificationsStore));
+  const saveReservations=prodReservationStore??(pilot?pilotReservationStore:(verifiedNativeSaveReservations??conceptReservationStore));
   if(!contextStore||!saveQualifications||!saveReservations)
    throw Error('MODEL_C_NATIVE_PLAN_ANCILLARY_SOURCES_UNVERIFIED');
   const [audit,base,qualification]=await Promise.all([
-   planningAtomicStore.readAudit(auditId),firestoreToolkitBaseSource20()(),saveQualifications.readSnapshot()
+   (prodPlanningStore??planningAtomicStore).readAudit(auditId),firestoreToolkitBaseSource20()(),saveQualifications.readSnapshot()
   ]);
   const statuses=readjust?['Pending Approval','Approved','Accepted']:['Pending Planning'];
   if(!audit||audit.removed||audit.pendingOperationId||!statuses.includes(audit.snapshot?.status))
@@ -787,14 +837,17 @@ if(modelCNativeCutover||modelCSinglePilot||verifiedNativeSaveEnabled){
    formalHoursByObligation:Object.fromEntries(context.obligations.map(item=>[item.obligationId,item.formalHours]))};
  });
 }
-const planningAtomicExtension=planningAtomicEnabled?createAtomicExtensionService20({
- nativeModelCOnly:modelCNativeCutover,
+const extensionContext=prodObligationReadStore??extensionModelCContext;
+const extensionPlanningStore=prodPlanningStore??planningAtomicStore;
+const nativeExtension=prodFirestoreOnly||modelCNativeCutover;
+const planningAtomicExtension=(prodFirestoreOnly||planningAtomicEnabled)?createAtomicExtensionService20({
+ nativeModelCOnly:nativeExtension,
  deferNotification:Boolean(extensionNotificationDispatch),
- buildModelCWriteSet:extensionModelCContext?input=>buildModelCExtensionWriteSet20({
-  ...input,readContext:extensionModelCContext.readAuditContext,readCompanyObligations:extensionModelCContext.readCompanyObligations,
-  readDependencies:readFirestoreScopeDependencies20,readOutbox:planningAtomicStore.readOutbox
+ buildModelCWriteSet:extensionContext?input=>buildModelCExtensionWriteSet20({
+  ...input,readContext:extensionContext.readAuditContext,readCompanyObligations:extensionContext.readCompanyObligations,
+  readDependencies:readFirestoreScopeDependencies20,readOutbox:extensionPlanningStore.readOutbox
  }):undefined,
- store:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
+ store:extensionPlanningStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,
  preflight:async({actor,body})=>{
   const response=await fetch('http://127.0.0.1:'+(port+9)+'/api/v1/manager/extension-obligation-command',{
@@ -809,8 +862,8 @@ const planningAtomicExtension=planningAtomicEnabled?createAtomicExtensionService
   return payload;
  }
 }):null;
-const planningAtomicSelfPlanning=planningAtomicEnabled?createAtomicSelfPlanningService20({
- store:planningAtomicStore,gate:planningGlobalGate,firestoreOnly:true
+const planningAtomicSelfPlanning=(prodFirestoreOnly||planningAtomicEnabled)?createAtomicSelfPlanningService20({
+ store:prodPlanningStore??planningAtomicStore,gate:planningGlobalGate,firestoreOnly:true
 }):null;
 const groupedVisitSaveEnabled=runtime.isDev&&verifiedNativeSaveEnabled&&
  process.env.AMS_DEV_FIRESTORE_GROUPED_VISIT_SAVE_ENABLED==='true';
@@ -819,22 +872,34 @@ const groupedVisitSave=groupedVisitSaveEnabled?createGroupedVisitSave20({
  readDependencies:readFirestoreScopeDependencies20,readRoster:getPlanningRoster,validateVisit:nativeSinglePlanPreflight20,
  availabilityService:service,hardGate:enforceAvailabilityHardGate20
 }):null;
-const combinedVisitSave=modelCNativeCutover&&groupedVisitSaveEnabled?createCombinedVisitSave20({
- store:planningAtomicStore,gate:planningGlobalGate,readSource:nativeSinglePlanSource20,
+const standaloneVisitComposition=runtime.isDev&&runtime.firestoreOnly&&compositionWriteRequested&&groupedVisitSaveEnabled?
+ createGroupedVisitSave20({store:planningAtomicStore,gate:planningGlobalGate,readSource:nativeSinglePlanSource20,
+  readDependencies:readFirestoreScopeDependencies20,readRoster:getPlanningRoster,validateVisit:nativeSinglePlanPreflight20,
+  availabilityService:service,hardGate:enforceAvailabilityHardGate20,allowMultipleVisits:true}):null;
+const separateScopeSave=prodFirestoreOnly&&process.env.AMS_PROD_SEPARATE_SCOPE_SAVE_ENABLED==='true'?
+ createGroupedVisitSave20({store:prodPlanningStore,gate:planningGlobalGate,readSource:nativeSinglePlanSource20,
+  readDependencies:readFirestoreScopeDependencies20,readRoster:getPlanningRoster,validateVisit:nativeSinglePlanPreflight20,
+  availabilityService:service,hardGate:enforceAvailabilityHardGate20}):standaloneVisitComposition?groupedVisitSave:null;
+const combinedVisitSave=(prodFirestoreOnly&&process.env.AMS_PROD_COMBINED_VISIT_ENABLED==='true'||
+ modelCNativeCutover&&groupedVisitSaveEnabled)?createCombinedVisitSave20({
+ store:prodPlanningStore??planningAtomicStore,gate:planningGlobalGate,readSource:nativeSinglePlanSource20,
  readRoster:getPlanningRoster,validateVisit:nativeSinglePlanPreflight20,availabilityService:service,hardGate:enforceAvailabilityHardGate20
 }):null;
-const nativeReadjustTime=modelCNativeCutover&&process.env.AMS_DEV_NATIVE_READJUST_ENABLED==='true'?createNativeReadjustTimeService20({
- store:planningAtomicStore,gate:planningGlobalGate,availabilityService:service,hardGate:enforceAvailabilityHardGate20,
- readRoster:getPlanningRoster,validateVisit:async({actor,audit,auditor,planningJson})=>{
-  const planning=JSON.parse(planningJson);
-  const result=await nativeSinglePlanPreflight20({actor,readjust:true,body:{authorityPreflight:true,auditId:audit.auditId,
-   auditorUid:auditor.auditorId,auditorEmail:auditor.email,auditorName:auditor.displayName,
-   sourceRevision:audit.snapshot.sourceRevision,blocks:Array.isArray(planning)?planning:planning.blocks}});
-  return result.success===true&&result.authorityPreflight===true;
- }
+const readjustStore=prodPlanningStore??planningAtomicStore;
+async function validateNativeReadjustVisit20({actor,audit,auditor,planningJson}){
+ const planning=JSON.parse(planningJson);
+ const result=await nativeSinglePlanPreflight20({actor,readjust:true,body:{authorityPreflight:true,auditId:audit.auditId,
+  auditorUid:auditor.auditorId,auditorEmail:auditor.email,auditorName:auditor.displayName,
+  sourceRevision:audit.snapshot.sourceRevision,blocks:Array.isArray(planning)?planning:planning.blocks}});
+ return result.success===true&&result.authorityPreflight===true;
+}
+const nativeReadjustTime=(prodNativeReadjustEnabled||modelCNativeCutover&&process.env.AMS_DEV_NATIVE_READJUST_ENABLED==='true')?createNativeReadjustTimeService20({
+ store:readjustStore,gate:planningGlobalGate,availabilityService:service,hardGate:enforceAvailabilityHardGate20,
+ readRoster:getPlanningRoster,validateVisit:validateNativeReadjustVisit20
 }):null;
-const readyDateAdjustmentEnabled=Boolean(nativeReadjustTime&&runtime.isDev&&process.env.AMS_DEV_READY_DATE_ADJUSTMENT==='true');
-const planningAtomicComposition=compositionWriteRequested?createVisitCompositionAtomicService20({
+const readyDateAdjustmentEnabled=Boolean(nativeReadjustTime&&(prodNativeReadjustEnabled||
+ runtime.isDev&&process.env.AMS_DEV_READY_DATE_ADJUSTMENT==='true'));
+const planningAtomicComposition=compositionWriteRequested&&!runtime.firestoreOnly?createVisitCompositionAtomicService20({
  modelCCompositionEnabled:runtime.isDev&&process.env.AMS_DEV_MODEL_C_LIFECYCLE_WRITE_ENABLED==='true',
  store:planningAtomicStore,gate:planningGlobalGate,availabilityService:service,
  hardGate:enforceAvailabilityHardGate20,projector:planningAtomicProjector,
@@ -957,7 +1022,7 @@ async function auditorLifecyclePreflight({cookie,body,action}){
   request.end(payload);
  });
 }
-const planningAtomicLifecycle=planningAtomicEnabled?createPlanningLifecycleAtomicService({
+const planningAtomicLifecycle=planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningLifecycleAtomicService({
  atomicStore:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,roster:getPlanningRoster,
  preflight:async({actor,body,action})=>{
@@ -977,7 +1042,7 @@ if(modelCLifecycleEnabled&&(!planningAtomicEnabled||process.env.AMS_SCOPE_EXTENS
  process.env.AMS_SCOPE_EXTENSION_WRITER_FENCE_VERIFIED!=='true'||
  process.env.AMS_SCOPE_EXTENSION_MIGRATION_VERIFIED!=='true'))
  throw Error('PLANNING_MULTI_MODEL_C_CUTOVER_UNVERIFIED');
-const planningMultiLifecycle=planningAtomicEnabled?createPlanningMultiLifecycleService({
+const planningMultiLifecycle=planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningMultiLifecycleService({
  modelCLifecycleEnabled,
  atomicStore:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,
@@ -991,7 +1056,7 @@ const planningMultiLifecycle=planningAtomicEnabled?createPlanningMultiLifecycleS
   return data;
  }
 }):null;
-const planningAtomicInternalComplete=planningAtomicEnabled?createPlanningMultiLifecycleService({
+const planningAtomicInternalComplete=planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningMultiLifecycleService({
  modelCLifecycleEnabled,
  atomicStore:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,
  appendProjector:planningAtomicAppendProjector,
@@ -1019,7 +1084,8 @@ const prodArchive=prodRealizedHoursStore?(()=>{
   history:createRotationRealizedAuditFirestoreStore20({projectId:runtime.project,getToken,productionReadOnly:true}),
   audits:createVersionedPlanningAuditSource20(prodRealizedHoursStore)};
 })():null;
-const planningAtomicRealizedHours=runtime.isDev&&planningAtomicEnabled?createRealizedHoursAtomicService20({
+const planningAtomicRealizedHours=runtime.isDev&&planningAtomicEnabled?runtime.firestoreOnly?
+ createRealizedHoursAtomicService20({native:true,store:planningAtomicStore}):createRealizedHoursAtomicService20({
  native:modelCNativeCutover,
  store:planningAtomicStore,gate:planningGlobalGate,
  prepareProjection:createRealizedHoursBatchProjector20({
@@ -1052,16 +1118,16 @@ const planningAtomicRealizedHours=runtime.isDev&&planningAtomicEnabled?createRea
 }):null;
 function gridActionFailure20(error,action){
  const raw=String(error?.message||'');
- const safe=raw==='STALE_REALIZED_HOURS'||/^(?:LIFECYCLE_|PLANNING_MULTI_|SELF_PLANNING_|REALIZED_HOURS_)[A-Z0-9_]{1,130}$/.test(raw);
+ const safe=['STALE_REALIZED_HOURS','STALE_SELF_PLANNING_VALUE'].includes(raw)||/^(?:LIFECYCLE_|PLANNING_MULTI_|SELF_PLANNING_|REALIZED_HOURS_|MODEL_C_NATIVE_REJECT_|REJECT_REASON_)[A-Z0-9_]{1,130}$/.test(raw);
  const reference=/^[a-f0-9]{64}$/.test(error?.operationId||'')?error.operationId:randomUUID();
  const writeOutcome=['NOT_COMMITTED','COMMITTED','PROJECTED'].includes(error?.writeOutcome)?error.writeOutcome:'UNKNOWN';
  console.error('[AMS_GRID_ACTION_ERROR]',JSON.stringify({action,reference,writeOutcome,errorCode:raw.slice(0,160),revision:process.env.K_REVISION}));
  return {success:false,error:safe?raw:'GRID_ACTION_FAILED',writeOutcome,reference};
 }
-const nativeLifecycleContext=verifiedNativeSaveContext??extensionModelCContext;
-const nativeLifecycleQualifications=verifiedNativeSaveQualifications??scope20QualificationsStore;
+const nativeLifecycleContext=prodObligationReadStore??verifiedNativeSaveContext??extensionModelCContext;
+const nativeLifecycleQualifications=prodQualificationReadStore??verifiedNativeSaveQualifications??scope20QualificationsStore;
 const nativeLifecycleDependencies=nativeLifecycleContext?{
- store:planningAtomicStore,gate:planningGlobalGate,
+ store:prodPlanningStore??planningAtomicStore,gate:planningGlobalGate,
  readContext:nativeLifecycleContext.readAuditContext,readCompanyObligations:nativeLifecycleContext.readCompanyObligations,
  readReference:readToolkitReference20,readDependencies:readFirestoreScopeDependencies20,
  qualifySuccessor:async(auditorUid,scopeCodes)=>{
@@ -1077,20 +1143,22 @@ const nativeLifecycleDependencies=nativeLifecycleContext?{
   return scopeCodes.every(scope=>qualified.has(scope.toUpperCase()));
  }
 }:null;
-const nativeComplete=nativeLifecycleDependencies?createNativeModelCComplete20(nativeLifecycleDependencies):null;
-const rejectContext=verifiedNativeSaveContext??extensionModelCContext;
-const rejectReferences=rejectContext?createReferenceTablesFirestoreStore20({projectId:project,getToken}):null;
-const rejectionReasons=modelCNativeCutover&&rejectReferences?createAuditRejectionReasons20(rejectReferences):null;
+const nativeComplete=nativeLifecycleDependencies?createNativeModelCComplete20({
+ ...nativeLifecycleDependencies,notifyCompletion:Boolean(prodPlanningStore)
+}):null;
+const rejectContext=nativeLifecycleContext;
+const rejectReferences=rejectContext?(readReferenceStore??createReferenceTablesFirestoreStore20({projectId:project,getToken})):null;
+const rejectionReasons=(runtime.firestoreOnly||modelCNativeCutover)&&rejectReferences?createAuditRejectionReasons20(rejectReferences):null;
 const nativeReject=rejectContext?createNativeModelCReject20({
- store:planningAtomicStore,gate:planningGlobalGate,readContext:rejectContext.readAuditContext,
- resolveReason:rejectionReasons?.resolve,
+ store:prodPlanningStore??planningAtomicStore,gate:planningGlobalGate,readContext:rejectContext.readAuditContext,
+ resolveReason:rejectionReasons?.resolve,production:prodFirestoreOnly,
  readCompanyObligations:rejectContext.readCompanyObligations,readReference:async table=>{
   const snapshot=await rejectReferences.readTable(table);
   if(!snapshot?.meta||snapshot.meta.stale)throw Error('MODEL_C_REJECT_REFERENCE_UNVERIFIED');
   return snapshot;
  }
 }):null;
-const globalNativeApprove=modelCNativeCutover&&process.env.AMS_DEV_MODEL_C_NATIVE_APPROVE_ENABLED==='true';
+const globalNativeApprove=modelCNativeCutover&&(runtime.firestoreOnly||process.env.AMS_DEV_MODEL_C_NATIVE_APPROVE_ENABLED==='true');
 const nativeApprove=globalNativeApprove||verifiedNativeSaveEnabled?
  createNativeModelCApprove20({store:planningAtomicStore,gate:planningGlobalGate,readRoster:getPlanningRoster}):null;
 const nativeAccept=modelCNativeCutover||verifiedNativeSaveEnabled?
@@ -1098,9 +1166,15 @@ const nativeAccept=modelCNativeCutover||verifiedNativeSaveEnabled?
 const nativeCancel=modelCNativeCutover||verifiedNativeSaveEnabled?
  createNativeModelCCancel20({store:planningAtomicStore,gate:planningGlobalGate,readRoster:getPlanningRoster}):null;
 const nativeReadjustReplan=nativeReadjustTime?createNativeModelCCancel20({
- store:planningAtomicStore,gate:planningGlobalGate,readRoster:getPlanningRoster,readjust:true
+ store:readjustStore,gate:planningGlobalGate,readRoster:getPlanningRoster,readjust:true
 }):null;
-const prodManagerLifecycle=runtime.mode==='PROD'&&process.env.AMS_PROD_MANAGER_LIFECYCLE_FIRESTORE_ENABLED==='true'?(()=>{
+const prodManagerLifecycle=prodFirestoreOnly?{
+ APPROVE:createNativeModelCApprove20({store:prodPlanningStore,gate:planningGlobalGate,readRoster:getPlanningRoster}),
+ ACCEPT:createNativeModelCApprove20({store:prodPlanningStore,gate:planningGlobalGate,readRoster:getPlanningRoster,action:'ACCEPT',automaticTransferNotice:true}),
+ CANCEL:createNativeModelCCancel20({store:prodPlanningStore,gate:planningGlobalGate,readRoster:getPlanningRoster,
+  notifyEcas:true,allowHistoricalUnclaimed:true}),
+ COMPLETE:nativeComplete,REJECT:nativeReject
+}:runtime.mode==='PROD'&&process.env.AMS_PROD_MANAGER_LIFECYCLE_FIRESTORE_ENABLED==='true'?(()=>{
  const store=createPlanningAtomicFirestoreStore({
   projectId:runtime.project,getToken,prefix:'ams_planning_20_prod',productionManagerLifecycle:true
  });
@@ -1135,7 +1209,7 @@ async function respondToAtomicGridLifecycle(req,res,{actor,body,action}){
   receiptSent=true;
   res.write(JSON.stringify({type:'COMMITTED',...receipt})+'\n');
  }:undefined}).catch(error=>{
-  if(!runtime.isDev)throw error;
+  if(!runtime.isDev&&!['SELF_PLANNING','CANCEL','REJECT'].includes(action))throw error;
   const failure=gridActionFailure20(error,action);
   if(res.destroyed)return null;
   if(receiptSent)res.end(JSON.stringify({type:'SYNC_UNCONFIRMED',...failure})+'\n');
@@ -1155,10 +1229,35 @@ async function respondToAtomicGridLifecycle(req,res,{actor,body,action}){
   res.end(JSON.stringify(result));
  }
 }
-const planningAtomicTransfer=modelCNativeCutover?createNativePlanningTransfer20({
- store:planningAtomicStore,gate:planningGlobalGate,
+async function readProdTransferCandidates({actor,auditId,fromUid}){
+ const [audit,roster]=await Promise.all([prodPlanningStore.readAudit(auditId),getPlanningRoster()]);
+ if(!audit||audit.removed||audit.pendingOperationId||audit.auditorId!==fromUid||!audit.blocks?.length||
+    !['Pending Approval','Approved','Accepted'].includes(audit.snapshot?.status))
+  throw Error('TRANSFER_SOURCE_MISMATCH');
+ const source=roster.find(record=>record.auditorId===fromUid&&record.role==='auditor');
+ if(!source?.email)throw Error('TRANSFER_SOURCE_UID_UNKNOWN');
+ const sourceRevision=audit.snapshot.sourceRevision;
+ const eligible=[],excluded=[];
+ for(const candidate of roster.filter(record=>record.role==='auditor'&&record.active!==false&&record.auditorId!==fromUid)){
+  const entry={auditorUid:candidate.auditorId,email:candidate.email,name:candidate.displayName};
+  try{
+   const result=await nativeSinglePlanPreflight20({actor,readjust:true,transferFromUid:fromUid,body:{
+    authorityPreflight:true,auditId,sourceRevision,blocks:audit.blocks,
+    auditorUid:entry.auditorUid,auditorEmail:entry.email,auditorName:entry.name}});
+   if(result.success!==true||result.authorityPreflight!==true)throw Error('TRANSFER_PLAN_UNVERIFIED');
+   eligible.push({...entry,planningWarnings:[],dateRecheckRequired:false});
+  }catch(error){
+   const code=String(error.message||'TRANSFER_PLAN_UNVERIFIED').split(' · ')[0];
+   excluded.push({...entry,reasons:[/^[A-Z0-9_]+$/.test(code)?code:'TRANSFER_PLAN_UNVERIFIED']});
+  }
+ }
+ return {ok:true,auditId,sourceRevision,eligible,excluded,sourceName:source.displayName,sourceEmail:source.email};
+}
+
+const planningAtomicTransfer=(prodFirestoreOnly||modelCNativeCutover)?createNativePlanningTransfer20({
+ store:prodPlanningStore??planningAtomicStore,gate:planningGlobalGate,keepBookingOnly:prodFirestoreOnly,
  availabilityService:service,hardGate:enforceAvailabilityHardGate20,
- readCandidates:async({actor,auditId,fromUid})=>{
+ readCandidates:prodFirestoreOnly?readProdTransferCandidates:async({actor,auditId,fromUid})=>{
   const params=new URLSearchParams({auditId,fromUid});
   const response=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/manager/auditor-management/audit/transfer-candidates?'+params,
    {redirect:'manual',headers:{cookie:actor.cookie}});
@@ -1166,7 +1265,7 @@ const planningAtomicTransfer=modelCNativeCutover?createNativePlanningTransfer20(
   if(!response.ok||result.ok!==true||!Array.isArray(result.eligible))throw Error(result.error||'TRANSFER_CANDIDATES_FAILED');
   return result;
  }
-}):planningAtomicEnabled?createPlanningAtomicTransferService({
+}):planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningAtomicTransferService({
  store:planningAtomicStore,gate:planningGlobalGate,projector:planningAtomicProjector,appendProjector:planningAtomicAppendProjector,
  preflight:async({actor,body})=>{
   const r=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/manager/auditor-management/audit/transfer',
@@ -1177,7 +1276,7 @@ const planningAtomicTransfer=modelCNativeCutover?createNativePlanningTransfer20(
   return data;
  }
 }):null;
-const planningAtomicRecovery=planningAtomicEnabled?createPlanningAtomicRecovery({
+const planningAtomicRecovery=planningAtomicEnabled&&!runtime.firestoreOnly?createPlanningAtomicRecovery({
  store:planningAtomicStore,projector:planningAtomicProjector,appendProjector:planningAtomicAppendProjector,
  gate:planningGlobalGate,availabilityService:service,postCommit:planningPostCommit20,noMailTest:planningNoMailTest
 }):null;
@@ -1397,8 +1496,9 @@ async function readScopeNames(){
  const map={};for(const row of rows.slice(1)){const k=String(row[slot]||'').trim().toUpperCase(),v=String(row[name]||'').trim();if(/^SCOPE_\d+$/.test(k)&&v)map[k]=v;}return map;
 }
 const overlay=createPlanningOverlayService({
- readCanonicalSlots:planningAtomicEnabled?async range=>{
-  const [audits,claims]=await Promise.all([listAllPlanningAudits20(planningAtomicStore),planningAtomicStore.readCalendarClaims(range)]);
+ readCanonicalSlots:planningFirestoreReadEnabled?async range=>{
+  const store=prodPlanningStore??planningAtomicStore;
+  const [audits,claims]=await Promise.all([listAllPlanningAudits20(store),store.readCalendarClaims(range)]);
   return firestoreCalendarSlots20(audits,{...range,claims});
  }:null,
  service,
@@ -1415,12 +1515,12 @@ const overlay=createPlanningOverlayService({
   return {audit,record};
  },
  listCanonicalAuditors:async({fresh=false}={})=>{
-  const roster=await (planningAtomicEnabled?getPlanningRoster():rosterFor({fresh}));
+  const roster=await (planningFirestoreReadEnabled?getPlanningRoster():rosterFor({fresh}));
   return roster.filter(x=>x.auditorId&&!x.auditorId.startsWith('manager:')).map(x=>({auditorId:x.auditorId,email:x.email,blockedWeekdays:x.blockedWeekdays}));
  }
 });
 const availability=createAvailabilityHttpRouter({service:overlay,resolveIdentity:req=>session(req,{firestoreRoster:planningAtomicEnabled}),listAuditors:async actor=>{
- const roster=await (planningAtomicEnabled?getPlanningRoster():rosterFor());
+ const roster=await (planningFirestoreReadEnabled?getPlanningRoster():rosterFor());
  return {
   directory:roster.filter(x=>actor.role==='auditor'?x.auditorId===actor.auditorId:x.role==='auditor').map(x=>({auditorId:x.auditorId,displayName:x.displayName})),
   canonicalAuditors:roster.filter(x=>x.auditorId&&!x.auditorId.startsWith('manager:'))
@@ -1511,7 +1611,7 @@ async function ecasTransferReview(req,res){
 async function notificationsManagerOverview(req,res){
  const actor=await session(req);
  if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
- const firestoreConfig=runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_CONFIG_ENABLED==='true';
+ const firestoreConfig=runtime.firestoreOnly||runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_CONFIG_ENABLED==='true';
  const firestoreQueue=firestoreConfig||runtime.isDev&&process.env.AMS_DEV_FIRESTORE_NOTIFICATION_QUEUE_ENABLED==='true';
  if(firestoreQueue&&!readToolkitReference20)throw Error('NOTIFICATION_FIRESTORE_SOURCE_UNAVAILABLE');
  const sources=[['Notification_Config',500],['Notification_Rules',500],['System_Config',500]];
@@ -1535,13 +1635,17 @@ async function notificationsManagerOverview(req,res){
  const keyCol=head.indexOf('RULEKEY'),valueCol=head.indexOf('VALUE');
  const queueRule=rules.slice(1).find(row=>keyCol>=0&&String(row[keyCol]||'').trim().toUpperCase()==='QUEUE_SHEET_NAME');
  const configuredQueue=queueRule&&valueCol>=0?String(queueRule[valueCol]||'').trim():'';
- let nativeQueues;
+ let nativeQueues,nativeScopeRows;
  if(firestoreQueue){
-  if(!planningAtomicStore)throw Error('NOTIFICATION_FIRESTORE_OUTBOX_UNAVAILABLE');
+  const store=prodPlanningStore??planningAtomicStore;
+  if(!store)throw Error('NOTIFICATION_FIRESTORE_OUTBOX_UNAVAILABLE');
   const [items,scopes]=await operationalFirestoreBoundary.run('notification-outbox',()=>Promise.all([
-   planningAtomicStore.listNativeNotificationOverview(),readToolkitReference20('config_scopes')
+   store.listNativeNotificationOverview(),readToolkitReference20('config_scopes')
   ]));
-  nativeQueues=projectNativeNotificationOverview(items,referenceMatrix20(scopes));
+  const [headers,...rows]=referenceMatrix20(scopes);
+  nativeScopeRows=prodFirestoreOnly&&!headers.includes('Certification_Body_ID')?
+   [[...headers,'Certification_Body_ID'],...rows]:[headers,...rows];
+  nativeQueues=projectNativeNotificationOverview(items,nativeScopeRows);
  }
  const queueName=configuredQueue||'Notification Queue';
  let queue=nativeQueues?.queue;
@@ -1557,7 +1661,7 @@ async function notificationsManagerOverview(req,res){
  const sysRowsForCount=data.System_Config||[];const sysHeadersForCount=(sysRowsForCount[0]||[]).map(v=>String(v||'').trim().toUpperCase());const devColForCount=sysHeadersForCount.indexOf(runtime.mode);const systemSettingsForCount=[['SETTING_KEY','SETTING_VALUE']];if(devColForCount>=0)for(const row of sysRowsForCount.slice(1)){const key=String(row[0]||'').trim().toUpperCase();if(key)systemSettingsForCount.push([key,'CONFIGURED']);}
  const result=notificationOverview({config:data.Notification_Config,rules:data.Notification_Rules,settings:systemSettingsForCount,queue});
  if(nativeQueues)result.queue.source='FIRESTORE';
- if(runtime.isDev){
+ if(runtime.isDev||runtime.firestoreOnly){
   const cbInputs={};
   for(const [name,limit] of [['Certification_Bodies',200],['Config_Scopes',128],['CB_Extension_Outbox',2500],['Notification_Templates',200]]){
    if(nativeQueues&&name==='CB_Extension_Outbox'){
@@ -1569,7 +1673,7 @@ async function notificationsManagerOverview(req,res){
     continue;
    }
    if(name==='Config_Scopes'&&readToolkitReference20){
-    cbInputs[name]=referenceMatrix20(await readToolkitReference20('config_scopes'));
+    cbInputs[name]=nativeScopeRows??referenceMatrix20(await readToolkitReference20('config_scopes'));
     continue;
    }
    const range="'"+name+"'!A1:AZ"+limit;
@@ -1606,7 +1710,15 @@ async function notificationsManagerOverview(req,res){
  const activeCol=head.indexOf('ACTIVE'),unitCol=head.indexOf('UNIT'),descriptionCol=head.indexOf('DESCRIPTION'),groupCol=head.indexOf('RULEGROUP');
  result.editableRules=rules.slice(1).filter(row=>keyCol>=0&&editableRuleKeys.has(String(row[keyCol]||'').trim().toUpperCase())).map(row=>({key:String(row[keyCol]||'').trim().toUpperCase(),value:String(row[valueCol]??'').trim(),active:String(row[activeCol]||'').trim().toUpperCase()==='YES',unit:String(row[unitCol]||'').trim(),description:String(row[descriptionCol]||'').trim(),group:String(row[groupCol]||'').trim()}));
  result.configurationDiagnostics={duplicates:duplicateDiagnostics,destructiveCleanupAllowed:false};
- const mode=String(systemMap[runtime.isDev?'DEV_NOTIFICATION_MODE':'PROD_NOTIFICATION_MODE']||'').toUpperCase();const send=String(systemMap.SEND_NOTIFICATIONS||'').toUpperCase();const validMode=['OFF','DRY_RUN','TEST_TO_SELF'].includes(mode);const validSend=['TRUE','FALSE','YES','NO','1','0'].includes(send);const isDev=runtime.isDev;result.deliveryPolicy={environment:runtime.mode,mode:validMode?mode:'UNKNOWN',sendNotifications:validSend?send:'UNKNOWN',testRecipientConfigured:Boolean(systemMap.DEV_TEST_EMAIL),senderName:systemMap.DEFAULT_FROM_NAME||'',replyToConfigured:Boolean(systemMap.DEFAULT_REPLY_TO),configurationVerified:envCol>=0&&validMode&&validSend,overlapKeys:['DEV_NOTIFICATION_MODE','NOTIFICATION_TEST_MODE','TEST_MODE','DEV_TEST_EMAIL','TEST_RECIPIENT'].filter(k=>Object.hasOwn(systemMap,k)||Object.hasOwn(settingMap,k))};
+ const isDev=runtime.isDev;
+ const mode=String(systemMap[isDev?'DEV_NOTIFICATION_MODE':'PROD_NOTIFICATION_MODE']||'').toUpperCase();
+ const send=String(systemMap.SEND_NOTIFICATIONS||'').toUpperCase();
+ const validMode=['OFF','DRY_RUN','TEST_TO_SELF'].includes(mode)||!isDev&&mode==='STAFF_ONLY';
+ const validSend=['TRUE','FALSE','YES','NO','1','0'].includes(send);
+ result.deliveryPolicy={environment:runtime.mode,mode:validMode?mode:'UNKNOWN',sendNotifications:validSend?send:'UNKNOWN',
+  testRecipientConfigured:Boolean(systemMap[isDev?'DEV_TEST_EMAIL':'PROD_TEST_EMAIL']),senderName:systemMap.DEFAULT_FROM_NAME||'',
+  replyToConfigured:Boolean(systemMap.DEFAULT_REPLY_TO),configurationVerified:envCol>=0&&validMode&&validSend,
+  overlapKeys:['DEV_NOTIFICATION_MODE','NOTIFICATION_TEST_MODE','TEST_MODE','DEV_TEST_EMAIL','TEST_RECIPIENT'].filter(k=>Object.hasOwn(systemMap,k)||Object.hasOwn(settingMap,k))};
  res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
  res.end(JSON.stringify({success:true,...result}));
 }
@@ -1709,8 +1821,48 @@ async function swap20RefreshGasWriteAuthority(){
  })().catch(()=>false).finally(()=>{swap20AuthorityInflight=null;});
  return swap20AuthorityInflight;
 }
-const nativePlanningSwap=runtime.isDev&&planningAtomicStore&&process.env.AMS_DEV_NATIVE_PLANNING_SWAP_ENABLED==='true'
- ?createPlanningSwapRoutes20(planningAtomicStore,planningGlobalGate,validateAddOnVisit):null;
+const prodNativeSwapChecks={
+ async validate(actor,audit,times){
+  const [auditor]= (await getPlanningRoster()).filter(person=>person.role==='auditor'&&person.active===true&&person.auditorId===audit.auditorId);
+  if(!auditor||!audit.blocks?.length||times.length!==audit.blocks.length)throw Error('SWAP_AUDITOR_OR_SCHEDULE_UNVERIFIED');
+  const blocks=audit.blocks.map((block,index)=>({...block,...times[index]}));
+  const valid=await validateNativeReadjustVisit20({actor,audit,auditor,planningJson:JSON.stringify(blocks)}).catch(error=>{
+   if(/^PLANNING_(CRITICAL_PERIOD_|OUTSIDE_)/.test(error.message))throw Error('SWAP_VISIT_REQUIREMENTS_UNMET');
+   throw error;
+  });
+  if(!valid)
+   throw Error('SWAP_VISIT_REQUIREMENTS_UNMET');
+  const briefing=await prodPlanningStore.readReadjustEcasBriefing(audit).catch(error=>{
+   if(error.message==='READJUST_ECAS_EVIDENCE_UNVERIFIED')throw Error('SWAP_PRIOR_ECAS_CONFIRMATION_UNVERIFIED');
+   throw error;
+  });
+  if(!briefing)throw Error('SWAP_PRIOR_ECAS_CONFIRMATION_UNVERIFIED');
+  return {auditId:audit.auditId,auditorId:auditor.auditorId,email:auditor.email,blocks};
+ },
+ async available(actor,target){
+  const document=await service.read({role:'manager',id:actor.auditorId},target.auditorId);
+  this.verifyLease({document,blocks:target.blocks});
+ },
+ async acquire(actor,target,blocks){
+  const leaseActor={role:'manager',id:actor.auditorId};
+  const lease=await service.acquirePlanningLease({actor:leaseActor,auditorId:target.auditorId,
+   auditId:target.auditId,auditorEmail:target.email,plannedBlocks:blocks});
+  return {actor:leaseActor,auditorId:target.auditorId,token:lease.token,document:lease.document,blocks};
+ },
+ verifyLease({document,blocks}){
+  try{enforceAvailabilityHardGate20({document,blocks});}
+  catch(error){if(error.message.startsWith('AVAILABILITY_HARD_BLOCK_'))throw Error('SWAP_AUDITOR_UNAVAILABLE');throw error;}
+ },
+ async release({actor,auditorId,token},safe){
+  return safe?service.releasePlanningLease({actor,auditorId,token}):
+   service.markPlanningLeaseUncertain({actor,auditorId,token,reason:'SWAP_PLANNING_COMMIT_UNCERTAIN'});
+ }
+};
+const nativePlanningSwap=prodFirestoreOnly&&prodNativeReadjustEnabled&&prodPlanningStore&&
+ process.env.AMS_PROD_NATIVE_PLANNING_SWAP_ENABLED==='true'
+ ?createPlanningSwapRoutes20(prodPlanningStore,planningGlobalGate,validateAddOnVisit,prodNativeSwapChecks)
+ :runtime.isDev&&planningAtomicStore&&process.env.AMS_DEV_NATIVE_PLANNING_SWAP_ENABLED==='true'
+  ?createPlanningSwapRoutes20(planningAtomicStore,planningGlobalGate,validateAddOnVisit):null;
 const swap20DirectTransport=runtime.isDev?createSwapFirestoreDevTransport({project,getToken,enabled:process.env.AMS_SWAP20_DIRECT_COMMIT_ENABLED==='true',proposalEnabled:process.env.AMS_SWAP20_DIRECT_PROPOSAL_ENABLED==='true',canonicalCutoverVerified:process.env.AMS_SWAP20_CANONICAL_CUTOVER_VERIFIED==='true',expectedAvailabilityDocuments:resolveSwapExpectedAvailabilityDocuments(process.env),verifySourceFreeze:swap20VerifyGasWriteAuthority,
  authorize:async(actor,operationId)=>actor?.role==='manager'&&Boolean(actor?.email)&&/^[A-Za-z0-9_-]{8,100}$/.test(operationId),
  resolveCanonicalAuditorUids:async({owners})=>{
@@ -1903,8 +2055,8 @@ async function swap20GasOperation(actor,operation,data){
  return result;
 }
 async function swap20ManagerRequest(req,res,operation){
- if(!runtime.isDev){res.writeHead(404,{'cache-control':'no-store'});res.end('Not found');return;}
- const actor=await session(req);
+ if(!runtime.isDev&&!nativePlanningSwap){res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'SWAP_PRODUCTION_DISABLED'}));return;}
+ const actor=await session(req,{firestoreRoster:!!nativePlanningSwap});
  if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
  if(operation==='canonicalGridDates'&&!nativePlanningSwap&&!swap20GridReadEnabled){res.writeHead(409,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'SWAP_DIRECT_GRID_DISABLED'}));return;}
  let originOk=false;
@@ -1973,7 +2125,11 @@ async function swap20ManagerRequest(req,res,operation){
   try{const indexState=await swap20Index.meta();result.indexStatus=indexState?.data?.status||'MISSING';result.indexOperationId=indexState?.data?.operationId||'';result.commitEnabled=result.commitEnabled===true&&result.indexStatus==='READY';}
   catch(err){result.indexStatus='UNAVAILABLE';result.commitEnabled=false;console.error('[SWAP20_INDEX_STATUS_FAILED]',String(err?.message||err).slice(0,140));}
  }
- if(['propose','withdraw','commit'].includes(operation)&&result?.ok===true){swap20InvalidateLists();if(!planningAtomicEnabled)await swap20InvalidateMirror(actor);}
+ if(['propose','withdraw','commit'].includes(operation)&&result?.ok===true){
+  swap20InvalidateLists();
+  if(nativePlanningSwap&&operation==='commit')planningCache.invalidate();
+  if(!nativePlanningSwap&&!planningAtomicEnabled)await swap20InvalidateMirror(actor);
+ }
  if(operation==='canonicalGridDates')console.info('[SWAP_CANONICAL_GRID_DIAG]',JSON.stringify({ok:result?.ok===true,returnedRows:Array.isArray(result?.rows)?result.rows.length:-1,ms:Date.now()-swap20RequestStarted,revision:process.env.K_REVISION||'UNAVAILABLE'}));
  console.info('[SWAP20_REQUEST_PERF]',JSON.stringify({role:'manager',operation,ms:Date.now()-swap20RequestStarted,ok:result?.ok===true}));
  res.writeHead(result?.ok===true?200:409,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
@@ -1981,7 +2137,7 @@ async function swap20ManagerRequest(req,res,operation){
 }
 // Auditor SWAP 2.0 inbox and ACK. UID is resolved independently by GAS.
 async function swap20AuditorRequest(req,res,operation){
- if(!runtime.isDev){res.writeHead(404,{'cache-control':'no-store'});res.end('Not found');return;}
+ if(!runtime.isDev&&!nativePlanningSwap){res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'SWAP_PRODUCTION_DISABLED'}));return;}
  const actor=await session(req,{firestoreRoster:true});
  if(!actor||actor.role!=='auditor'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Auditor session required');return;}
  let originOk=false;
@@ -2433,8 +2589,14 @@ async function proxy(req,res,bufferedBody){
   }
  }
 }}
+const applyProdPortalOriginAlias20=createProdPortalOriginAlias20(runtime,process.env.AMS_PROD_PORTAL_ALIAS);
 http.createServer(async(req,res)=>{
  try{
+  if(!applyProdPortalOriginAlias20(req)){
+   res.writeHead(403,{'cache-control':'no-store','content-type':'application/json; charset=utf-8'});
+   res.end(JSON.stringify({ok:false,error:'ORIGIN_FORBIDDEN'}));
+   return;
+  }
   const entry=canonicalDevEntry20({isDev:runtime.isDev,service:process.env.K_SERVICE,
    host:req.headers.host,method:req.method,url:req.url,
    taggedPreflightReadOnly:process.env.AMS_DEV_PREFLIGHT_READONLY_BROWSER_ENABLED==='true',
@@ -2448,18 +2610,116 @@ http.createServer(async(req,res)=>{
    return;
   }
   const u=new URL(req.url||'/','http://localhost');
+  if(req.method==='GET'&&u.pathname==='/api/v1/session'&&u.searchParams.get('displayName')==='1'&&planningFirestoreReadEnabled){
+   const headers={cookie:String(req.headers.cookie||'')};
+   if(req.headers.origin)headers.origin=req.headers.origin;
+   const response=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/session',{headers,redirect:'manual'});
+   const payload=await response.json();
+   if(response.ok&&payload.identity){
+    const identity=payload.identity;
+    const matches=(await getPlanningRoster().catch(()=>[])).filter(user=>user.active!==false&&
+     user.email===String(identity.email).trim().toLowerCase()&&user.role===String(identity.role).toLowerCase()&&
+     (!identity.auditorUid||identity.auditorUid===user.auditorId));
+    if(matches.length===1&&matches[0].displayName)identity.displayName=matches[0].displayName;
+   }
+   res.writeHead(response.status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+   res.end(JSON.stringify(payload));return;
+  }
+  if(observerSessionHint20(req.headers.cookie)&&!(req.method==='POST'&&u.pathname==='/auth/logout')){
+   const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
+   if(!observerReady20(process.env)||req.method!=='GET'||u.pathname!=='/'){
+    res.writeHead(403,headers);res.end('Observer access is limited to the audit grid.');return;
+   }
+   const response=await fetch('http://127.0.0.1:'+innerPort+'/api/v1/session',{
+    headers:{cookie:String(req.headers.cookie||'')},redirect:'manual',signal:AbortSignal.timeout(5000)
+   });
+   const {identity}=response.ok?await response.json():{};
+   const account=identity?.role==='Observer'?await createStaffObserverStore20({getToken,production:!runtime.isDev}).read(identity.email):null;
+   if(!account?.active){
+    res.writeHead(303,{...headers,location:'/','set-cookie':[
+     (runtime.isDev?'ams_dev_session':'ams_prod_session')+'=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+     'ams_auth_device=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax'
+    ]});res.end();return;
+   }
+   const html=await operationalFirestoreBoundary.run('observer-audit-grid',async()=>{
+    const audits=observerAuthorizedAudits20(await readVersionedPlanningAudits(),account,{production:prodFirestoreOnly});
+    const search=u.searchParams.get('q'),sort=u.searchParams.get('sort'),direction=u.searchParams.get('dir');
+    if(!audits.length)return renderObserverGrid20([],search,sort,direction,account.name);
+    const [scopeValues,companyValues,auditorValues]=await Promise.all(
+     ['config_scopes','companies','auditors'].map(async name=>referenceMatrix20(await readToolkitReference20(name)))
+    );
+    const planningValues=buildPlanningValuesFromAudits20(audits,{skipUnsupportedShapes:true,includePreassignment:true});
+    const {rows}=managerGridBuilder20()(planningValues,'',scopeValues,companyValues,auditorValues);
+    const blocks=new Map(audits.map(audit=>[audit.auditId,audit.blocks]));
+    return renderObserverGrid20(observerGridRows20(rows,scopeValues,account.scopeCodes,companyValues,blocks),search,sort,direction,account.name);
+   });
+   res.writeHead(200,{...headers,'content-type':'text/html; charset=utf-8','referrer-policy':'no-referrer',
+    'content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
+   res.end(html);return;
+  }
+  if(u.pathname==='/api/v1/manager/staff'){
+   const reply=(status,payload)=>{
+    res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+    res.end(JSON.stringify(payload));
+   };
+   const devStaff=staffReady20(process.env)&&planningGlobalGate&&nativeReferenceProfiles;
+   const prodDirectoryOnly=prodFirestoreOnly&&!observerReady20(process.env)&&req.method==='GET';
+   if(!devStaff&&!prodDirectoryOnly&&(runtime.isDev||!observerReady20(process.env)||!readReferenceStore))return reply(404,{ok:false,error:'STAFF_UNAVAILABLE'});
+   if(!['GET','POST'].includes(req.method))return reply(405,{ok:false,error:'METHOD_NOT_ALLOWED'});
+   if(req.method==='POST'&&req.headers.origin!==runtime.origin)return reply(403,{ok:false,error:'STAFF_ORIGIN_FORBIDDEN'});
+   const actor=await session(req,{firestoreRoster:true});
+   const roster=actor?.role==='manager'?await getPlanningRoster():[];
+   if(!roster.some(person=>person.role==='manager'&&person.active===true&&person.auditorId===actor.auditorId))
+    return reply(actor?403:401,{ok:false,error:'STAFF_MANAGER_REQUIRED'});
+   if(prodDirectoryOnly)return reply(200,{ok:true,observers:[],readOnly:true,profileEditable:true});
+   const observers=createStaffObserverStore20({getToken,production:!runtime.isDev});
+   if(req.method==='GET'){
+    try{return reply(200,{ok:true,observers:await observers.list(),
+     ...(prodFirestoreOnly?{readOnly:true,profileEditable:true,observerEditable:true}:{})});}
+    catch{return reply(503,{ok:false,error:'STAFF_OBSERVER_READ_FAILED'});}
+   }
+   let body;
+   try{body=await readBoundedJson(req,8000);}
+   catch{return reply(400,{ok:false,error:'STAFF_INPUT_INVALID'});}
+   if(body?.command==='observer'){
+    try{
+     const [rosterTable,versions,catalog]=await Promise.all([
+      readReferenceStore.readTable('auditors'),readReferenceStore.readTable('auditor_identity_versions'),readToolkitReference20('config_scopes')
+     ]);
+     const column=catalog.headers.findIndex(name=>String(name).toLowerCase().replace(/[^a-z]/g,'')==='scopecode');
+     const active=catalog.headers.findIndex(name=>String(name).toLowerCase()==='active');
+     const archived=catalog.headers.findIndex(name=>String(name).toLowerCase()==='archived');
+     const scopes=new Set(catalog.rows.filter(row=>(active<0||!/^(no|false|0)$/i.test(String(row.cells[active])))&&
+      (archived<0||!/^(yes|true|1|x)$/i.test(String(row.cells[archived])))).map(row=>String(row.cells[column]||'').trim().toUpperCase()).filter(Boolean));
+     return reply(200,{ok:true,observer:await observers.save({actor,body,scopes,roster:rosterTable,versions})});
+    }catch(error){
+     const known=['STAFF_OBSERVER_INPUT_INVALID','STAFF_EMAIL_ALREADY_IN_USE','STAFF_RECORD_CHANGED_OR_EMAIL_EXISTS'];
+     return reply(known.includes(error.message)?409:503,{ok:false,error:known.includes(error.message)?error.message:'STAFF_OBSERVER_WRITE_UNCONFIRMED'});
+    }
+   }
+   if(!devStaff)return reply(404,{ok:false,error:'STAFF_OPERATION_UNAVAILABLE'});
+   const provisioning=body?.command==='create'&&['Auditor','Manager'].includes(body.role);
+   const activation=body?.command==='active'&&roster.some(person=>person.role==='auditor'&&person.email===body.email);
+   const managerEdit=body?.command==='manager-profile';
+   if(!provisioning&&!activation&&!managerEdit)return reply(400,{ok:false,error:'STAFF_INPUT_INVALID'});
+   const path=managerEdit?'/api/v1/internal/staff/manager-profile':'/api/v1/manager/auditor-management/'+(provisioning?'create':'active/save');
+   const result=await writeNativeReferenceProfile20({actor,path,body,cookie:String(req.headers.cookie||''),
+    origin:runtime.origin,staffProvision:provisioning||managerEdit});
+   return reply(result.status,result.payload);
+  }
+
   if(u.pathname==='/api/v1/internal/planning/direct-preflight'){
    res.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify({success:false,error:'NOT_FOUND'}));return;
   }
-  const companyCreateFirestoreEnabled=Boolean(runtime.isDev&&modelCNativeCutover&&rejectReferences);
+  const companyCreateFirestoreEnabled=Boolean(prodCompanyManagement||runtime.isDev&&modelCNativeCutover&&rejectReferences);
   const cutoverFreeze=devCutoverFreezeDecision20({
    isDev:runtime.isDev,
    freezeEnabled:process.env.AMS_DEV_CUTOVER_HTTP_WRITE_FREEZE_ENABLED==='true',
    method:req.method,path:u.pathname,
    backfillWriteEnabled:process.env.AMS_DEV_ATOMIC_BACKFILL_WRITE_ENABLED==='true',
    legacyWritersFrozen:process.env.AMS_DEV_LEGACY_WRITERS_FROZEN_VERIFIED==='true',
-   atomicPlanningEnabled:planningAtomicEnabled,
+   atomicPlanningEnabled:planningFirestoreReadEnabled,
    groupedVisitSaveEnabled:Boolean(groupedVisitSave),
    scopeConstraintManagementEnabled:Boolean(scopeConstraintManagement),
    companyScopeFirestoreEnabled:Boolean(companyScopeFirestore),
@@ -2526,7 +2786,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(423,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-ams-preview':'READ_ONLY'});
    res.end(JSON.stringify({ok:false,code:'AMS_EXT_PREVIEW_READ_ONLY',message:'EXT preview: write and unverified routes are disabled'}));return;
   }
-  if(req.method==='POST'&&planningAtomicLifecycle&&u.pathname==='/api/v1/auditor/action'){
+  if(req.method==='POST'&&(planningAtomicLifecycle||runtime.firestoreOnly)&&u.pathname==='/api/v1/auditor/action'){
    const host=String(req.headers.host||'').toLowerCase();
    const origin=String(req.headers.origin||'');
    const devHosts=[new URL(runtime.origin).host,'ams-fase12-dev-510075419067.europe-west1.run.app',
@@ -2546,9 +2806,9 @@ http.createServer(async(req,res)=>{
   }
   const genericManagerAction=u.pathname==='/api/v1/manager/action';
   const prodManagerAction=prodManagerLifecycle&&(genericManagerAction||Object.hasOwn(prodManagerLifecycle,atomicLifecyclePaths[u.pathname]));
-  if(req.method==='POST'&&(prodManagerAction||planningAtomicLifecycle&&(atomicLifecyclePaths[u.pathname]||genericManagerAction))){
+  if(req.method==='POST'&&(prodManagerAction||(planningAtomicLifecycle||runtime.isDev&&runtime.firestoreOnly)&&(atomicLifecyclePaths[u.pathname]||genericManagerAction))){
    const actor=await session(req);
-   if(actor?.role!=='manager'||prodManagerAction&&req.headers.origin!==runtime.origin){res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({success:false,error:actor?.role!=='manager'?'MANAGER_REQUIRED':'PROD_MANAGER_SAME_ORIGIN_REQUIRED'}));return;}
+   if(actor?.role!=='manager'||(prodManagerAction||runtime.firestoreOnly)&&req.headers.origin!==runtime.origin){res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({success:false,error:actor?.role!=='manager'?'MANAGER_REQUIRED':'PROD_MANAGER_SAME_ORIGIN_REQUIRED'}));return;}
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>16384)throw Error('LIFECYCLE_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('LIFECYCLE_BODY_INVALID');}
    const action=atomicLifecyclePaths[u.pathname]||(genericManagerAction?String(body?.action||'').trim().toUpperCase():null);
@@ -2566,13 +2826,16 @@ http.createServer(async(req,res)=>{
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/ready-date-adjustment'){
    const reply=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
    if(!readyDateAdjustmentEnabled)return reply(404,{error:'ADJUSTMENT_UNAVAILABLE'});
-   if(req.headers.origin!=='https://'+req.headers.host)return reply(403,{error:'ORIGIN_REJECTED'});
+   if(req.headers.origin!==runtime.origin)return reply(403,{error:'ORIGIN_REJECTED'});
    const actor=await session(req);
    const body=await readBoundedJson(req,16384);
    if(!actor)return reply(401,{error:'SESSION_REQUIRED'});
    if(!isPlanningDocumentId20(body?.auditId))return reply(400,{error:'ADJUSTMENT_INPUT_INVALID'});
+   const requiredRole={propose:'manager',accept:'auditor',decline:'auditor'}[body.intent];
+   if(!requiredRole)return reply(400,{error:'ADJUSTMENT_INPUT_INVALID'});
+   if(actor.role!==requiredRole)return reply(403,{error:'ADJUSTMENT_REQUEST_FORBIDDEN'});
    try{
-    const audit=await planningAtomicStore.readAudit(body.auditId);
+    const audit=await readjustStore.readAudit(body.auditId);
     if(!audit)return reply(404,{error:'READJUST_AUDIT_NOT_FOUND'});
     let result;
     if(body.intent==='propose'&&actor.role==='manager'){
@@ -2581,13 +2844,17 @@ http.createServer(async(req,res)=>{
      const change=prepareNativeReadjustTime20({audit,actorRole:'manager',actorUid:actor.auditorId,allowDateChange:true,
       expectedSourceRevision:body.baseRevision,requestedBlocks:blocks,reason:'Proposed date change',now:new Date().toISOString()});
      if(change.unchanged)return reply(400,{error:'ADJUSTMENT_DATE_UNCHANGED'});
-     result=await planningAtomicStore.saveReadyAdjustment({auditId:body.auditId,actor,proposalId:randomUUID(),baseRevision:body.baseRevision,
+     const [auditor,...duplicates]=(await getPlanningRoster()).filter(person=>
+      person.auditorId===audit.auditorId&&person.role==='auditor'&&person.active!==false);
+     if(!auditor||duplicates.length||!await validateNativeReadjustVisit20({actor,audit,auditor,
+      planningJson:change.nextSnapshot.planningJson}))return reply(409,{error:'ADJUSTMENT_VISIT_NOT_ELIGIBLE'});
+     result=await readjustStore.saveReadyAdjustment({auditId:body.auditId,actor,proposalId:randomUUID(),baseRevision:body.baseRevision,
       bookingRevision:body.bookingRevision,blocks,scopes:[],externalReason:body.externalReason});
     }else if(actor.role==='auditor'&&audit.auditorId===actor.auditorId){
      const proposal=audit.snapshot.readyAdjustment;
      if(!proposal||proposal.proposalId!==body.proposalId||proposal.state!=='AWAITING_ACCEPTANCE')
       return reply(409,{error:'ADJUSTMENT_NOT_PENDING'});
-     if(body.intent==='decline')result=await planningAtomicStore.declineReadyAdjustment({auditId:body.auditId,actor,proposalId:body.proposalId});
+     if(body.intent==='decline')result=await readjustStore.declineReadyAdjustment({auditId:body.auditId,actor,proposalId:body.proposalId});
      else if(body.intent==='accept')result=await nativeReadjustTime({actor,proposal,body:{auditId:body.auditId,
       expectedRevision:proposal.bookingRevision,expectedSourceRevision:proposal.baseRevision,requestedBlocks:proposal.blocks,
       reason:'Accepted proposed audit date',externalReason:proposal.externalReason}});
@@ -2606,17 +2873,17 @@ http.createServer(async(req,res)=>{
     const auditId=String(u.searchParams.get('auditId')??'').trim();
     if(!auditId)return reply(200,{enabled:true,today:new Date().toISOString().slice(0,10)});
     if(!isPlanningDocumentId20(auditId))return reply(400,{error:'READJUST_INPUT_INVALID'});
-    const audit=await planningAtomicStore.readAudit(auditId);
+    const audit=await readjustStore.readAudit(auditId);
     if(!audit)return reply(404,{error:'READJUST_AUDIT_NOT_FOUND'});
     try{
      prepareNativeReadjustTime20({audit,actorRole:actor.role,actorUid:actor.auditorId,expectedSourceRevision:audit.snapshot?.sourceRevision,
       requestedBlocks:audit.blocks,reason:'Readjust preview',now:new Date().toISOString()});
-     if(!await planningAtomicStore.hasNativePlanWriterFence(auditId)||!audit.claimIds?.length)
+     if(!await readjustStore.hasNativePlanWriterFence(auditId)||!audit.claimIds?.length)
       return reply(409,{error:'READJUST_EXISTING_CLAIMS_UNVERIFIED'});
      const ecasReviewRequired=audit.snapshot.status==='Accepted';
      let ecasDeliveryVerified=false,ecasLegacyBaseline=false;
      if(ecasReviewRequired){
-      try{const briefing=await planningAtomicStore.readReadjustEcasBriefing(audit);
+      try{const briefing=await readjustStore.readReadjustEcasBriefing(audit);
        ecasLegacyBaseline=briefing?.legacyReadjustBaseline===true;
        ecasDeliveryVerified=Boolean(briefing)&&!ecasLegacyBaseline;}
       catch(error){if(error.message!=='READJUST_ECAS_EVIDENCE_UNVERIFIED')throw error;}
@@ -2626,7 +2893,7 @@ http.createServer(async(req,res)=>{
      return reply(200,{auditId,auditorUid:audit.auditorId,status:audit.snapshot.status,assignedTo:audit.snapshot.assignedTo,
       assignedName:audit.snapshot.transferFollowup?.toName,planningJson:audit.snapshot.planningJson,
       revision:audit.revision,sourceRevision:audit.snapshot.sourceRevision,ecasReviewRequired,ecasDeliveryVerified,ecasLegacyBaseline,
-      automaticEcas:runtime.isDev&&process.env.AMS_DEV_AUTOMATIC_READJUST_ECAS==='true',
+      automaticEcas:prodNativeReadjustEnabled||runtime.isDev&&process.env.AMS_DEV_AUTOMATIC_READJUST_ECAS==='true',
       readyDateAdjustmentEnabled,
       blocks:saved.map(block=>({date:block.date,start:block.start,end:block.end,
        execLoc:readjustOnsite20(block)?readjustLocation20(block):null}))});
@@ -2650,13 +2917,23 @@ http.createServer(async(req,res)=>{
     throw error;
    }
   }
+  if(req.method==='GET'&&prodFirestoreOnly&&u.pathname==='/api/v1/manager/auditor-management/audit/transfer-candidates'){
+   const reply=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
+   const actor=await session(req);
+   if(actor?.role!=='manager')return reply(actor?403:401,{ok:false,error:'MANAGER_REQUIRED'});
+   const auditId=String(u.searchParams.get('auditId')??''),fromUid=String(u.searchParams.get('fromUid')??'');
+   if(!isPlanningDocumentId20(auditId)||!isPlanningDocumentId20(fromUid))return reply(400,{ok:false,error:'TRANSFER_CANDIDATE_INPUT_REQUIRED'});
+   try{return reply(200,await operationalFirestoreBoundary.run('native-transfer-candidates',()=>readProdTransferCandidates({actor,auditId,fromUid})));}
+   catch(error){return reply(409,{ok:false,error:/^TRANSFER_SOURCE_[A-Z_]+$/.test(error.message)?error.message:'TRANSFER_CANDIDATES_FAILED'});}
+  }
   if(req.method==='POST'&&planningAtomicTransfer&&u.pathname==='/api/v1/manager/auditor-management/audit/transfer'){
+   if(prodFirestoreOnly&&req.headers.origin!==runtime.origin){res.writeHead(403,{'cache-control':'no-store'});res.end();return;}
    const actor=await session(req);
    if(actor?.role!=='manager'){res.writeHead(403);res.end(JSON.stringify({success:false,error:'MANAGER_REQUIRED'}));return;}
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8192)throw Error('TRANSFER_ATOMIC_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('TRANSFER_ATOMIC_BODY_INVALID');}
    let result;
-   try{result=await planningAtomicTransfer.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body});}
+   try{result=await operationalFirestoreBoundary.run('native-transfer',()=>planningAtomicTransfer.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body}));}
    catch(error){
     if(error.writeOutcome!=='NOT_COMMITTED')throw error;
     res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
@@ -3019,21 +3296,22 @@ http.createServer(async(req,res)=>{
   if(req.method==='GET'&&u.pathname==='/api/v1/planning/visit-composition-editor-context'){
    const actor=await session(req);
    if(actor?.role!=='manager'){res.writeHead(actor?403:401);res.end();return;}
-   const roster=planningAtomicEnabled?await getPlanningRoster():await rosterFor();
+   const roster=planningFirestoreReadEnabled?await getPlanningRoster():await rosterFor();
    const auditors=roster.filter(x=>x.role==='auditor'&&x.active!==false).map(x=>({
     auditorId:x.auditorId,email:x.email,name:x.displayName}));
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
-   res.end(JSON.stringify({success:true,auditors,writeEnabled:Boolean(planningAtomicComposition),togetherWriteEnabled:Boolean(planningAtomicCommands),separateWriteEnabled:Boolean(planningAtomicComposition)}));return;
+   res.end(JSON.stringify({success:true,auditors,writeEnabled:Boolean(planningAtomicComposition||standaloneVisitComposition),togetherWriteEnabled:Boolean(planningAtomicCommands),separateWriteEnabled:Boolean(planningAtomicComposition||separateScopeSave)}));return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/grouped-visit-save'){
-   if(!groupedVisitSave){res.writeHead(404,{'cache-control':'no-store'});res.end();return;}
+   const save=groupedVisitSave??separateScopeSave;
+   if(!save){res.writeHead(404,{'cache-control':'no-store'});res.end();return;}
    const actor=await session(req,{firestoreRoster:true});
    const origin=String(req.headers.origin||'');
    if(actor?.role!=='manager'||origin!=='https://'+req.headers.host){res.writeHead(403);res.end();return;}
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536){res.writeHead(413);res.end();return;}}
    let body;try{body=JSON.parse(raw);}catch{res.writeHead(400);res.end();return;}
    try{
-    const result=await operationalFirestoreBoundary.run('native-grouped-visit-save',()=>groupedVisitSave({actor,body}));
+    const result=await operationalFirestoreBoundary.run('native-grouped-visit-save',()=>save({actor,body}));
     planningCache.invalidate();
     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify(result));
@@ -3045,15 +3323,34 @@ http.createServer(async(req,res)=>{
    return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/visit-composition-atomic'){
-   if(!planningAtomicComposition){res.writeHead(404,{'cache-control':'no-store'});res.end();return;}
+   if(!planningAtomicComposition&&!standaloneVisitComposition&&!separateScopeSave){res.writeHead(404,{'cache-control':'no-store'});res.end();return;}
    const actor=await session(req);
-   if(actor?.role!=='manager'){res.writeHead(actor?403:401);res.end('Manager required');return;}
+   if(actor?.role!=='manager'||runtime.firestoreOnly&&req.headers.origin!==runtime.origin){res.writeHead(actor?403:401);res.end('Manager required');return;}
    if(planningNoMailTest)throw Error('PLANNING_NO_MAIL_TEST_OPERATION_NOT_AUTHORIZED');
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('VISIT_COMPOSITION_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('VISIT_COMPOSITION_BODY_INVALID');}
    if(body?.composition!=='SEPARATELY')throw Error('VISIT_COMPOSITION_SPLIT_REQUIRED');
+   if(separateScopeSave&&body.visits?.length===1&&body.visits[0]?.obligationId){
+    const visit=body.visits[0];
+    try{
+     const result=await operationalFirestoreBoundary.run('native-selected-scope-save',
+      ()=>separateScopeSave({actor,body:{...body,visits:[{...visit,obligationIds:[visit.obligationId]}]}}));
+     planningCache.invalidate();
+     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+     res.end(JSON.stringify(result));
+    }catch(error){
+     const rejected=error.writeOutcome==='NOT_COMMITTED';
+     res.writeHead(rejected?409:503,{'content-type':'application/json','cache-control':'no-store'});
+     res.end(JSON.stringify({success:false,error:error.message,writeOutcome:rejected?'NOT_COMMITTED':'UNKNOWN',...(rejected?{}:{commitStatus:'UNKNOWN'})}));
+    }
+    return;
+   }
+   if(!standaloneVisitComposition&&!planningAtomicComposition){
+    res.writeHead(400,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:'SELECT_ONE_SCOPE_TO_SAVE'}));return;
+   }
    if(!modelCLifecycleEnabled&&cloudLegacyPlanningBlocked(body)){rejectCloudLegacyPlanning(res);return;}
-   const result=await planningAtomicComposition.commit({actor,body});
+   const result=await (standaloneVisitComposition?standaloneVisitComposition({actor,body}):planningAtomicComposition.commit({actor,body}));
    planningCache.invalidate();
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result));return;
@@ -3061,7 +3358,7 @@ http.createServer(async(req,res)=>{
   // The existing R5 Planner posts to commit-handoff. Once atomic mode
   // is enabled, keep its response contract but use the *same* Firestore
   // transaction/projector as direct-commit; never proxy to the Sheets writer.
-  if(req.method==='POST'&&planningAtomicAuditorIdentity&&u.pathname===atomicAuditorIdentityRoute20){
+  if(req.method==='POST'&&(planningAtomicAuditorIdentity||runtime.isDev&&runtime.firestoreOnly)&&u.pathname===atomicAuditorIdentityRoute20){
    const origin=String(req.headers.origin||'').trim();
    const testHost=runtime.isDev&&Boolean(process.env.AMS_DEV_AUDITOR_EMAIL_TEST_UID)&&
     req.headers.host==='auditor-email-test---'+new URL(runtime.origin).hostname;
@@ -3076,11 +3373,11 @@ http.createServer(async(req,res)=>{
    }
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8192)throw Error('ATOMIC_AUDITOR_IDENTITY_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('ATOMIC_AUDITOR_IDENTITY_BODY_INVALID');}
-   const nativeNameChange=modelCNativeCutover&&referenceGatewayFacadeReadEnabled&&
+   const nativeNameChange=modelCNativeCutover&&nativeReferenceProfiles&&
     typeof body?.email==='string'&&typeof body?.newEmail==='string'&&
     body.email.trim().toLowerCase()===body.newEmail.trim().toLowerCase();
    const input={actor,path:u.pathname,body,cookie:String(req.headers.cookie||''),origin:testHost?runtime.origin:origin};
-   const nativeEmailChange=runtime.isDev&&process.env.AMS_DEV_FIRESTORE_AUDITOR_EMAIL_WRITE_ENABLED==='true';
+   const nativeEmailChange=runtime.isDev&&(runtime.firestoreOnly||process.env.AMS_DEV_FIRESTORE_AUDITOR_EMAIL_WRITE_ENABLED==='true');
    if(testHost&&(!nativeEmailChange||typeof body?.email!=='string'||typeof body?.newEmail!=='string'||
      body.email.trim().toLowerCase()===body.newEmail.trim().toLowerCase())){
     res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
@@ -3090,7 +3387,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(result.status,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result.payload));return;
   }
-  const nativeAuditorGovernance=modelCNativeCutover&&referenceGatewayFacadeReadEnabled&&atomicAuditorGovernanceRoutes20.includes(u.pathname);
+  const nativeAuditorGovernance=modelCNativeCutover&&nativeReferenceProfiles&&atomicAuditorGovernanceRoutes20.includes(u.pathname);
   if(req.method==='POST'&&!nativeAuditorGovernance&&planningAtomicAuditorGovernance&&atomicAuditorGovernanceRoutes20.includes(u.pathname)){
    const origin=String(req.headers.origin||'').trim();
    if(origin!==runtime.origin){
@@ -3127,7 +3424,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(result.status,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result.payload));return;
   }
-  const nativeScopeProfile=modelCNativeCutover&&/^\/api\/v1\/manager\/scopes\/(create|policy|cosmetic|scheme-version|hours-version|certification-body)$/.test(u.pathname);
+  const nativeScopeProfile=(prodFirestoreOnly||modelCNativeCutover)&&/^\/api\/v1\/manager\/scopes\/(create|policy|cosmetic|scheme-version|hours-version|certification-body)$/.test(u.pathname);
   if(req.method==='POST'&&!nativeScopeProfile&&planningAtomicScopeAdmin&&atomicScopeAdminRoutes20.includes(u.pathname)){
    const origin=String(req.headers.origin||'').trim();
    if(origin!==runtime.origin){
@@ -3146,7 +3443,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(result.status,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result.payload));return;
   }
-  if(modelCNativeCutover&&req.method==='GET'&&u.pathname==='/api/v1/manager/scopes/impact'){
+  if((prodFirestoreOnly||modelCNativeCutover)&&req.method==='GET'&&u.pathname==='/api/v1/manager/scopes/impact'){
    const actor=await session(req,{firestoreRoster:true});
    const scopeCode=String(u.searchParams.get('scopeCode')||'').trim();
    const field=String(u.searchParams.get('field')||'').trim();
@@ -3162,7 +3459,7 @@ http.createServer(async(req,res)=>{
    try{
     const result=await operationalFirestoreBoundary.run('scope-impact',async()=>{
      const [config,obligations,audits]=await Promise.all([
-      readToolkitReference20('config_scopes'),extensionModelCContext.readScopeObligations(scopeCode),readVersionedPlanningAudits()
+      readToolkitReference20('config_scopes'),(prodObligationReadStore??extensionModelCContext).readScopeObligations(scopeCode),readVersionedPlanningAudits()
      ]);
      const [header,...rows]=referenceMatrix20(config);
      const matches=rows.filter(row=>String(row[header.indexOf('ScopeCode')]??'').trim()===scopeCode);
@@ -3196,7 +3493,8 @@ http.createServer(async(req,res)=>{
     if(!fields.Company)return reply(400,{ok:false,error:'Enter a company name.'});
     const companyUid='COMP_'+randomUUID();
     await operationalFirestoreBoundary.run('company-create',async()=>{
-     const table=await rejectReferences.readTable('companies');
+     const companyStore=prodCompanyManagement??rejectReferences;
+     const table=await companyStore.readTable('companies');
      const {headers,rows,meta}=table;
      if(!meta?.updateTime||meta.stale)throw Error('Company records could not be verified.');
      const index=key=>headers.indexOf(key);
@@ -3208,7 +3506,7 @@ http.createServer(async(req,res)=>{
       normalize(row.cells[index('Company')])===normalize(fields.Company)&&normalize(row.cells[index('Country')])===normalize(fields.Country)))
       throw Error('A company with this name and country or company number already exists.');
      const row={key:companyUid,rowIndex:rows.reduce((last,item)=>Math.max(last,item.rowIndex),0)+1,cells:headers.map(key=>values[key]??'')};
-     await rejectReferences.commitChanges([{table:'companies',meta,headers,rowCount:rows.length+1,writer:'COMPANY_CREATE',puts:[{row,create:true}]}],
+     await companyStore.commitChanges([{table:'companies',meta,headers,rowCount:rows.length+1,writer:'COMPANY_CREATE',puts:[{row,create:true}]}],
       {auditEvent:{id:companyUid,entityUid:companyUid,actorUid:actor.auditorId,action:'COMPANY_CREATE',at:new Date().toISOString()}});
     });
     planningCache.invalidate();
@@ -3216,7 +3514,10 @@ http.createServer(async(req,res)=>{
    }catch(error){return reply(409,{ok:false,error:String(error.message||'Company could not be created.')});}
   }
   const companyHoursRead=['/api/v1/manager/company-scope-hours','/api/v1/manager/company-scope-hours/resolve'].includes(u.pathname);
-  if(companyScopeFirestore&&(req.method==='POST'&&companyScopeCommand||req.method==='GET'&&companyHoursRead)){
+  const companyScopeNativeRoute=prodFirestoreOnly
+   ?req.method==='POST'&&companyScopeCommand==='assign'
+   :req.method==='POST'&&companyScopeCommand||req.method==='GET'&&companyHoursRead;
+  if(companyScopeFirestore&&companyScopeNativeRoute){
    const actor=await session(req,{firestoreRoster:true});
    const sendCompanyScope=(status,payload)=>{
     res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
@@ -3246,7 +3547,14 @@ http.createServer(async(req,res)=>{
    }
    return;
   }
-  if(req.method==='POST'&&planningAtomicConfigBridge&&(atomicConfigurationRoutes20.includes(u.pathname)||nativeScopeProfile||nativeAuditorGovernance)){
+  const companyProfile=['/api/v1/manager/company-management/save','/api/v1/auditor/company-management/save'].includes(u.pathname);
+  const productionStaffProfile=prodFirestoreOnly&&u.pathname==='/api/v1/manager/auditor-management/profile/save';
+  const nativeProfile=nativeScopeProfile||nativeAuditorGovernance||productionStaffProfile||
+   companyProfile&&Boolean(prodCompanyManagement||nativeReferenceProfiles)||nativeReferenceProfiles&&[
+   '/api/v1/manager/auditor-management/profile/save','/api/v1/manager/auditor-management/role/save',
+   '/api/v1/manager/auditor-management/active/save'
+  ].includes(u.pathname);
+  if(req.method==='POST'&&(nativeProfile||planningAtomicConfigBridge&&atomicConfigurationRoutes20.includes(u.pathname))){
    const origin=String(req.headers.origin||'').trim();
    if(origin!==runtime.origin){
     res.writeHead(403,{'content-type':'application/json','cache-control':'no-store'});
@@ -3260,13 +3568,9 @@ http.createServer(async(req,res)=>{
    }
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('ATOMIC_CONFIG_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('ATOMIC_CONFIG_BODY_INVALID');}
-   const nativeProfile=nativeScopeProfile||nativeAuditorGovernance||referenceGatewayFacadeReadEnabled&&[
-    '/api/v1/manager/company-management/save','/api/v1/auditor/company-management/save',
-    '/api/v1/manager/auditor-management/profile/save','/api/v1/manager/auditor-management/role/save',
-    '/api/v1/manager/auditor-management/active/save'
-   ].includes(u.pathname);
    const input={actor,path:u.pathname,body,cookie:String(req.headers.cookie||''),origin};
    const result=await (nativeProfile?writeNativeReferenceProfile20(input):planningAtomicConfigBridge.commit(input));
+   if((companyProfile||nativeScopeProfile||productionStaffProfile)&&result.payload?.ok===true)planningCache.invalidate();
    res.writeHead(result.status,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result.payload));return;
   }
@@ -3293,7 +3597,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(payload));return;
   }
-  if(req.method==='GET'&&u.pathname==='/api/v1/manager/certificate-followup/summary'&&modelCNativeCutover){
+  if(req.method==='GET'&&u.pathname==='/api/v1/manager/certificate-followup/summary'&&(prodFirestoreOnly||modelCNativeCutover)&&readVersionedPlanningAudits){
    const reply=(status,payload)=>{
     res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify(payload));
@@ -3314,7 +3618,7 @@ http.createServer(async(req,res)=>{
    }catch(error){reply(error.status||409,{ok:false,error:error.message});}
    return;
   }
-  if(req.method==='POST'&&u.pathname==='/api/v1/manager/certificate-followup'&&modelCNativeCutover&&nativeComplete){
+  if(req.method==='POST'&&u.pathname==='/api/v1/manager/certificate-followup'&&(prodFirestoreOnly||modelCNativeCutover)&&nativeComplete){
    const reply=(status,payload)=>{
     res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify(payload));
@@ -3417,7 +3721,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result));return;
   }
-  if(req.method==='GET'&&u.pathname==='/api/v1/manager/company-management/extension-obligations'&&modelCNativeCutover){
+  if(req.method==='GET'&&u.pathname==='/api/v1/manager/company-management/extension-obligations'&&nativeExtension){
    const actor=await session(req,{firestoreRoster:true});
    const companyUid=String(u.searchParams.get('companyUid')||'').trim();
    const requestedAuditId=String(u.searchParams.get('auditId')||'').trim();
@@ -3427,14 +3731,14 @@ http.createServer(async(req,res)=>{
    }
    const records=await operationalFirestoreBoundary.run('native-model-c-extension-dossier',async()=>{
     const [companyObligations,dependencies]=await Promise.all([
-     extensionModelCContext.readCompanyObligations(companyUid),readFirestoreScopeDependencies20()
+     extensionContext.readCompanyObligations(companyUid),readFirestoreScopeDependencies20()
     ]);
     const candidates=companyObligations.filter(item=>item.linkState==='ACTIVE'&&
      (!requestedAuditId||item.auditId===requestedAuditId));
     const contexts=new Map();
     const getContext=auditId=>{
      if(!contexts.has(auditId))contexts.set(auditId,Promise.all([
-      planningAtomicStore.readAudit(auditId),extensionModelCContext.readAuditContext({auditId,companyUid})
+      extensionPlanningStore.readAudit(auditId),extensionContext.readAuditContext({auditId,companyUid})
      ]));
      return contexts.get(auditId);
     };
@@ -3447,13 +3751,18 @@ http.createServer(async(req,res)=>{
      try{
       const [audit,context]=await getContext(auditId);
       record.auditStatuses=[{auditId,status:audit?.snapshot?.status||context.lifecycleStatus}];
+      if(!record.effectiveExpiry&&audit?.snapshot){
+       const {headers,row}=audit.snapshot;
+       const auditExpiry=String(row[headers.indexOf('Extended Expiration Date')]||row[headers.indexOf('Date - Will Expire')]||'');
+       if(/^\d{4}-\d{2}-\d{2}$/.test(auditExpiry))record.auditExpiry=auditExpiry;
+      }
       record.extensionMonths=context.policyByScope[scopeCode]?.extensionMonths;
       if(audit?.snapshot?.status!=='Pending Planning'||audit.removed||audit.pendingOperationId||
          audit.blocks?.length||audit.claimIds?.length)throw Error('EXT_ATOMIC_BACKFILL_OR_PARITY_REQUIRED');
       const {writeSet}=await buildModelCExtensionWriteSet20({auditId,companyUid,obligationId,command,
        actorUid:actor.auditorId,operationId:'READ_ONLY_PREVIEW',readContext:async()=>context,
        readCompanyObligations:async()=>companyObligations,readDependencies:async()=>dependencies,
-       readOutbox:planningAtomicStore.readOutbox});
+       readOutbox:extensionPlanningStore.readOutbox});
       record.affectedScopes=writeSet.changes.map(change=>change.scopeCode);
       record.canApply=command==='apply';
       record.canUndo=command==='undo';
@@ -3470,24 +3779,31 @@ http.createServer(async(req,res)=>{
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/manager/extension-obligation-command'&&planningAtomicExtension){
    const origin=String(req.headers.origin||'').trim();
-   if(origin!=='https://ams-fase12-dev-zwtcar7xpa-ew.a.run.app'){
+   if(origin!==runtime.origin){
     res.writeHead(403,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({success:false,error:'EXT_ORIGIN_FORBIDDEN'}));return;
    }
-   const actor=await session(req);
+   const actor=await session(req,{firestoreRoster:nativeExtension});
    if(actor?.role!=='manager'){
     res.writeHead(actor?403:401,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({success:false,error:'MANAGER_SESSION_REQUIRED'}));return;
    }
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8192)throw Error('EXT_ATOMIC_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('EXT_ATOMIC_BODY_INVALID');}
-   if(!modelCNativeCutover&&cloudLegacyPlanningBlocked(body)){rejectCloudLegacyPlanning(res);return;}
-   if(!modelCNativeCutover&&await verifiedNativeSaveFor(body)){
+   if(!nativeExtension&&cloudLegacyPlanningBlocked(body)){rejectCloudLegacyPlanning(res);return;}
+   if(!nativeExtension&&await verifiedNativeSaveFor(body)){
     res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({success:false,error:'MODEL_C_LEGACY_EXTENSION_FENCED',writeOutcome:'NOT_COMMITTED'}));return;
    }
    const commitExtension=()=>planningAtomicExtension.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body});
-   const result=await (modelCNativeCutover?operationalFirestoreBoundary.run('native-model-c-extension',commitExtension):commitExtension());
+   let result;
+   try{
+    result=await (nativeExtension?operationalFirestoreBoundary.run('native-model-c-extension',commitExtension):commitExtension());
+   }catch(error){
+    if(error.message!=='EXT_SCOPE_NOT_EXTENDABLE')throw error;
+    res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:error.message,writeOutcome:'NOT_COMMITTED'}));return;
+   }
    planningCache.invalidate();
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result));return;
@@ -3503,6 +3819,10 @@ http.createServer(async(req,res)=>{
    await respondToAtomicGridLifecycle(req,res,{actor,body,action:'REALIZED_HOURS'});return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/manager/self-planning-direct'&&planningAtomicSelfPlanning){
+   if(prodFirestoreOnly&&String(req.headers.origin||'')!==runtime.origin){
+    res.writeHead(403,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify({success:false,error:'ORIGIN_REJECTED',writeOutcome:'NOT_COMMITTED'}));return;
+   }
    const actor=await session(req);
    if(actor?.role!=='manager'){
     res.writeHead(actor?403:401,{'content-type':'application/json','cache-control':'no-store'});
@@ -3513,11 +3833,11 @@ http.createServer(async(req,res)=>{
    await respondToAtomicGridLifecycle(req,res,{actor:{...actor,cookie:String(req.headers.cookie||'')},
     body,action:'SELF_PLANNING'});return;
   }
-  if(req.method==='POST'&&u.pathname==='/api/v1/planning/batch-commit'&&runtime.isDev&&planningAtomicCommands){
+  if(req.method==='POST'&&u.pathname==='/api/v1/planning/batch-commit'&&(runtime.isDev||prodFirestoreOnly)&&planningAtomicCommands){
    const actor=await session(req);
-   if(actor?.role!=='manager'||req.headers.origin!=='https://ams-fase12-dev-zwtcar7xpa-ew.a.run.app'){
+   if(actor?.role!=='manager'||req.headers.origin!==runtime.origin){
     res.writeHead(actor?403:401,{'content-type':'application/json','cache-control':'no-store'});
-    res.end(JSON.stringify({ok:false,error:'DEV_MANAGER_SAME_ORIGIN_REQUIRED'}));return;
+    res.end(JSON.stringify({ok:false,error:'MANAGER_SAME_ORIGIN_REQUIRED'}));return;
    }
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('PLANNING_BATCH_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw);}catch{throw Error('PLANNING_BATCH_BODY_INVALID');}
@@ -3542,9 +3862,12 @@ http.createServer(async(req,res)=>{
        result.projectionStatus==='RECOVERY_REQUIRED'?'RECOVERY_REQUIRED':'PROJECTION_PENDING';
       outcomes.push({auditId:item.auditId,state,operationId:result.operationId});
       if(state!=='PROJECTED')stopped=true;
-     }else outcomes.push({auditId:item.auditId,state:result.status||result.projection,operationId:result.operationId});
+     }else{
+      outcomes.push({auditId:item.auditId,state:result.status||result.projection||'STOPPED',operationId:result.operationId});
+      stopped=true;
+     }
     }catch(error){
-     console.error('[AMS_DEV_BATCH_COMMIT_ERROR]',String(error?.message||'UNKNOWN').slice(0,140));
+     console.error('[AMS_BATCH_COMMIT_ERROR]',String(error?.message||'UNKNOWN').slice(0,140));
      outcomes.push({auditId:item.auditId,state:'STOPPED'});
      stopped=true;
     }finally{planningCache.invalidate();}
@@ -3554,9 +3877,9 @@ http.createServer(async(req,res)=>{
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/commit-handoff'&&planningAtomicCommands){
    const actor=await session(req);
-   if(!actor||!['manager','auditor'].includes(actor.role)){
+   if(!actor||!['manager','auditor'].includes(actor.role)||runtime.firestoreOnly&&req.headers.origin!==runtime.origin){
     res.writeHead(actor?403:401,{'content-type':'application/json','cache-control':'no-store'});
-    res.end(JSON.stringify({ok:false,error:actor?'ROLE_FORBIDDEN':'PLANNING_SESSION_REQUIRED'}));return;
+    res.end(JSON.stringify({ok:false,error:actor?'ROLE_OR_ORIGIN_FORBIDDEN':'PLANNING_SESSION_REQUIRED'}));return;
    }
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('PLANNING_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('PLANNING_BODY_INVALID');}
@@ -3578,14 +3901,14 @@ http.createServer(async(req,res)=>{
    const outcome=await planningAtomicCommands.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body});
    if(outcome.commitStatus==='COMMITTED')dispatchAtomicOutbox(outcome.operationId);
    planningCache.invalidate();
-   const result={...outcome,newStatus:actor.role==='manager'?'Approved':'Pending Approval',
-    directCommit:true,writeOwner:'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING'};
+   const writeOwner=!runtime.isDev&&runtime.firestoreOnly?'CLOUD_RUN_PROD_FIRESTORE_ATOMIC_PLANNING':'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING';
+   const result={...outcome,newStatus:actor.role==='manager'?'Approved':'Pending Approval',directCommit:true,writeOwner};
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
-   res.end(JSON.stringify({ok:true,result,writeOwner:'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING'}));return;
+   res.end(JSON.stringify({ok:true,result,writeOwner}));return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/direct-commit'&&planningAtomicCommands){
    const actor=await session(req);
-   if(!actor){res.writeHead(401,{'content-type':'application/json'});res.end(JSON.stringify({success:false,error:'PLANNING_SESSION_REQUIRED'}));return;}
+   if(!actor||runtime.firestoreOnly&&req.headers.origin!==runtime.origin){res.writeHead(actor?403:401,{'content-type':'application/json'});res.end(JSON.stringify({success:false,error:actor?'ORIGIN_FORBIDDEN':'PLANNING_SESSION_REQUIRED'}));return;}
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)throw Error('PLANNING_BODY_TOO_LARGE');}
    let body;try{body=JSON.parse(raw||'{}');}catch{throw Error('PLANNING_BODY_INVALID');}
    const result=await planningAtomicCommands.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body});
@@ -3595,7 +3918,7 @@ http.createServer(async(req,res)=>{
    res.end(JSON.stringify({...result,directCommit:true}));return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/gas-commit'){
-   if(!runtime.isDev||process.env.K_SERVICE!=='ams-fase12-dev'||
+   if(runtime.firestoreOnly||!runtime.isDev||process.env.K_SERVICE!=='ams-fase12-dev'||
     process.env.AMS_DEV_GAS_PLANNING_BRIDGE_ENABLED!=='true'||!planningAtomicEnabled||!planningAtomicCommands){
     res.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify({success:false,error:'NOT_FOUND'}));return;
@@ -3932,7 +4255,7 @@ http.createServer(async(req,res)=>{
      lastRecoveryFailure:gate.holder?.lastRecoveryFailure||null},outbox:{unresolved,pages,truncated},
     activeOperation:matchingGate}));return;
   }
-  if(planningAtomicEnabled&&req.method==='GET'&&u.pathname==='/api/v1/planning/toolkit-rotation'){
+  if(planningFirestoreReadEnabled&&req.method==='GET'&&u.pathname==='/api/v1/planning/toolkit-rotation'){
    const actor=await session(req,{firestoreRoster:true});
    if(!actor){res.writeHead(401);res.end('Session required');return;}
    const auditId=String(u.searchParams.get('auditId')||'').trim();
@@ -3954,7 +4277,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(result.success?200:404,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify(result));return;
   }
-  if(planningAtomicEnabled&&req.method==='GET'&&u.pathname==='/api/v1/planning/toolkit-availability'){
+  if(planningFirestoreReadEnabled&&req.method==='GET'&&u.pathname==='/api/v1/planning/toolkit-availability'){
    const actor=await session(req,{firestoreRoster:planningAtomicEnabled});
    if(!actor||!['manager','auditor'].includes(actor.role)){res.writeHead(actor?403:401);res.end();return;}
    const auditorId=actor.role==='auditor'?actor.auditorId:String(u.searchParams.get('auditorUid')||'').trim();
@@ -4133,8 +4456,33 @@ http.createServer(async(req,res)=>{
    const identity=await session(req);
    if(!identity||identity.role!=='manager'){res.writeHead(identity?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
    res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
-   res.end(JSON.stringify({ok:true,entrypoint:'R15',environment:runtime.mode,revision:process.env.K_REVISION||'UNAVAILABLE',buildSha:process.env.AMS_BUILD_SHA||'UNAVAILABLE',bundleProof:await runtimeBundleProof20(new URL('./',import.meta.url)),ssotConfigured:Boolean(spreadsheet),gasWriterConfigured:Boolean(process.env.AMS_GAS_WRITE_URL||process.env.GAS_DEV_WRITE_URL),availabilityBackend:'FIRESTORE',productionReleaseEnabled:!runtime.isDev}));
+   res.end(JSON.stringify({ok:true,entrypoint:'R15',environment:runtime.mode,revision:process.env.K_REVISION||'UNAVAILABLE',buildSha:process.env.AMS_BUILD_SHA||'UNAVAILABLE',bundleProof:await runtimeBundleProof20(new URL('./',import.meta.url)),firestoreOnly:runtime.firestoreOnly===true,ssotConfigured:Boolean(spreadsheet),gasWriterConfigured:Boolean(process.env.AMS_GAS_WRITE_URL||process.env.GAS_DEV_WRITE_URL),availabilityBackend:'FIRESTORE',productionReleaseEnabled:!runtime.isDev}));
    return;
+  }
+  if(req.method==='GET'&&['/company-map','/company-map.js','/api/v1/company-map'].includes(u.pathname)){
+   const actor=await session(req,{firestoreRoster:true});
+   res.setHeader('cache-control','no-store');
+   res.setHeader('x-content-type-options','nosniff');
+   if(!actor||!['manager','auditor'].includes(actor.role)){
+    res.writeHead(actor?403:401);res.end('Staff session required');return;
+   }
+   if(!runtime.firestoreOnly){res.writeHead(404);res.end('Company Map unavailable');return;}
+   if(u.pathname==='/api/v1/company-map'){
+    const data=await operationalFirestoreBoundary.run('company-map',async()=>{
+     const [companies,audits]=await Promise.all([readToolkitReference20('companies'),readVersionedPlanningAudits()]);
+     const result=companyMapLocations20(referenceMatrix20(companies));
+     return {...result,workload:companyMapWorkload20(result.locations,audits,actor,new Date().toISOString().slice(0,10)),
+      showOtherAudits:actor.role==='manager'};
+    });
+    res.writeHead(200,{'content-type':'application/json; charset=utf-8'});
+    res.end(JSON.stringify(data));return;
+   }
+   const {readFile}=await import('node:fs/promises');
+   const script=u.pathname==='/company-map.js';
+   res.setHeader('x-frame-options','DENY');
+   const asset=await readFile(new URL(script?'./company-map.js':'./company-map.html',import.meta.url));
+   res.writeHead(200,{'content-type':script?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});
+   res.end(asset);return;
   }
   if(req.method==='GET'&&['/rotation','/rotation-manager-20'].includes(u.pathname)){
    const actor=await session(req);
@@ -4157,7 +4505,8 @@ http.createServer(async(req,res)=>{
     res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
     res.end(JSON.stringify(payload));
    };
-   if(!runtime.isDev||!gridFirestoreReadEnabled)return reply(404,{error:'PREASSIGNMENT_UNAVAILABLE'});
+   const preassignmentStore=prodPlanningStore??(runtime.isDev&&gridFirestoreReadEnabled?planningAtomicStore:null);
+   if(!preassignmentStore)return reply(404,{error:'PREASSIGNMENT_UNAVAILABLE'});
    const actor=await session(req,{firestoreRoster:true});
    if(actor?.role!=='manager')return reply(403,{error:'MANAGER_REQUIRED'});
    if(req.method==='POST'&&String(req.headers.origin||'')!==runtime.origin)
@@ -4173,11 +4522,11 @@ http.createServer(async(req,res)=>{
    }
    const auditId=String((req.method==='GET'?u.searchParams.get('auditId'):input?.auditId)??'').trim();
    if(!auditId||auditId.length>256)return reply(400,{error:'AUDIT_ID_REQUIRED'});
-   const [audit,roster]=await Promise.all([planningAtomicStore.readAudit(auditId),getPlanningRoster()]);
+   const [audit,roster]=await Promise.all([preassignmentStore.readAudit(auditId),getPlanningRoster()]);
    if(!audit||audit.removed)return reply(404,{error:'AUDIT_NOT_FOUND'});
    if(audit.snapshot?.status!=='Pending Planning'||audit.pendingOperationId)
     return reply(409,{error:'PREASSIGNMENT_AUDIT_STATE_CHANGED'});
-   const options=roster.filter(x=>x.role==='auditor').map(({auditorId,displayName})=>({auditorUid:auditorId,displayName}));
+   const options=roster.filter(x=>x.role==='auditor'&&x.active!==false).map(({auditorId,displayName})=>({auditorUid:auditorId,displayName}));
    if(req.method==='GET'){
     const snapshot=audit.snapshot;
     const index=snapshot.headers.findIndex(x=>String(x??'').trim().toLowerCase()==='preassigned auditor');
@@ -4189,7 +4538,7 @@ http.createServer(async(req,res)=>{
    if(typeof auditorUid!=='string'||auditorUid!==''&&!options.some(x=>x.auditorUid===auditorUid)||!Number.isSafeInteger(expectedRevision))
     return reply(400,{error:'PREASSIGNMENT_INPUT_INVALID'});
    try{
-    const revision=await planningAtomicStore.setPreassignedAuditor({auditId,auditorUid,expectedRevision,actorUid:actor.auditorId});
+    const revision=await preassignmentStore.setPreassignedAuditor({auditId,auditorUid,expectedRevision,actorUid:actor.auditorId});
     planningCache.invalidate();
     return reply(200,{auditorUid,revision,displayName:options.find(x=>x.auditorUid===auditorUid)?.displayName??''});
    }catch(error){
@@ -4227,7 +4576,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
    res.end(JSON.stringify({success:true,authority:'FIRESTORE',...result}));return;
   }
-  if(runtime.isDev&&['GET','POST'].includes(req.method)&&u.pathname==='/api/v1/manager/model-c-visit-preview'){
+  if((runtime.isDev||prodFirestoreOnly)&&['GET','POST'].includes(req.method)&&u.pathname==='/api/v1/manager/model-c-visit-preview'){
    const actor=await session(req);
    if(actor?.role!=='manager'){res.writeHead(403);res.end('Manager required');return;}
    const auditId=String(u.searchParams.get('auditId')||'').trim();
@@ -4238,15 +4587,16 @@ http.createServer(async(req,res)=>{
    }
    const confirmation=confirming?await readBoundedJson(req):null;
    const [audit,scopeReference]=await Promise.all([
-    planningAtomicStore.readAudit(auditId),readToolkitReference20('config_scopes')
+    (prodPlanningStore??planningAtomicStore).readAudit(auditId),readToolkitReference20('config_scopes')
    ]);
    if(!audit||audit.removed||audit.pendingOperationId||
       !Array.isArray(audit.snapshot?.headers)||!Array.isArray(audit.snapshot?.row))
     throw Error('MODEL_C_PREVIEW_CANONICAL_AUDIT_NOT_READY');
    const planningRows=[audit.snapshot.headers,audit.snapshot.row];
    const configScopes=referenceMatrix20(scopeReference);
-   const groupedWriteEnabled=Boolean(groupedVisitSave&&await planningAtomicStore.hasNativePlanWriterFence(auditId));
-   const nativeCompositionPreview=groupedWriteEnabled||modelCLifecycleEnabled;
+   const groupedWriteEnabled=Boolean((groupedVisitSave||separateScopeSave)&&
+    await (prodPlanningStore??planningAtomicStore).hasNativePlanWriterFence(auditId));
+   const nativeCompositionPreview=prodFirestoreOnly||groupedWriteEnabled||modelCLifecycleEnabled;
 
    // Load the canonical dependency table on every preview. Never offer
    // Separately if an active Must_Audit_Together pair is present.
@@ -4256,7 +4606,7 @@ http.createServer(async(req,res)=>{
     if(companyIndex<0||headers.lastIndexOf('Company_UID')!==companyIndex)
      throw Error('MODEL_C_PREVIEW_FIRESTORE_COMPANY_UNVERIFIED');
     const companyUid=String(audit.snapshot.row[companyIndex]??'').trim();
-    const contextStore=createScopeExtensionFirestoreStore20({projectId:project,getToken,migrationVerified:true,writerFenceVerified:true});
+    const contextStore=prodObligationReadStore??createScopeExtensionFirestoreStore20({projectId:project,getToken,migrationVerified:true,writerFenceVerified:true});
     const context=await contextStore.readAuditContext({auditId,companyUid});
     nativeContext=context;
     const native=firestoreModelCVisitInputs20(context,{auditId,companyUid,status:audit.snapshot.status});
@@ -4317,7 +4667,7 @@ http.createServer(async(req,res)=>{
     result.scopeGroups=requiredTogetherScopeGroups20({dependencies:dependencyRows,scopeCodes})
      .map(codes=>({scopeCodes:codes,obligationIds:codes.map(code=>obligationsByScope.get(code))}));
    }
-   result.separateAllowed=result.requiredTogetherPairs.length===0;
+   result.separateAllowed=!prodFirestoreOnly&&result.requiredTogetherPairs.length===0;
    if(!result.separateAllowed)result.compositionOptions=['TOGETHER'];
    const header=planningRows[0]||[],auditColumn=header.indexOf('Audit ID'),
     matches=planningRows.slice(1).filter(row=>String(row[auditColumn]||'').trim()===auditId);
@@ -4335,7 +4685,7 @@ http.createServer(async(req,res)=>{
      throw Error('MODEL_C_PREVIEW_AUDITOR_UID_INVALID');
     const auditorRows=referenceMatrix20(await readToolkitReference20('auditors'));
     let qualificationRelations;
-    const qualificationStore=groupedWriteEnabled?verifiedNativeSaveQualifications:scope20QualificationsStore;
+    const qualificationStore=prodQualificationReadStore??(groupedWriteEnabled?verifiedNativeSaveQualifications:scope20QualificationsStore);
     if(qualificationStore){
      const qualificationSnapshot=await qualificationStore.readSnapshot();
      assertAuditorQualificationFirestoreRoster20(auditorRows,qualificationSnapshot);
@@ -4369,7 +4719,7 @@ http.createServer(async(req,res)=>{
     result.availability={checked:true,auditorUid:requestedAuditorUid,
      version:availabilityDoc.version,historyComplete:availabilityDoc.metadata?.historyComplete===true,
      planningLeaseActive:Boolean(availabilityDoc.planningLease),
-     readAt:new Date().toISOString(),source:'DEV_FIRESTORE_AVAILABILITY_20',
+     readAt:new Date().toISOString(),source:prodFirestoreOnly?'PROD_FIRESTORE_AVAILABILITY_20':'DEV_FIRESTORE_AVAILABILITY_20',
      readOnly:true,capacityVerified:false};
    }
    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(result));return;
@@ -4401,7 +4751,7 @@ http.createServer(async(req,res)=>{
    res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
    res.end(JSON.stringify({success:true,...applied}));return;
   }
-  if(req.method==='GET'&&u.pathname==='/api/v1/manager/archived'&&(modelCNativeCutover||prodArchive)){
+  if(req.method==='GET'&&u.pathname==='/api/v1/manager/archived'&&(modelCNativeCutover||prodArchive||runtime.firestoreOnly)){
    const started=Date.now();
    const actor=await session(req,{firestoreRoster:!prodArchive});
    if(!actor){res.writeHead(401,{'cache-control':'no-store'});res.end('Session required');return;}
@@ -4415,8 +4765,8 @@ http.createServer(async(req,res)=>{
      historyStore.read({includeLiveOrigin:true}),references('config_scopes'),
      references('companies'),references('auditors'),rosterSource(),auditSource(),
      references('realized_audit_source_dates'),
-     !prodArchive&&actor.role==='manager'?readFirestoreScopeDependencies20().catch(()=>null):null,
-     !prodArchive&&actor.role==='manager'?references('company_scopes'):null
+     (runtime.firestoreOnly||!prodArchive)&&actor.role==='manager'?readFirestoreScopeDependencies20().catch(()=>null):null,
+     (runtime.firestoreOnly||!prodArchive)&&actor.role==='manager'?references('company_scopes'):null
     ]);
     const records=actor.role==='auditor'?history.filter(record=>record.auditorUid===actor.auditorId):history;
     const snapshots=new Map(audits.filter(audit=>audit.removed&&audit.snapshot?.status==='Completed')
@@ -4449,8 +4799,8 @@ http.createServer(async(req,res)=>{
      const realizedRow=[...legacyShape[index]];
      if(completedDateColumn>=0)realizedRow[completedDateColumn]=portalCompletedDate20(record,snapshot);
      logRows.push([...realizedRow,record.auditId,byUid.get(record.auditorUid)?.email??'',
-      cell('Location'),canonicalDate||usable?.date||'',completedPlannedHours20(snapshot)??'',
-      snapshot?.hoursDedicated??'']);
+      cell('Location'),canonicalDate||record.sheetImport?.executedOn||usable?.date||'',completedPlannedHours20(snapshot)??'',
+      snapshot?.hoursDedicated??record.sheetImport?.hoursDedicated??'']);
     }
     const build=archivedGridBuilder20();
     if(!build)throw Error('ARCHIVED_GRID_BUILDER_UNAVAILABLE');
@@ -4509,11 +4859,12 @@ http.createServer(async(req,res)=>{
    res.end(JSON.stringify({...result,serverMs:Date.now()-started}));return;
   }
   if(req.method==='GET'&&['/api/v1/rotation','/api/v1/rotation-manager-20'].includes(u.pathname)){
-   const actor=await session(req,{firestoreRoster:modelCNativeCutover});
+   const nativeRotation=prodFirestoreOnly||modelCNativeCutover;
+   const actor=await session(req,{firestoreRoster:nativeRotation});
    if(!actor||!['manager','auditor'].includes(actor.role)){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
-   const firestoreHistory=modelCNativeCutover||rotationHistoryFirestoreReadEnabled;
+   const firestoreHistory=nativeRotation||rotationHistoryFirestoreReadEnabled;
    let tables;
-   if(modelCNativeCutover){
+   if(nativeRotation){
     tables=await operationalFirestoreBoundary.run('rotation-history',async()=>{
      const [scopes,auditors,history]=await Promise.all([
       readToolkitReference20('config_scopes'),readToolkitReference20('auditors'),rotationHistoryStore.read()
@@ -4528,8 +4879,8 @@ http.createServer(async(req,res)=>{
    }
    const personal=actor.role==='auditor';
    const includeTestData=runtime.isDev&&!personal&&u.searchParams.get('includeTestData')==='1';
-   const result=buildRotationManager20(...tables,{includeTestData});
-   result.historySource=firestoreHistory?'DEV_FIRESTORE':'SHEETS';
+   const result=buildRotationManager20(...tables,{includeTestData,allowLegacyScopePolicy:prodFirestoreOnly});
+   result.historySource=prodFirestoreOnly?'PROD_FIRESTORE':firestoreHistory?'DEV_FIRESTORE':'SHEETS';
    if(firestoreHistory)result.readOnly=true;
    if(personal){
     const uid=String(actor.auditorId||actor.uid||actor.id||'').trim();

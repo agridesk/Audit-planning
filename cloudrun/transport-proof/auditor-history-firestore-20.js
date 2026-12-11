@@ -50,8 +50,9 @@ export function prepareAuditorHistoryArchive20(rows,auditors,identityVersions){
  return {events,unresolved};
 }
 
-export function createAuditorHistoryFirestore20({projectId,getToken,fetchImpl=fetch}){
- if(projectId!=='audit-management-system-dev')throw Error('AUDITOR_HISTORY_DEV_REQUIRED');
+export function createAuditorHistoryFirestore20({projectId,getToken,fetchImpl=fetch,productionReadOnly=false}){
+ if(projectId!==(productionReadOnly?'audit-management-system-2-prod':'audit-management-system-dev'))
+  throw Error('AUDITOR_HISTORY_BINDING_INVALID');
  const root='projects/'+projectId+'/databases/(default)/documents';
  const url='https://firestore.googleapis.com/v1/'+root;
  async function request(path,body){
@@ -69,11 +70,13 @@ export function createAuditorHistoryFirestore20({projectId,getToken,fetchImpl=fe
   return docs;
  }
  async function read(auditorUid,roster){
-  const [legacy,updates,qualifications]=await Promise.all([
-   query(archive,'auditorUids','ARRAY_CONTAINS',auditorUid),
-   query('ams_reference_20_dev_change_log','entityUid','EQUAL',auditorUid),
-   query('ams_scope20_qualification_events_20_dev','auditorUid','EQUAL',auditorUid)
-  ]);
+  const [legacy,updates,qualifications]=productionReadOnly
+   ?[[],(await query('ams_reference_20_prod_change_log','entityUid','EQUAL',auditorUid)).filter(event=>event.table==='auditors'),[]]
+   :await Promise.all([
+    query(archive,'auditorUids','ARRAY_CONTAINS',auditorUid),
+    query('ams_reference_20_dev_change_log','entityUid','EQUAL',auditorUid),
+    query('ams_scope20_qualification_events_20_dev','auditorUid','EQUAL',auditorUid)
+   ]);
   const actors=new Map(roster.map(auditor=>[auditor.auditorId,auditor.displayName||auditor.email]));
   return [...legacy,...updates.map(event=>({timestamp:event.at,action:event.action||'PROFILE_EDIT',
    actor:actors.get(event.actorUid)||event.actorUid,changes:event.changes??[],trailId:event.id})),
@@ -94,5 +97,5 @@ export function createAuditorHistoryFirestore20({projectId,getToken,fetchImpl=fe
   if(writes.length)await request(':commit',{writes});
   return {imported:writes.length,existing:events.length-writes.length};
  }
- return {read,importArchive};
+ return productionReadOnly?{read}:{read,importArchive};
 }

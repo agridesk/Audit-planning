@@ -2,14 +2,25 @@ const clean=v=>String(v??'').trim();
 const norm=v=>clean(v).toLowerCase().replace(/[\s_-]+/g,'');
 const index=(h,...names)=>names.map(n=>h.findIndex(x=>norm(x)===norm(n))).find(i=>i>=0)??-1;
 const truth=v=>['true','yes','1','x'].includes(clean(v).toLowerCase());
-export function buildRotationManager20(scopes,auditors,log,{includeTestData=false}={}){
+export function buildRotationManager20(scopes,auditors,log,{includeTestData=false,allowLegacyScopePolicy=false}={}){
  const sh=scopes[0]||[],lh=log[0]||[],ah=auditors[0]||[];
  const slot=index(sh,'SlotKey'),code=index(sh,'ScopeCode'),name=index(sh,'DisplayName'),active=index(sh,'Active'),archived=index(sh,'Archived'),applies=index(sh,'Rotation_Applies'),max=index(sh,'Rotation_Normal_Maximum');
+ const legacyMax=allowLegacyScopePolicy&&applies<0&&max<0?index(sh,'Max number audits'):-1;
  const li={company:index(lh,'Company'),companyUid:index(lh,'Company_UID'),auditor:index(lh,'Auditor'),auditorUid:index(lh,'Auditor_UID'),status:index(lh,'Status'),year:index(lh,'Year'),completed:index(lh,'Date completed')};
  const ai={email:index(ah,'E-mail','Email'),uid:index(ah,'Auditor_UID'),name:index(ah,'Name')};
- if([slot,code,name,active,archived,applies,max,li.company,li.companyUid,li.auditorUid,li.status,li.year,ai.uid].some(x=>x<0))throw Error('ROTATION_MANAGER_SCHEMA_INCOMPLETE');
+ if([slot,code,name,active,archived,li.company,li.companyUid,li.auditorUid,li.status,li.year,ai.uid].some(x=>x<0)||
+   (legacyMax<0&&(applies<0||max<0)))throw Error('ROTATION_MANAGER_SCHEMA_INCOMPLETE');
  const configured=new Map(),columns=new Map();
- for(const r of scopes.slice(1)){const s=clean(r[slot]);if(!s)continue;if(!/^SCOPE_(?:0[1-9]|1[0-9]|20)$/.test(s)||configured.has(s))throw Error('ROTATION_MANAGER_SCOPE_INVALID');const enabled=truth(r[active])&&!truth(r[archived]);const applicable=truth(r[applies]);const n=Number(r[max]);if(enabled&&applicable&&(!Number.isSafeInteger(n)||n<1))throw Error('ROTATION_MANAGER_POLICY_INVALID');configured.set(s,{slot:s,scope:clean(r[name]),code:clean(r[code]),maximum:enabled&&applicable?n:null,active:enabled});}
+ for(const r of scopes.slice(1)){
+  const s=clean(r[slot]);
+  if(!s)continue;
+  if(!/^SCOPE_(?:0[1-9]|1[0-9]|20)$/.test(s)||configured.has(s))throw Error('ROTATION_MANAGER_SCOPE_INVALID');
+  const enabled=truth(r[active])&&!truth(r[archived]);
+  const n=Number(r[legacyMax>=0?legacyMax:max]);
+  const applicable=legacyMax>=0?Boolean(clean(r[legacyMax]))&&n!==0:truth(r[applies]);
+  if(enabled&&applicable&&(!Number.isSafeInteger(n)||n<1))throw Error('ROTATION_MANAGER_POLICY_INVALID');
+  configured.set(s,{slot:s,scope:clean(r[name]),code:clean(r[code]),maximum:enabled&&applicable?n:null,active:enabled});
+ }
  for(const [s,v] of configured){const i=index(lh,s);if(i>=0)columns.set(s,i);}
  const people=new Map();for(const r of auditors.slice(1)){const uid=clean(r[ai.uid]);if(uid)people.set(uid,{name:clean(r[ai.name])||(ai.email>=0?clean(r[ai.email]):'')||uid,email:ai.email>=0?clean(r[ai.email]):''});}
  const groups=new Map(),issues=[];const currentYear=new Date().getUTCFullYear();

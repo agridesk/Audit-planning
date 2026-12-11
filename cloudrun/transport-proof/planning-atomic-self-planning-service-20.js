@@ -1,7 +1,4 @@
-/** Issue #87: DEV-only canonical Self planning toggle.
- * One Firestore audit transaction + fenced projection of the toggle cell.
- * Existing legacy route remains unchanged whenever atomic authority is off.
- */
+/** Canonical Self planning toggle, with projection for legacy callers. */
 import {createHash} from 'node:crypto';
 const clean=x=>String(x??'').trim();
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -29,7 +26,7 @@ export function createAtomicSelfPlanningService20({store,gate,preflight,projecto
   if(prior){
    if(prior.auditId!==auditId||prior.actorId!==actorId)throw Error('SELF_PLANNING_ATOMIC_REPLAY_IDENTITY_CONFLICT');
    if(prior.state==='PROJECTED')return {success:true,auditId,allowSelfPlanning:body.allowSelfPlanning,
-    idempotent:true,authority:'FIRESTORE',projection:'PROJECTED'};
+    idempotent:true,sourceRevision:body.expectedRevision,authority:'FIRESTORE',projection:'PROJECTED'};
    throw Error('SELF_PLANNING_ATOMIC_RECOVERY_REQUIRED');
   }
   const started=Date.now(),timings={};

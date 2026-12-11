@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {companyScopeEffectiveDay20,resolveCompanyScopeHours20} from './company-scope-hours-resolver-20.js';
 import {companyFirstCertificationDate20} from './company-management-readmodel-20.js';
+import {companyScopeAuditReferenceHeaders20} from './company-scope-audit-destination-20.js';
 
 const clean=value=>String(value??'').trim();
 const yes=value=>['YES','TRUE','1'].includes(clean(value).toUpperCase());
@@ -96,11 +97,13 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
       !/^\d{4}-\d{2}-\d{2}$/.test(windowFrom)||!/^\d{4}-\d{2}-\d{2}$/.test(windowThrough)||windowFrom>windowThrough)
     throw error('SCOPE_AUDIT_DESTINATION_REQUIRED',400);
    const customHours=clean(body.customHours).replace(',','.');
+   const requestedBodyId=clean(body.certificationBodyId);
    if(customHours&&(!/^\d+(?:\.\d{1,2})?$/.test(customHours)||Number(customHours)<0.25||
       Number(customHours)>200||!Number.isInteger(Number(customHours)*4)))
     throw error('INVALID_COMPANY_HOURS',400);
    const operationId=createHash('sha256').update(JSON.stringify([
-    'COMPANY_SCOPE_AUDIT',actor.auditorId,companyUid,scopeCode,destination,sourceAuditId,windowFrom,windowThrough,...(customHours?[Number(customHours)]:[])
+    'COMPANY_SCOPE_AUDIT',actor.auditorId,companyUid,scopeCode,destination,sourceAuditId,windowFrom,windowThrough,
+    ...(customHours?[Number(customHours)]:[]),...(requestedBodyId?[requestedBodyId]:[])
    ])).digest('hex');
    const auditId=destination==='EXISTING'?sourceAuditId:'VIS-CS-'+operationId.slice(0,24);
    const prior=await planning.readOutbox(operationId);
@@ -112,13 +115,22 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
     read('certification_bodies'),read('scope_versions'),read('company_scope_hours'),sourceAuditId?planning.readAudit(sourceAuditId):null
    ]);
    if(sourceAuditId&&!source)throw error('SCOPE_AUDIT_POLICY_UNVERIFIED');
-   const bodyId=clean(field(scopes,scope,'Certification_Body_ID'));
-   if(!bodyId||find(bodies,{Certification_Body_ID:bodyId}).filter(row=>yes(field(bodies,row,'Active'))).length!==1)
-    throw error('COMPANY_SCOPE_CB_NOT_ACTIVE');
    const [existing,...duplicates]=relationFor(scopeCode);
    if(duplicates.length||existing&&!yes(field(relations,existing,'Active')))throw error('COMPANY_SCOPE_RELATION_UNVERIFIED');
+   const registeredBodyId=existing?clean(field(relations,existing,'Certification_Body_ID')):'';
+   const configuredBodyId=registeredBodyId||clean(field(scopes,scope,'Certification_Body_ID'));
+   if(configuredBodyId&&requestedBodyId&&configuredBodyId!==requestedBodyId)
+    throw error('Choose the certification body registered for this company scope.');
+   const bodyId=configuredBodyId||requestedBodyId;
+   if(!bodyId)throw error('Select a certification body for this audit.',400);
+   if(find(bodies,{Certification_Body_ID:bodyId}).filter(row=>yes(field(bodies,row,'Active'))).length!==1)
+    throw error('The selected certification body is unavailable.');
    const key='CS_'+createHash('sha256').update(JSON.stringify([companyUid,scopeCode])).digest('hex').slice(0,32);
-   const newRelation=created(relations,key,{Company_Scope_ID:key,Company_UID:companyUid,ScopeCode:scopeCode,
+   const relationHeaders=companyScopeAuditReferenceHeaders20(relations.headers);
+   const widenRelation=relationHeaders!==relations.headers;
+   if(widenRelation&&relations.rows.length)throw error('COMPANY_SCOPE_RELATION_SCHEMA_UNVERIFIED');
+   const relationTable={...relations,headers:relationHeaders};
+   const newRelation=created(relationTable,key,{Company_Scope_ID:key,Company_UID:companyUid,ScopeCode:scopeCode,
     Certification_Body_ID:bodyId,Active:'YES',Lifecycle_Type:'CERTIFICATE_RECURRING',
     Created_At:windowFrom,Updated_At:windowFrom});
    const relation=existing?{create:false,row:existing}:newRelation;
@@ -141,7 +153,7 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
     companyOverrides.push(entry);
    }
    const resolved=resolveCompanyScopeHours20({companyId:companyUid,scopeCode,effectiveDate:windowFrom,
-    companyScopes:records({...relations,rows:[relation.row]}),overrides:companyOverrides,scopeVersions});
+    companyScopes:records({...relationTable,rows:[relation.row]}),overrides:companyOverrides,scopeVersions});
    const policy=await validateDestination({companyUid,scopeCode,destination,source,windowFrom,windowThrough});
    if(!policy)throw error('SCOPE_AUDIT_POLICY_UNVERIFIED');
    const recurring=yes(field(scopes,scope,'Recurring'));
@@ -156,7 +168,7 @@ export function createCompanyScopeFirestore20(store,{planning,validateDestinatio
     windowFrom,windowThrough,formalHours,
     referenceVersions:[companies,relations,scopes,bodies,versions,overrides].map(({table,meta})=>({table,updateTime:meta.updateTime})),
     obligation:{...policy,companyUid,scopeCode,formalHours,scopeVersionId:resolved.scopeVersionId,
-     companyScopeId:clean(field(relations,relation.row,'Company_Scope_ID')),certificationBodyId:bodyId,
+     companyScopeId:clean(field(relationTable,relation.row,'Company_Scope_ID')),certificationBodyId:bodyId,
      cycleKey,baseExpiry:'',effectiveExpiry:'',expirySource:recurring?'CERTIFICATE_PENDING':'',
      formalHoursSource:resolved.source,...(resolved.overrideId?{hoursOverrideId:resolved.overrideId}:{}),windowFrom,windowTo:windowThrough,triggerSource:'COMPANY_SCOPE'}
    });

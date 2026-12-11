@@ -33,6 +33,7 @@ export const REFERENCE_TABLES_20=Object.freeze({
  config_scopes:Object.freeze({sheet:'Config_Scopes',range:'Config_Scopes!A1:AZ128',maxRows:128,keyHeaders:['SlotKey','Slot key','Slot']})
 });
 const META='ams_reference_20_dev_meta';
+const prodNotificationTables=new Set(['notification_config','notification_rules','notification_templates','certification_bodies']);
 const rowsCollection=table=>'ams_reference_20_dev_'+table;
 const norm=x=>String(x??'').trim().toLowerCase().replace(/[\s_-]+/g,'');
 const cellString=x=>x===undefined||x===null?'':String(x);
@@ -113,11 +114,14 @@ export function compareReferenceMatrix20(sheetValues,firestoreMatrix){
  return {sheetRows:a.length,firestoreRows:b.length,differing,equal:differing===0};
 }
 
-export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',productionReadOnly=false}={}){
+export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',productionReadOnly=false,productionNotificationAdmin=false,productionCompanyImport=false,productionCompanyManagement=false,productionScopeAppearance=false,productionScopeManagement=false,productionStaffProfile=false}={}){
+ const modes=[productionReadOnly,productionNotificationAdmin,productionCompanyImport,productionCompanyManagement,productionScopeAppearance,productionScopeManagement,productionStaffProfile];
+ const production=modes.some(Boolean);
+ if(modes.filter(Boolean).length>1)throw Error('REFERENCE_PROD_FIRESTORE_MODE_CONFLICT');
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||'')||typeof getToken!=='function')throw Error('REFERENCE_FIRESTORE_CONFIG_INVALID');
- if(productionReadOnly&&(projectId!=='audit-management-system-2-prod'||databaseId!=='(default)'))throw Error('REFERENCE_PROD_FIRESTORE_BINDING_INVALID');
- const metaCollection=productionReadOnly?'ams_reference_20_prod_meta':META;
- const tableCollection=productionReadOnly?table=>'ams_reference_20_prod_'+table:rowsCollection;
+ if(production&&(projectId!=='audit-management-system-2-prod'||!['(default)','ams-release-check'].includes(databaseId)||productionNotificationAdmin&&databaseId!=='(default)'))throw Error('REFERENCE_PROD_FIRESTORE_BINDING_INVALID');
+ const metaCollection=production?'ams_reference_20_prod_meta':META;
+ const tableCollection=production?table=>'ams_reference_20_prod_'+table:rowsCollection;
  const root='projects/'+projectId+'/databases/'+databaseId+'/documents';
  const base='https://firestore.googleapis.com/v1/'+root.split('/').map(encodeURIComponent).join('/');
  const metaUrl=table=>{tableDef(table);return base+'/'+metaCollection+'/'+encodeURIComponent(table);};
@@ -177,13 +181,74 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
  }
  /** Atomic multi-table change: row puts/deletes plus a meta revision bump per table, each guarded
   * by that table's meta updateTime. Precondition failures surface as REFERENCE_FIRESTORE_CONFLICT. */
- async function commitChanges(changes,{auditEvent,readPreconditions=[],qualificationProvision=[]}={}){
+ async function commitChanges(changes,{auditEvent,readPreconditions=[],qualificationProvision=[],staffEmailGuard=null}={}){
   if(!Array.isArray(changes)||!changes.length)throw Error('REFERENCE_FIRESTORE_CHANGES_REQUIRED');
+  if(productionNotificationAdmin&&(changes.length!==1||!auditEvent||readPreconditions.length||qualificationProvision.length||
+   changes.some(c=>!prodNotificationTables.has(c.table)||c.writer!=='CLOUD_RUN_NOTIFICATION_ADMIN'||c.meta?.stale||
+    c.deletes?.length||c.puts?.length!==1||c.puts[0].create)))throw Error('REFERENCE_PROD_NOTIFICATION_WRITE_FORBIDDEN');
+  if(productionCompanyImport&&(changes.length!==1||auditEvent?.action!=='IMPORT_COMPANIES_AND_LOCATIONS'||
+   readPreconditions.length||qualificationProvision.length||changes.some(c=>c.table!=='companies'||
+    c.writer!=='CLOUD_RUN_COMPANY_IMPORT'||c.meta?.stale||c.deletes?.length||!c.puts?.length||
+    c.puts.some(p=>p.create!==false))))throw Error('REFERENCE_PROD_COMPANY_IMPORT_WRITE_FORBIDDEN');
+  if(productionCompanyManagement){
+   const [change]=changes;
+   const [put]=change.puts??[];
+   const create=change.writer==='COMPANY_CREATE';
+   if(changes.length!==1||change.table!=='companies'||change.meta?.stale||change.deletes?.length||
+      change.puts?.length!==1||put.create!==create||readPreconditions.length||qualificationProvision.length||
+      auditEvent?.entityUid!==put.row.key||change.rowCount!==change.meta.rowCount+Number(create)||
+      (create?auditEvent?.action!=='COMPANY_CREATE':change.writer!=='MANAGER_PROFILE'||auditEvent?.table!=='companies'))
+    throw Error('REFERENCE_PROD_COMPANY_MANAGEMENT_WRITE_FORBIDDEN');
+  }
+  if(productionScopeAppearance){
+   const [change]=changes;
+   const [put]=change.puts??[];
+   if(changes.length!==1||auditEvent?.action!=='SCOPE_COSMETIC_CHANGE'||
+      change.table!=='config_scopes'||change.writer!=='CLOUD_RUN_SCOPES'||change.meta?.stale||
+      change.deletes?.length||change.puts?.length!==1||put.create||
+      change.rowCount!==change.meta.rowCount||qualificationProvision.length||
+      readPreconditions.length!==1||readPreconditions[0].table!=='auditors')
+    throw Error('REFERENCE_PROD_SCOPE_APPEARANCE_WRITE_FORBIDDEN');
+  }
+  if(productionScopeManagement){
+   const [config,versions]=changes;
+   const action=auditEvent?.action;
+   const actions=['SCOPE_CREATED_INACTIVE','SCOPE_COSMETIC_CHANGE','SCOPE_POLICY_CHANGE',
+    'SCOPE_CB_REASSIGNED_UNUSED','OFFICIAL_SCHEME_VERSION_CHANGED','SCOPE_HOURS_VERSION'];
+   const create=action==='SCOPE_CREATED_INACTIVE';
+   if(!actions.includes(action)||config?.table!=='config_scopes'||config.puts?.length!==1||
+      Boolean(config.puts[0].create)!==create||config.rowCount!==config.meta?.rowCount+Number(create)||
+      changes.length!==(action==='SCOPE_HOURS_VERSION'?2:1)||qualificationProvision.length||staffEmailGuard||
+      !readPreconditions.some(item=>item.table==='auditors')||
+      changes.some(change=>change.writer!=='CLOUD_RUN_SCOPES'||change.meta?.stale||change.deletes?.length))
+    throw Error('REFERENCE_PROD_SCOPE_WRITE_FORBIDDEN');
+   if(versions&&(versions.table!=='scope_versions'||versions.rowCount!==versions.meta?.rowCount+1||
+      ![1,2].includes(versions.puts?.length)||versions.puts.filter(put=>put.create).length!==1))
+    throw Error('REFERENCE_PROD_SCOPE_VERSION_WRITE_FORBIDDEN');
+  }
+  if(productionStaffProfile){
+   const [change]=changes;
+   const [put]=change.puts??[];
+   const permitted=new Set(['Area','Default time zone','Blocked weekdays','Default departure from','Mobile telephone']);
+   if(changes.length!==1||change.table!=='auditors'||change.writer!=='MANAGER_PROFILE'||
+      change.meta?.stale||change.deletes?.length||change.puts?.length!==1||put.create!==false||
+      change.rowCount!==change.meta.rowCount||auditEvent?.table!=='auditors'||
+      auditEvent?.entityUid!==put.row.key||!auditEvent?.changes?.length||
+      auditEvent.changes.some(diff=>!permitted.has(diff.field))||
+      readPreconditions.length||qualificationProvision.length||staffEmailGuard)
+    throw Error('REFERENCE_PROD_STAFF_PROFILE_WRITE_FORBIDDEN');
+  }
+  if(staffEmailGuard){
+   const prefix='projects/'+projectId+'/databases/(default)/documents/ams_observers_20/';
+   if(production||projectId!=='audit-management-system-dev'||!changes.some(change=>change.table==='auditors')||
+      !staffEmailGuard.verify?.startsWith(prefix)||!/^[a-f0-9]{64}$/.test(staffEmailGuard.verify.slice(prefix.length))||
+      staffEmailGuard.currentDocument?.exists!==false)throw Error('STAFF_EMAIL_GUARD_INVALID');
+  }
   const writes=[],metaAt=[];
   for(const c of changes){
    tableDef(c.table);
    if(!c.meta?.updateTime||!Number.isSafeInteger(c.meta.revision))throw Error('REFERENCE_FIRESTORE_META_PRECONDITION_REQUIRED');
-   const collection=rowsCollection(c.table);
+   const collection=tableCollection(c.table);
    for(const p of c.puts||[]){
     if(!validKey(p.row?.key))throw Error('REFERENCE_FIRESTORE_KEY_INVALID');
     writes.push({update:{name:writeName(collection,p.row.key),fields:{payload:encode({key:p.row.key,rowIndex:p.row.rowIndex,cells:p.row.cells})}},currentDocument:{exists:!p.create}});
@@ -191,14 +256,15 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
    for(const key of c.deletes||[])writes.push({delete:writeName(collection,key),currentDocument:{exists:true}});
    const {updateTime,stale,staleReason,...meta}=c.meta;
    metaAt.push(writes.length);
-   writes.push({update:{name:writeName(META,c.table),fields:{payload:encode({...meta,headers:c.headers,rowCount:c.rowCount,revision:meta.revision+1,lastWriter:String(c.writer||'UNKNOWN')})}},currentDocument:{updateTime}});
+   writes.push({update:{name:writeName(metaCollection,c.table),fields:{payload:encode({...meta,headers:c.headers,rowCount:c.rowCount,revision:meta.revision+1,lastWriter:String(c.writer||'UNKNOWN')})}},currentDocument:{updateTime}});
   }
   for(const {table,meta} of readPreconditions){
    tableDef(table);
    if(!meta?.updateTime||changes.some(change=>change.table===table))
     throw Error('REFERENCE_FIRESTORE_META_PRECONDITION_REQUIRED');
-   writes.push({verify:writeName(META,table),currentDocument:{updateTime:meta.updateTime}});
+   writes.push({verify:writeName(metaCollection,table),currentDocument:{updateTime:meta.updateTime}});
   }
+  if(staffEmailGuard)writes.push(staffEmailGuard);
   if(qualificationProvision.length){
    const prefix='projects/'+projectId+'/databases/(default)/documents/ams_scope20_auditor_qualifications_20_dev/';
    if(qualificationProvision.length!==2||!changes.some(change=>change.table==='auditors')||
@@ -209,7 +275,7 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
   if(auditEvent){
    if(!validKey(auditEvent.id)||!validKey(auditEvent.actorUid)||!validKey(auditEvent.entityUid))
     throw Error('REFERENCE_FIRESTORE_AUDIT_EVENT_INVALID');
-   writes.push({update:{name:writeName('ams_reference_20_dev_change_log',auditEvent.id),
+   writes.push({update:{name:writeName(production?'ams_reference_20_prod_change_log':'ams_reference_20_dev_change_log',auditEvent.id),
     fields:{payload:encode(auditEvent)}},currentDocument:{exists:false}});
   }
   const r=await request(base+':commit','POST',{writes});
@@ -227,6 +293,7 @@ export function createReferenceTablesFirestoreStore20({projectId,getToken,fetchI
   const r=await request(u,'PATCH',{fields:{payload:{mapValue:{fields:{stale:{booleanValue:true},staleReason:{stringValue:String(reason||'UNKNOWN').slice(0,80)}}}}}});
   if(!r.ok)throw Error('REFERENCE_FIRESTORE_STALE_MARK_'+r.status);
  }
+ if(productionNotificationAdmin||productionCompanyImport||productionCompanyManagement||productionScopeAppearance||productionScopeManagement||productionStaffProfile)return Object.freeze({readMeta,readTable,commitChanges});
  return Object.freeze(productionReadOnly?{readMeta,readTable}:{readMeta,readTable,backfillTable,commitChanges,markStale});
 }
 

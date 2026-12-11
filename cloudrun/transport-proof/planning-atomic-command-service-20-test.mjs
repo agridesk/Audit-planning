@@ -63,7 +63,7 @@ let routeResponse,routeStatus;
 const dispatchedOperationIds=[];
 const req={method:'POST',headers:{cookie:'test-session'},async *[Symbol.asyncIterator](){yield JSON.stringify(body);}};
 await runInNewContext('(async()=>{'+source.slice(routeStart,routeEnd)+'})()',{
- req,u:{pathname:'/api/v1/planning/commit-handoff'},planningAtomicCommands:service,
+ req,u:{pathname:'/api/v1/planning/commit-handoff'},planningAtomicCommands:service,runtime:{isDev:true},
  session:async()=>actor,planningCache:{invalidate(){}},
  dispatchAtomicOutbox(operationId){dispatchedOperationIds.push(operationId);return new Promise(()=>{});},
  res:{writeHead(status){routeStatus=status;},end(raw){routeResponse=JSON.parse(raw);}}

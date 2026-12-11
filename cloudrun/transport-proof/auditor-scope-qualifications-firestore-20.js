@@ -136,10 +136,12 @@ export function prepareAuditorQualificationFirestoreMigration20({auditors,catalo
  };
 }
 
-export function createAuditorScopeQualificationsFirestore20({projectId,getToken,fetchImpl=fetch}={}){
- if(projectId!==DEV_PROJECT||typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('QUALIFICATION_FIRESTORE_DEV_CONFIGURATION_REQUIRED');
+export function createAuditorScopeQualificationsFirestore20({projectId,getToken,fetchImpl=fetch,productionReadOnly=false}={}){
+ const expectedProject=productionReadOnly?'audit-management-system-2-prod':DEV_PROJECT;
+ if(projectId!==expectedProject||typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('QUALIFICATION_FIRESTORE_DEV_CONFIGURATION_REQUIRED');
  const documentsBase=`https://firestore.googleapis.com/v1/projects/${enc(projectId)}/databases/(default)/documents`;
- const base=`${documentsBase}/${COLLECTION}`;
+ const collection=productionReadOnly?'ams_scope20_auditor_qualifications_20_prod':COLLECTION;
+ const base=`${documentsBase}/${collection}`;
  async function request(url,init={}){
   const token=await getToken();
   if(!token)throw Error('QUALIFICATION_FIRESTORE_AUTH_REQUIRED');
@@ -422,5 +424,6 @@ export function createAuditorScopeQualificationsFirestore20({projectId,getToken,
    throw Error('QUALIFICATION_FIRESTORE_EVENT_ACK_UNCONFIRMED_RECONCILE');
   return{acknowledged:true,unchanged:false};
  }
+ if(productionReadOnly)return Object.freeze({readSnapshot});
  return Object.freeze({readSnapshot,previewSnapshot,applySnapshot,prepareEmptyAuditor,editQualification,readEditEvent,listEditEvents,acknowledgeEditEvent});
 }

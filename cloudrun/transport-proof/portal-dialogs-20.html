@@ -1,0 +1,78 @@
+<style>
+.ams-portal-ownership{padding:10px 18px;font:12px/1.5 system-ui,sans-serif;color:#475569;border-top:1px solid #e2e8f0}
+.ams-portal-ownership p{margin:0 0 4px;color:inherit}.ams-portal-ownership summary{cursor:pointer}
+.ams-portal-ownership details p{max-width:70ch;margin:5px 0}
+.ams-dialog,.company-create-dialog{width:min(510px,calc(100% - 32px));box-sizing:border-box;max-height:calc(100% - 32px);border:1px solid #cbd5e1;border-radius:12px;padding:22px;background:#fff;color:#0f172a;box-shadow:0 18px 45px #0f172a30;font:14px/1.5 system-ui,sans-serif}
+.ams-dialog::backdrop,.company-create-dialog::backdrop{background:#0f172a66}
+.ams-dialog h2{margin:0 0 8px;font-size:19px}.ams-dialog p{margin:0 0 14px;white-space:pre-line;overflow-wrap:anywhere}
+.ams-dialog label{display:grid;gap:6px;margin:0 0 14px;font-weight:600}
+.ams-dialog textarea{width:100%;box-sizing:border-box;font:inherit;border:1px solid #bccbdb;border-radius:6px;padding:8px;resize:vertical;font-weight:400}
+.ams-dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+.ams-dialog-actions button{margin:0;padding:7px 12px;font:inherit;border:1px solid #b9c9dc;border-radius:6px;background:#f4f8fc;color:#16395f;cursor:pointer}
+.ams-dialog-actions .primary{background:#2563eb;border-color:#2563eb;color:#fff}
+.ams-dialog[data-tone=warning] .primary{background:#9a500b;border-color:#9a500b}
+.ams-dialog[data-tone=danger] .primary{background:#b91c1c;border-color:#b91c1c}
+.ams-dialog-notice{display:block;color:#17633d;font-weight:600}.ams-dialog-notice[hidden]{display:none}
+.ams-map-preferences{padding:14px;color:#475569}
+.ams-map-preferences .ams-dialog-actions,.ams-portal-ownership .ams-dialog-actions{justify-content:flex-start;flex-wrap:wrap}
+</style>
+<script>
+(function(){
+ const key='ams20_google_maps_choice';
+ let choice;
+ try{choice=sessionStorage.getItem(key);}catch{}
+ window.AmsMapPreference20=Object.freeze({
+  allowed:()=>choice==='allow',
+  declined:()=>choice==='decline',
+  set(allowed){
+   choice=allowed?'allow':'decline';
+   try{sessionStorage.setItem(key,choice);}catch{}
+  }
+ });
+ document.addEventListener('click',event=>{
+  const button=event.target.closest('button[data-ams-maps]');
+  if(!button)return;
+  window.AmsMapPreference20.set(button.dataset.amsMaps==='allow');
+  // Reload removes the current map and any Google script already loaded.
+  location.reload();
+ });
+})();
+
+window.AmsDialogs20=Object.freeze({
+ open({title,message,confirmLabel='Confirm',tone='primary',inputLabel}){
+  return new Promise(resolve=>{
+   const dialog=document.createElement('dialog'),form=document.createElement('form');
+   const heading=document.createElement('h2'),description=document.createElement('p');
+   const actions=document.createElement('div'),cancel=document.createElement('button'),confirm=document.createElement('button');
+   dialog.className='ams-dialog';dialog.dataset.tone=tone;dialog.setAttribute('aria-label',title);
+   heading.textContent=title;description.textContent=message;
+   form.method='dialog';form.append(heading);if(message)form.append(description);
+   let input;
+   if(inputLabel){
+    const label=document.createElement('label');
+    input=document.createElement('textarea');input.required=true;input.maxLength=4000;input.rows=4;
+    label.textContent=inputLabel;label.append(input);form.append(label);
+   }
+   cancel.type='button';cancel.textContent='Cancel';cancel.addEventListener('click',()=>dialog.close());
+   confirm.type='submit';confirm.className='primary';confirm.textContent=confirmLabel;confirm.value='confirmed';
+   actions.className='ams-dialog-actions';actions.append(cancel,confirm);form.append(actions);
+   form.addEventListener('submit',event=>{
+    if(input&&!input.value.trim()){event.preventDefault();input.setCustomValidity('Enter a reason.');input.reportValidity();}
+   });
+   input?.addEventListener('input',()=>input.setCustomValidity(''));
+   (input||cancel).autofocus=true;
+   dialog.append(form);document.body.append(dialog);
+   dialog.addEventListener('close',()=>{
+    const result=dialog.returnValue==='confirmed'?(input?input.value.trim():true):null;
+    dialog.remove();resolve(result);
+   },{once:true});
+   dialog.showModal();
+  });
+ },
+ saved(node,message){
+  node.classList.add('ams-dialog-notice');
+  node.textContent=message;
+ },
+ clear(node){node.classList.remove('ams-dialog-notice');}
+});
+</script>

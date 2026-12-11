@@ -8,10 +8,12 @@ const id=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!
 const copy=x=>structuredClone(x);
 function encode(v){if(v===null)return{nullValue:null};if(typeof v==='string')return{stringValue:v};if(typeof v==='boolean')return{booleanValue:v};if(typeof v==='number'&&Number.isSafeInteger(v))return{integerValue:String(v)};if(Array.isArray(v))return{arrayValue:{values:v.map(encode)}};if(v&&typeof v==='object')return{mapValue:{fields:Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).map(([k,x])=>[k,encode(x)]))}};throw Error('EXT_FIRESTORE_VALUE_INVALID')}
 function decode(v){if('nullValue'in v)return null;if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v&&Number.isFinite(v.doubleValue))return v.doubleValue;if('arrayValue'in v)return(v.arrayValue.values||[]).map(decode);if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decode(x)]));throw Error('EXT_FIRESTORE_VALUE_CORRUPT')}
-export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_scope_extension_20_dev',migrationVerified=false,writerFenceVerified=false,singlePilotAuditId=''}={}){
+export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_scope_extension_20_dev',migrationVerified=false,writerFenceVerified=false,singlePilotAuditId='',productionReadOnly=false}={}){
  const scopedPilot=projectId==='audit-management-system-dev'&&/^AUD_DEV_GAP_PILOT_[A-Z0-9_]+$/.test(singlePilotAuditId);
- if(!scopedPilot&&(migrationVerified!==true||writerFenceVerified!==true))throw Error('EXT_FIRESTORE_CUTOVER_UNVERIFIED');
- if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_scope_extension_20_dev'||typeof getToken!=='function')throw Error('EXT_FIRESTORE_DEV_ONLY');
+ if(!productionReadOnly&&!scopedPilot&&(migrationVerified!==true||writerFenceVerified!==true))throw Error('EXT_FIRESTORE_CUTOVER_UNVERIFIED');
+ const expectedProject=productionReadOnly?'audit-management-system-2-prod':'audit-management-system-dev';
+ const expectedPrefix=productionReadOnly?'ams_scope_extension_20_prod':'ams_scope_extension_20_dev';
+ if(projectId!==expectedProject||databaseId!=='(default)'||prefix!==expectedPrefix||typeof getToken!=='function')throw Error('EXT_FIRESTORE_DEV_ONLY');
  const base='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
  const documentName=(kind,key)=>{if(!['obligation','event','outbox','auditcontext'].includes(kind)||!id(key))throw Error('EXT_FIRESTORE_DOCUMENT_ID_INVALID');return 'projects/'+projectId+'/databases/'+databaseId+'/documents/'+prefix+'_'+kind+'/'+encodeURIComponent(key)};
  const doc=(kind,key)=>'https://firestore.googleapis.com/v1/'+documentName(kind,key);
@@ -168,6 +170,9 @@ export function createScopeExtensionFirestoreStore20({projectId,getToken,fetchIm
   return [{values:obligationRows},{values:linkRows}];
  }
  if(scopedPilot)return Object.freeze({readAuditContext});
+ if(productionReadOnly)return Object.freeze({readAuditContext,readGridObligationValues,
+  readScopeObligations:code=>readLinkedObligations('scopeCode',code,2000),
+  readCompanyObligations:uid=>readLinkedObligations('companyUid',uid,200)});
  return Object.freeze({runAtomic,readAuditContext,
   readCompanyObligations:uid=>readLinkedObligations('companyUid',uid,200),
   readScopeObligations:code=>readLinkedObligations('scopeCode',code,2000),

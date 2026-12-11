@@ -11,7 +11,7 @@ const mockFetch=async(url,init={})=>{
   if(init.method==='POST'){const key=new URL(url).searchParams.get('documentId');if(table.has(key))return {status:409,ok:false};table.set(key,JSON.parse(init.body));return {status:200,ok:true};}
   return table.has(id)?{status:200,ok:true}:{status:404,ok:false};
 };
-assert.throws(()=>createSessionRevocationStore({projectId:'prod',getAccessToken:async()=>''}),/DEV_CONFIGURATION/);
+assert.throws(()=>createSessionRevocationStore({projectId:'prod',getAccessToken:async()=>''}),/AUTH_REVOCATION_CONFIGURATION_REQUIRED/);
 const store=createSessionRevocationStore({projectId:'audit-management-system-dev',getAccessToken:async()=>'dev-token',fetchImpl:mockFetch});
 assert.equal(await store.isRevoked('test-session-token'),false);
 assert.deepEqual(await store.revoke('test-session-token',Math.floor(Date.now()/1000)+7200),{ok:true,alreadyRevoked:false});
@@ -19,6 +19,15 @@ assert.equal(await store.isRevoked('test-session-token'),true);
 assert.equal(await store.isRevoked('another-session'),false);
 assert.deepEqual(await store.revoke('test-session-token',Math.floor(Date.now()/1000)+7200),{ok:true,alreadyRevoked:true});
 assert.ok(calls>=5);
+const prod=createSessionRevocationStore({
+  projectId:'audit-management-system-2-prod',getAccessToken:async()=>'prod-token',
+  fetchImpl:async(url,init)=>{
+    assert.match(url,/\/audit-management-system-2-prod\/databases\/\(default\)\/documents\/ams_auth_revocations_prod/);
+    assert.equal(init.headers.authorization,'Bearer prod-token');
+    return {status:200,ok:true};
+  }
+});
+assert.equal((await prod.revoke('prod-token',Math.floor(Date.now()/1000)+7200)).ok,true);
 assert.match(server4,/if\(await store\.isRevoked\(cookieMap\(req\)\[SESSION_COOKIE\]\)\)return null/);
 assert.match(server5,/await cloudRevocationStore\(\)\.revoke\(token,exp\)/);
 assert.match(server5,/AUTH_REVOCATION_UNAVAILABLE/);

@@ -1,4 +1,10 @@
 const clean=x=>String(x??'').trim();
+export function hasVerifiedProductionEcasOrder20(snapshot){
+ const {clientAttribution,importOrder}=snapshot??{};
+ if([clientAttribution,importOrder].some(entry=>entry?.clientCode&&entry.clientCode!=='ECAS'))return false;
+ return importOrder?.clientCode==='ECAS'&&Boolean(clean(importOrder.externalOrderId))||
+  clientAttribution?.clientCode==='ECAS'&&clientAttribution.source==='OWNER_CONFIRMED_PROD_1_0_CUTOVER';
+}
 export function ecasProvisionedScopes20(headers,rows,requested){
  const code=headers.indexOf('ScopeCode'),provider=headers.indexOf('Provisioning source');
  if(code<0||provider<0)return [];

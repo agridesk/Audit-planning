@@ -1,0 +1,26 @@
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --label
+      - org.opencontainers.image.revision=${_GIT_SHA}
+      - --tag
+      - ${_REPOSITORY}/ams-portal:${_GIT_SHA}
+      - ./transport-proof
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --label
+      - org.opencontainers.image.revision=${_GIT_SHA}
+      - --file
+      - staff-notification-worker/Dockerfile
+      - --tag
+      - ${_REPOSITORY}/ams-staff-notification-worker:${_GIT_SHA}
+      - .
+
+images:
+  - ${_REPOSITORY}/ams-portal:${_GIT_SHA}
+  - ${_REPOSITORY}/ams-staff-notification-worker:${_GIT_SHA}

@@ -4,6 +4,7 @@ function ineligibleReason(audit, today) {
  if (!audit || audit.removed || audit.snapshot?.identityRetired) return 'AUDIT_MISSING';
  if (audit.pendingOperationId) return 'AUDIT_PENDING_WRITE';
  if (audit.snapshot?.status !== 'Accepted') return 'AUDIT_NOT_ACCEPTED';
+ if (['AWAITING_ACCEPTANCE','ECAS_PENDING'].includes(audit.snapshot.readyAdjustment?.state)) return 'SWAP_DATE_ADJUSTMENT_ALREADY_PENDING';
  if (!audit.auditorId || !audit.blocks?.length) return 'AUDIT_SCHEDULE_MISSING';
  if (audit.blocks.some(block => block.date < today)) return 'AUDIT_SCHEDULE_IN_PAST';
  if (!audit.claimIds?.length) return 'AUDIT_RESERVATIONS_MISSING';

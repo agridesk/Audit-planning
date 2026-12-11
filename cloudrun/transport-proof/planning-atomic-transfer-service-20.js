@@ -9,7 +9,7 @@ import {prepareNativeManagerCancel20} from './planning-model-c-native-cancel-20.
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const txt=x=>String(x??'').trim();
 
-export function createNativePlanningTransfer20({store,gate,readCandidates,availabilityService,hardGate}){
+export function createNativePlanningTransfer20({store,gate,readCandidates,availabilityService,hardGate,keepBookingOnly=false}){
  const reject=code=>Object.assign(Error(code),{writeOutcome:'NOT_COMMITTED'});
  return {async commit({actor,body}){
   const auditId=txt(body?.auditId),actorId=txt(actor?.auditorId);
@@ -20,6 +20,7 @@ export function createNativePlanningTransfer20({store,gate,readCandidates,availa
      !revision||!reason||reason.length>500||externalReason.length>1500)throw reject('TRANSFER_ATOMIC_REQUEST_FORBIDDEN');
   if(body.bookingMode!==undefined&&!['KEEP','REPLAN'].includes(body.bookingMode))throw reject('TRANSFER_BOOKING_MODE_INVALID');
   const keepBooking=body.bookingMode==='KEEP';
+  if(keepBookingOnly&&!keepBooking)throw reject('TRANSFER_BOOKING_KEEP_REQUIRED');
   const operationId=sha(['NATIVE_TRANSFER',auditId,actorId,fromUid,toUid,revision,reason,...(keepBooking?['KEEP']:[]),
    ...(keepBooking&&externalReason?[externalReason]:[])]);
   const result={ok:true,success:true,auditId,operationId,status:keepBooking?'Approved':'Pending Planning',toUid,

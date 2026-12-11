@@ -1,17 +1,17 @@
 import {createHash} from 'node:crypto';
 import {directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
-import {ecasProvisionedScopes20} from './ecas-lifecycle-notification-intent-20.mjs';
+import {ecasProvisionedScopes20,hasVerifiedProductionEcasOrder20} from './ecas-lifecycle-notification-intent-20.mjs';
 
 const clean=value=>String(value??'').trim();
 const actionable=new Set(['Pending Planning','Pending Approval','Approved','Accepted']);
-const failure=code=>Error('MODEL_C_NATIVE_REJECT_'+code);
+const failure=code=>Object.assign(Error('MODEL_C_NATIVE_REJECT_'+code),{writeOutcome:'NOT_COMMITTED'});
 const column=(headers,key)=>{
  const i=headers?.indexOf(key)??-1;
  if(i<0||headers.lastIndexOf(key)!==i)throw failure('SCHEMA');
  return i;
 };
 
-export function createNativeModelCReject20({store,gate,readContext,readCompanyObligations,readReference,resolveReason}){
+export function createNativeModelCReject20({store,gate,readContext,readCompanyObligations,readReference,resolveReason,production=false}){
  async function commit({actor,body,onCommitted}){
   const auditId=clean(body?.auditId),actorId=clean(actor?.auditorId);
   const reason=clean(body?.options?.reason??body?.options?.comment);
@@ -37,7 +37,7 @@ export function createNativeModelCReject20({store,gate,readContext,readCompanyOb
       !Number.isSafeInteger(previous.revision)||!Array.isArray(headers)||!Array.isArray(snap.row))
     throw failure('AUDIT_NOT_ACTIONABLE');
    const expectedRevision=clean(body.options?.expectedRevision??body.expectedRevision);
-   if(expectedRevision&&snap.sourceRevision!==expectedRevision)throw failure('AUDIT_REVISION_CONFLICT');
+   if((production||expectedRevision)&&(!expectedRevision||snap.sourceRevision!==expectedRevision))throw failure('AUDIT_REVISION_CONFLICT');
    const companyUid=clean(snap.row[column(headers,'Company_UID')]);
    if(!companyUid)throw failure('COMPANY_UID_REQUIRED');
    const [context,companyObligations,companies,scopes]=await Promise.all([
@@ -49,10 +49,11 @@ export function createNativeModelCReject20({store,gate,readContext,readCompanyOb
    const closed=context.obligations.map(ob=>({obligationId:ob.obligationId,scopeCode:ob.scopeCode,companyUid,closedAt:now}));
    const {headers:scopeHeaders,rows:scopeRows,meta:scopeMeta}=scopes;
    const companyColumn=column(scopeHeaders,'Company_UID'),scopeColumn=column(scopeHeaders,'ScopeCode');
-   const relations=[...new Set(closed.map(ob=>ob.scopeCode))].map(scopeCode=>{
+   const relations=[...new Set(closed.map(ob=>ob.scopeCode))].flatMap(scopeCode=>{
     const candidates=scopeRows.filter(item=>clean(item.cells[companyColumn])===companyUid&&clean(item.cells[scopeColumn])===scopeCode);
+    if(production&&!candidates.length)return [];
     if(candidates.length!==1)throw failure('COMPANY_SCOPE_UNVERIFIED');
-    return {scopeCode,id:candidates[0].key};
+    return [{scopeCode,id:candidates[0].key}];
    });
    const row=snap.row.slice();
    row[column(headers,'Status')]='Rejected';
@@ -71,8 +72,13 @@ export function createNativeModelCReject20({store,gate,readContext,readCompanyOb
    const nativeEvents=[{kind:'MODEL_C_AUDIT_TRAIL',payload}];
    if(payload.auditorUid)nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload});
    if(externalReason&&snap.status==='Pending Planning'&&!previous.blocks?.length){
-    const config=await readReference('config_scopes');
-    const ecasScopes=ecasProvisionedScopes20(config.headers,config.rows.map(item=>item.cells),[...new Set(payload.scopeCodes)]);
+    const auditScopes=[...new Set(payload.scopeCodes)];
+    let ecasScopes;
+    if(production)ecasScopes=hasVerifiedProductionEcasOrder20(snap)?auditScopes:[];
+    else{
+     const config=await readReference('config_scopes');
+     ecasScopes=ecasProvisionedScopes20(config.headers,config.rows.map(item=>item.cells),auditScopes);
+    }
     const mpsNumber=clean(companies.rows.find(item=>item.key===companyUid)?.cells[companies.headers.indexOf('Number')]);
     if(!ecasScopes.length||!mpsNumber)throw failure('ECAS_ORDER_UNVERIFIED');
     nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{eventType:'ECAS_AUDIT_REJECTED_DIGEST',
@@ -85,7 +91,7 @@ export function createNativeModelCReject20({store,gate,readContext,readCompanyOb
     nativeEvents}).catch(error=>{
      definitelyRejected=error?.writeOutcome==='NOT_COMMITTED';throw error;
     });
-   if(receipt.state!=='PROJECTED')throw failure('NATIVE_RECEIPT_REQUIRED');
+   if(receipt.state!=='PROJECTED')throw Error('MODEL_C_NATIVE_REJECT_NATIVE_RECEIPT_REQUIRED');
    committed=true;
    try{onCommitted?.({auditId,operationId,action:'REJECT',status:'REJECTED'});}catch{}
    await gate.release({token:lock.token,verified:true,proof:'MODEL_C_NATIVE_REJECT_COMMITTED'});lock=null;

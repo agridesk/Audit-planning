@@ -1,2 +1,59 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Rotation Management</title><style>body{font:14px system-ui;margin:0;background:#f3f6fb;color:#17243b;padding:30px}h2{background:#111b30;color:white;padding:24px;margin:-30px -30px 25px}table{border-collapse:collapse;width:100%;background:white;border-radius:12px;overflow:hidden}td,th{padding:13px;border-bottom:1px solid #e4e9f2;text-align:left}th{background:#e9eef8;color:#334155}tr:hover{background:#f7faff}.status-AT_LIMIT{color:#991b1b;background:#fee2e2;border-radius:20px;font-weight:700}.status-NEAR_LIMIT{color:#92400e;background:#fef3c7;border-radius:20px;font-weight:700}.status-AVAILABLE{color:#166534;background:#dcfce7;border-radius:20px;font-weight:700}nav.toolbar{display:flex;align-items:center;gap:12px;margin-bottom:20px}.back{display:inline-flex;align-items:center;padding:10px 15px;border:1px solid #cbd5e1;border-radius:7px;background:white;color:#1d4ed8;font-weight:600;text-decoration:none}.back:hover{background:#e8efff}.status-HISTORICAL{color:#64748b;background:#f1f5f9;border-radius:20px;font-weight:600}select,input,button{border:1px solid #cbd5e1;border-radius:7px;padding:10px;background:white}label{display:inline-block;margin:8px 12px 8px 0}[hidden]{display:none!important}#message{font-weight:700}#quality{color:#64748b}#testDataControl{background:#fff7e5;border:1px solid #f5d99b;border-radius:8px;padding:8px 12px;color:#7c4a00;font-weight:600}#testDataControl input{min-width:0;margin-right:6px}.test-data-row{background:#fff9ed}.test-data-row:hover{background:#fff2d7}.backToGrid{display:inline-flex;align-items:center;text-decoration:none;background:#fff;color:#215782!important;border:1px solid #b4c1d1;border-radius:6px;padding:7px 11px;font-weight:600;margin-bottom:10px}.backToGrid:hover{background:#eaf2ff}.backToGrid:focus-visible{outline:2px solid #2563eb;outline-offset:2px}</style></head><body><nav class="toolbar"><a class="backToGrid" id="rotationBack" href="/" aria-label="Back to grid">← Back to grid</a><button id="reload" title="Reload audit history from DEV Sheets">↻ Refresh data</button></nav><h2 id="rotationTitle">Rotation Management</h2><label>Company <select id="companyFilter"><option value="">All companies</option></select></label> <label>Auditor <select id="auditorFilter"><option value="">All auditors</option></select></label> <label>Scope <select id="scopeFilter"><option value="">All scopes</option></select></label> <label>Status <select id="statusFilter"><option value="">All statuses</option><option value="AT_LIMIT">At limit</option><option value="NEAR_LIMIT">Near limit</option><option value="AVAILABLE">Available</option></select></label> <input id="search" placeholder="Search records" style="padding:8px;width:240px"> <button id="resetFilters">Reset filters</button> <label id="testDataControl" hidden style="margin-left:12px"><input type="checkbox" id="includeTestData"> Show test data (DEV)</label><p id="message">Loading...</p><p id="quality" role="status"></p><section id="detail" hidden style="background:white;border:1px solid #dce4f0;border-radius:12px;padding:16px;margin-bottom:18px"></section><table><thead><tr><th>Company</th><th>Scope</th><th>Auditor</th><th>Completed years</th><th>Current rotation</th><th>Limit</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table><script src="/rotation.js"></script></body></html>
+<html lang="en"><head><meta charset="utf-8"><title>Rotation Management</title><style>body{font:14px system-ui;margin:0;background:#f3f6fb;color:#17243b;padding:30px}h2{background:#111b30;color:white;padding:24px;margin:-30px -30px 25px}table{border-collapse:collapse;width:100%;background:white;border-radius:12px;overflow:hidden}td,th{padding:13px;border-bottom:1px solid #e4e9f2;text-align:left}th{background:#e9eef8;color:#334155}tr:hover{background:#f7faff}.status-AT_LIMIT{color:#991b1b;background:#fee2e2;border-radius:20px;font-weight:700}.status-NEAR_LIMIT{color:#92400e;background:#fef3c7;border-radius:20px;font-weight:700}.status-AVAILABLE{color:#166534;background:#dcfce7;border-radius:20px;font-weight:700}nav.toolbar{display:flex;align-items:center;gap:12px;margin-bottom:20px}.back{display:inline-flex;align-items:center;padding:10px 15px;border:1px solid #cbd5e1;border-radius:7px;background:white;color:#1d4ed8;font-weight:600;text-decoration:none}.back:hover{background:#e8efff}.status-HISTORICAL{color:#64748b;background:#f1f5f9;border-radius:20px;font-weight:600}select,input,button{border:1px solid #cbd5e1;border-radius:7px;padding:10px;background:white}label{display:inline-block;margin:8px 12px 8px 0}[hidden]{display:none!important}#message{font-weight:700}#quality{color:#64748b}#testDataControl{background:#fff7e5;border:1px solid #f5d99b;border-radius:8px;padding:8px 12px;color:#7c4a00;font-weight:600}#testDataControl input{min-width:0;margin-right:6px}.test-data-row{background:#fff9ed}.test-data-row:hover{background:#fff2d7}.backToGrid{display:inline-flex;align-items:center;text-decoration:none;background:#fff;color:#215782!important;border:1px solid #b4c1d1;border-radius:6px;padding:7px 11px;font-weight:600;margin-bottom:10px}.backToGrid:hover{background:#eaf2ff}.backToGrid:focus-visible{outline:2px solid #2563eb;outline-offset:2px}</style><style>
+body.portal-page20{margin:0;padding:0;background:#f3f5f8;color:#111827}
+header.portal-header20{box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;gap:12px;background:#111827;color:#fff;padding:16px 20px;font:14px/1.3 system-ui,Arial}
+.portal-header20 strong{font-weight:700}
+.portal-header20 [data-portal-identity]{font-size:11px;color:#e4e9f2;margin-top:3px}
+.portal-header20 button{font:12px/1.3 system-ui,Arial;color:#111827;background:white;border:1px solid #cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;white-space:nowrap}
+main.portal-section20{box-sizing:border-box;margin:26px 16px 16px;max-width:none;min-width:0;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:16px}
+.portal-section-heading20{display:flex;align-items:center;flex-wrap:wrap;gap:16px;margin-bottom:14px}
+.portal-section-heading20 h1{font-size:22px;line-height:1.3;margin:0;padding:0;background:none;color:#111827}
+.portal-section-heading20 .backToGrid{box-sizing:border-box;margin:0;background:#f8fafc;color:#183e66;border:1px solid #cbd5e1;border-radius:7px;padding:8px 12px;font:12px/1.25 system-ui,Arial;text-decoration:none}
+.portal-section-heading20 .backToGrid:hover{background:#e7f2ff}
+.portal-section-heading20 #reload{margin-left:auto;cursor:pointer}
+.portal-rotation-table20{overflow-x:auto}
+@media(max-width:640px){header.portal-header20{padding:12px}main.portal-section20{margin:14px 8px;padding:12px}.portal-section-heading20{gap:10px}.portal-section-heading20 #reload{margin-left:0}}
+</style>
+<style>
+.ams-nav20{background:#e5edf8;border-bottom:1px solid #ccdbee;color:#284762}
+.ams-nav20-inner{padding:8px 20px;min-height:54px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ams-nav20-control{display:inline-flex;align-items:center;gap:4px;padding:8px 12px;border:1px solid transparent;border-radius:6px;background:transparent;color:#284762;font:650 13px/1.35 system-ui,Arial;text-decoration:none;white-space:nowrap;cursor:pointer}
+.ams-nav20-control:hover{background:#f4f8ff;color:#183e66}
+.ams-nav20-control:focus-visible{outline:2px solid #3777bc;outline-offset:2px}
+.ams-nav20 [hidden]{display:none!important}
+.ams-nav20 [aria-current="page"]{color:#fff;background:#244f7b;border-color:#244f7b}
+.ams-section-label20,.directory-workspace:not(.ams-ext-focus20) .directory-heading h2{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.grid-toolbar .grid-view-group{flex-wrap:nowrap;gap:3px;padding:3px;background:#e8eef6;border:1px solid #d9e3ef;border-radius:8px}
+.grid-view-group .grid-tool-btn{border-color:transparent;background:transparent;min-height:32px}
+.grid-view-group [aria-pressed="true"]{background:#fff;border-color:#d5e1ee;color:#173c65}
+@media(max-width:760px){.ams-nav20-inner{padding-inline:12px;gap:2px}.ams-nav20-control{padding-inline:8px}}
+</style>
+<style>.ams-nav20 [data-portal-section="scopes"]{position:relative;margin-inline-start:10px}.ams-nav20 [data-portal-section="scopes"]::before{content:"";position:absolute;inset-inline-start:-8px;top:6px;bottom:6px;border-inline-start:1px solid #aac0d7}</style>
+</head>
+<body class="portal-page20"><header class="portal-header20"><div><strong data-portal-title>Audit Grid 2.0</strong><div data-portal-identity></div></div><form method="post" action="/auth/logout"><button type="submit">Log out</button></form></header>
+<nav class="ams-nav20" id="portalNavigation20" aria-label="Portal sections"><div class="ams-nav20-inner">
+<a class="ams-nav20-control" data-portal-section="grid" href="/">Grid</a>
+<a class="ams-nav20-control" data-portal-section="availability" href="/availability-manager-20" id="portalAvailability20">Availability</a>
+<a class="ams-nav20-control" data-portal-section="companies" href="/?section=companies">Companies</a>
+<a class="ams-nav20-control" data-portal-section="rotation" href="/rotation" aria-current="page">Rotation</a>
+<a class="ams-nav20-control" data-portal-section="scopes" href="/?section=scopes" hidden data-manager-only>Scopes</a>
+<a class="ams-nav20-control" data-portal-section="auditors" href="/?section=auditors" hidden data-manager-only>Staff</a>
+<a class="ams-nav20-control" data-portal-section="notifications" href="/notifications-manager-20" hidden data-manager-only>Notifications</a>
+</div></nav>
+<main class="portal-section20">
+<h1 class="ams-section-label20" id="rotationTitle">Rotation Management</h1><label>Company <select id="companyFilter"><option value="">All companies</option></select></label> <label>Auditor <select id="auditorFilter"><option value="">All auditors</option></select></label> <label>Scope <select id="scopeFilter"><option value="">All scopes</option></select></label> <label>Status <select id="statusFilter"><option value="">All statuses</option><option value="AT_LIMIT">At limit</option><option value="NEAR_LIMIT">Near limit</option><option value="AVAILABLE">Available</option></select></label> <input id="search" placeholder="Search records" style="padding:8px;width:240px"> <button id="resetFilters">Reset filters</button> <button id="reload" type="button" title="Reload audit history">↻ Refresh data</button> <label id="testDataControl" hidden style="margin-left:12px"><input type="checkbox" id="includeTestData"> Show test data (DEV)</label><p id="message">Loading...</p><p id="quality" role="status"></p><section id="detail" hidden style="background:white;border:1px solid #dce4f0;border-radius:12px;padding:16px;margin-bottom:18px"></section><div class="portal-rotation-table20"><table><thead><tr><th>Company</th><th>Scope</th><th>Auditor</th><th>Completed years</th><th>Current rotation</th><th>Limit</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+</main>
+<script src="/rotation.js"></script><script>
+fetch('/api/v1/session?displayName=1',{credentials:'same-origin',cache:'no-store'}).then(function(response){
+ if(response.ok)return response.json();
+}).then(function(session){
+ const account=session?.identity;
+ if(!session?.ok||!account||!['Manager','Auditor'].includes(account.role))return;
+ for(const item of document.querySelectorAll('#portalNavigation20 [data-manager-only]'))item.hidden=account.role!=='Manager';
+ document.getElementById('portalAvailability20').href=account.role==='Auditor'?'/my-availability-20':'/availability-manager-20';
+ document.querySelector('[data-portal-title]').textContent=account.role+' · Audit Grid 2.0';
+ const name=account.displayName||account.name||account.email;
+ document.querySelector('[data-portal-identity]').textContent=name?name+' · '+account.role:account.role;
+}).catch(function(){});
+</script>
+</body></html>

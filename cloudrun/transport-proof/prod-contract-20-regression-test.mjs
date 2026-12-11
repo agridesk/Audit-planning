@@ -5,6 +5,8 @@ const devSheet='dev-sheet-fixture',prodSheet='prod-sheet-fixture';
 const base={AMS_RUNTIME_ENV:'PROD',AMS_PROD_RELEASE_ENABLED:'true',AMS_PROD_AUTH_OTP_ENABLED:'true',AMS_AUTH_LOGOUT_REVOCATION_ENABLED:'true',AMS_PROD_GCP_PROJECT:prod,AMS_PROD_AVAILABILITY_COLLECTION:'ams_availability_20_prod',AMS_PROD_RUNTIME_SERVICE_ACCOUNT:'ams-prod-runtime@'+prod+'.iam.gserviceaccount.com',AMS_PROD_SSOT_SPREADSHEET_ID:prodSheet,DEV_SSOT_SPREADSHEET_ID:devSheet,AMS_PROD_GAS_WRITE_URL:'https://prod.example.test/bridge',GAS_DEV_WRITE_URL:'https://dev.example.test/bridge',AMS_PROD_EXTERNAL_WRITE_BRIDGE_KEY:'fixture-production-gas-writer-key-0123456789',AMS_PROD_SESSION_SIGNING_SECRET:'fixture-production-session-signing-secret-0123456789',AMS_PROD_ALLOWED_ORIGIN:'https://prod.example.test',DEV_ALLOWED_ORIGIN:'https://dev.example.test'};
 const cases=[
 ['valid PROD',base,prod,null],
+['Firestore-only PROD without a Sheet or GAS bridge',{...base,AMS_PROD_FIRESTORE_ONLY:'true',AMS_PROD_SSOT_SPREADSHEET_ID:'',AMS_PROD_GAS_WRITE_URL:'',AMS_PROD_EXTERNAL_WRITE_BRIDGE_KEY:''},prod,null],
+['Firestore-only flag in DEV',{AMS_RUNTIME_ENV:'DEV',DEV_SSOT_SPREADSHEET_ID:devSheet,AMS_PROD_FIRESTORE_ONLY:'true'},dev,'AMS_PROD_FIRESTORE_ONLY_IN_DEV'],
 ['PROD Availability collection absent',{...base,AMS_PROD_AVAILABILITY_COLLECTION:''},prod,'AMS_PROD_AVAILABILITY_COLLECTION_REQUIRED'],
 ['PROD missing dedicated runtime service account',{...base,AMS_PROD_RUNTIME_SERVICE_ACCOUNT:''},prod,'AMS_PROD_RUNTIME_SERVICE_ACCOUNT_REQUIRED'],
 ['PROD cross-project runtime service account',{...base,AMS_PROD_RUNTIME_SERVICE_ACCOUNT:'ams-prod-runtime@other-project.iam.gserviceaccount.com'},prod,'AMS_PROD_RUNTIME_SERVICE_ACCOUNT_REQUIRED'],
@@ -39,4 +41,8 @@ assert.equal(approved.spreadsheet,prodSheet);
 assert.equal(approved.gasWriteUrl,base.AMS_PROD_GAS_WRITE_URL);
 assert.equal(approved.origin,base.AMS_PROD_ALLOWED_ORIGIN);
 assert.equal(approved.runtimeServiceAccount,base.AMS_PROD_RUNTIME_SERVICE_ACCOUNT);
+const firestoreOnly=resolve({...base,AMS_PROD_FIRESTORE_ONLY:'true'},prod);
+assert.equal(firestoreOnly.firestoreOnly,true);
+assert.equal(firestoreOnly.spreadsheet,'');
+assert.equal(firestoreOnly.gasWriteUrl,'');
 console.log('AMS PROD environment regression: PASS ('+cases.length+' cases)');

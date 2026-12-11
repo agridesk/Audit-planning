@@ -1,5 +1,11 @@
 import {directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
 
+export function companyScopeAuditReferenceHeaders20(headers) {
+ const legacy=['Company_Scope_ID','Company_UID','ScopeCode','Certificate_Birthday'];
+ if(headers.length!==legacy.length||!legacy.every((name,index)=>headers[index]===name))return headers;
+ return [...headers,'Certification_Body_ID','Active','Lifecycle_Type','Created_At','Updated_At'];
+}
+
 const fail=code=>Object.assign(Error('COMPANY_SCOPE_AUDIT_'+code),{writeOutcome:'NOT_COMMITTED'});
 const clean=value=>String(value??'').trim();
 const day=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&

@@ -13,8 +13,10 @@ export function verifiedNativeEcasApprovalReceipt20(audit, source, batch) {
  const schedule = blocks => Array.isArray(blocks) && blocks.length
   ? JSON.stringify(blocks.map(({date,start,end})=>[date,start,end]).sort())
   : '';
- const index = source?.events?.findIndex(event=>event.payload?.eventType==='ECAS_AUDIT_APPROVAL_DIGEST') ?? -1;
- const briefing = source?.events?.[index]?.payload?.ecasBriefing;
+ const index = source?.events?.findIndex(event=>event.payload?.eventType==='ECAS_AUDIT_APPROVAL_DIGEST'||
+  event.payload?.ecasSwapBriefings?.some(briefing=>briefing.auditId===audit.auditId)) ?? -1;
+ const payload=source?.events?.[index]?.payload;
+ const briefing=payload?.ecasBriefing??payload?.ecasSwapBriefings?.find(item=>item.auditId===audit.auditId);
  const previous = schedule(audit.previousBlocks);
  if(!briefing || !previous || briefing.auditId!==audit.auditId || briefing.companyUid!==audit.companyUid ||
     briefing.auditorUid!==audit.auditorUid || schedule(briefing.blocks)!==previous ||
@@ -58,16 +60,31 @@ export function planningSwapColumn20(headers,names) {
  return matches[0];
 }
 
-export function assertPlanningSwapWindow20(audit,blocks) {
+export function planningSwapWindowIssues20(audit,blocks) {
  const {headers,row}=audit.snapshot;
  const read=name=>row[planningSwapColumn20(headers,[name])];
  const from=read('planningwindowfrom'),to=read('planningwindowto');
  const iso=/^\d{4}-\d{2}-\d{2}$/;
- if(!iso.test(from)||!iso.test(to)||blocks.some(block=>block.date<from||block.date>to))
-  throw Error('SWAP_OUTSIDE_PLANNING_WINDOW');
+ const companyColumn=headers.findIndex(header=>String(header).trim().toLowerCase()==='company');
+ const company=String(row[companyColumn]??'').trim()||audit.auditId;
+ if(!iso.test(from)||!iso.test(to)||from>to)
+  return [{company,reason:company+' has no valid planning window for the date exchange.'}];
+ return [...new Set(blocks.map(block=>block.date))].sort().flatMap(date=>{
+  if(date>=from&&date<=to)return [];
+  const tooEarly=date<from;
+  const boundary=tooEarly?from:to;
+  const limit=tooEarly?'earliest':'latest';
+  return [{company,date,boundary,limit,reason:company+' cannot move to '+date+
+   '. The '+limit+' allowed date is '+boundary+'.'}];
+ });
 }
 
-export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, hasFence, now, validateAddOnVisit}) {
+export function assertPlanningSwapWindow20(audit,blocks) {
+ const issues=planningSwapWindowIssues20(audit,blocks);
+ if(issues.length)throw Object.assign(Error('SWAP_OUTSIDE_PLANNING_WINDOW'),{windowIssues:issues});
+}
+
+export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, hasFence, now, validateAddOnVisit, readEcasBriefing}) {
  const proposal=(await tx.get('planningSwap',operationId))?.value;
  if(!proposal||proposal.managerUid!==actorId)throw Error('SWAP_MANAGER_REQUIRED');
  if(proposal.status==='APPLIED')return {replayed:true,entities:proposal.entities};
@@ -86,6 +103,8 @@ export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, 
   if(!audit||audit.removed||audit.pendingOperationId||audit.snapshot?.status!=='Accepted'||
     audit.revision!==proposal.originalRevisions?.[id]||!proposal.requiredAuditorUids.includes(audit.auditorId)||
     context?.lifecycleStatus!=='ACCEPTED'||!hasFence(id,context))throw Error('SWAP_CANONICAL_AUDIT_CHANGED');
+  if(['AWAITING_ACCEPTANCE','ECAS_PENDING'].includes(audit.snapshot.readyAdjustment?.state))
+   throw Error('SWAP_DATE_ADJUSTMENT_ALREADY_PENDING');
   const times=index===0?proposal.blocksA:proposal.blocksB;
   if(!Array.isArray(times)||!times.length||times.length!==audit.blocks?.length||
     [...times,...audit.blocks].some(block=>block.date<now.slice(0,10)))throw Error('SWAP_SCHEDULE_INVALID');
@@ -97,16 +116,16 @@ export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, 
   const {headers,row}=audit.snapshot;
   const column=names=>planningSwapColumn20(headers,names);
   assertPlanningSwapWindow20(audit,blocks);
-  if(validateAddOnVisit){
+  const visitScopeCodes=new Set();
+  if(validateAddOnVisit||readEcasBriefing){
    if(!context.companyUid||!context.obligationIds?.length)throw Error('SWAP_SCOPE_CONTEXT_MISSING');
-   const visitScopeCodes=new Set();
    for(const obligationId of context.obligationIds){
     const obligation=(await tx.get('modelCObligation',obligationId))?.value;
     if(obligation?.auditId!==id||obligation.companyUid!==context.companyUid||
        obligation.linkState!=='ACTIVE'||!obligation.scopeCode)throw Error('SWAP_SCOPE_CONTEXT_MISSING');
     visitScopeCodes.add(obligation.scopeCode);
    }
-   await validateAddOnVisit({companyUid:context.companyUid,visitScopeCodes:[...visitScopeCodes],
+   await validateAddOnVisit?.({companyUid:context.companyUid,visitScopeCodes:[...visitScopeCodes],
     blocks:blocks.map(block=>({date:block.date,locationUid:block.execLoc||undefined}))});
   }
   const nextRow=[...row],jsonColumn=column(['planningjson','planning']);
@@ -122,12 +141,21 @@ export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, 
    });
   }
   const revision=audit.revision+1;
+  const briefing=readEcasBriefing?await readEcasBriefing(audit,tx.get,Date.parse(now)).catch(error=>{
+   if(error.message==='READJUST_ECAS_EVIDENCE_UNVERIFIED')throw Error('SWAP_PRIOR_ECAS_CONFIRMATION_UNVERIFIED');
+   throw error;
+  }):null;
+  if(readEcasBriefing&&(!briefing||briefing.companyUid!==context.companyUid||
+    JSON.stringify(briefing.blocks?.map(({date,start,end})=>[date,start,end]).sort())!==
+    JSON.stringify(audit.blocks.map(({date,start,end})=>[date,start,end]).sort())))
+   throw Error('SWAP_PRIOR_ECAS_CONFIRMATION_UNVERIFIED');
   ecasAudits.push({auditId:id,companyUid:context.companyUid,auditorUid:audit.auditorId,
    approvalOperationId:audit.ecasApprovalOperationId??audit.lastOperationId??null,
-   previousRevision:audit.revision,revision,previousBlocks:audit.blocks,blocks});
+   previousRevision:audit.revision,revision,previousBlocks:audit.blocks,blocks,
+   ...(briefing?{briefing:{...briefing,scopes:[...visitScopeCodes],blocks,previousBlocks:audit.blocks}}:{})});
   changes.push({auditId:id,value:{...audit,revision,blocks,claimIds:next.map(claim=>claim.claimId),
    snapshot:{...audit.snapshot,row:nextRow,sourceRevision:directLifecycleRowRevision20(headers,nextRow)},
-   lastOperationId:operationId,updatedAt:now}});
+   ...(briefing?{ecasApprovalOperationId:operationId}:{}),lastOperationId:operationId,updatedAt:now}});
   for(const claim of current)oldClaims.set(claim.claimId,id);
   for(const claim of next){
    if(newClaims.has(claim.claimId))throw Error('SWAP_SLOT_CONFLICT');
@@ -135,10 +163,14 @@ export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, 
   }
  }
  assertPlanningSwapDurationTolerance20(ecasAudits[0].previousBlocks,ecasAudits[1].previousBlocks);
- for(const id of new Set([...oldClaims.keys(),...newClaims.keys()])){
-  const existing=(await tx.get('claim',id))?.value;
-  if(oldClaims.has(id)?existing?.auditId!==oldClaims.get(id):Boolean(existing))throw Error('SWAP_SLOT_CONFLICT');
+ const claimIds=[...new Set([...oldClaims.keys(),...newClaims.keys()])];
+ for(let offset=0;offset<claimIds.length;offset+=25){
+  await Promise.all(claimIds.slice(offset,offset+25).map(async id=>{
+   const existing=(await tx.get('claim',id))?.value;
+   if(oldClaims.has(id)?existing?.auditId!==oldClaims.get(id):Boolean(existing))throw Error('SWAP_SLOT_CONFLICT');
+  }));
  }
+ if(await tx.get('nativeModelCEvent',operationId))throw Error('SWAP_OPERATION_ID_CONFLICT');
  for(const id of oldClaims.keys())if(!newClaims.has(id))tx.remove('claim',id);
  for(const [id,claim] of newClaims)tx.set('claim',id,claim);
  for(const {auditId,value} of changes)tx.set('audit',auditId,value);
@@ -147,8 +179,13 @@ export async function writePlanningSwap20(tx, {operationId, actorId, claimsFor, 
   status:'AWAITING_PRIOR_ECAS_RECEIPTS',createdAt:now,combined:true,lifecycleUnchanged:true,
   comment:String(proposal.ecasComment??'').trim(),audits:ecasAudits};
  tx.set('planningSwap',operationId,{...proposal,status:'APPLIED',appliedAt:now,entities,ecasNotificationIntent});
+ const event=readEcasBriefing?{kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{
+  operationId,eventType:'ECAS_AUDIT_CHANGED_DIGEST',ecasSwapBriefings:ecasAudits.map(audit=>({
+   ...audit.briefing,revision:audit.revision
+  })),externalReason:ecasNotificationIntent.comment
+ }}:{kind:'DEV_ECAS_SWAP',payload:ecasNotificationIntent};
  tx.set('nativeModelCEvent',operationId,{operationId,action:'SWAP',
   state:'PENDING',createdAt:now,nextAttemptAt:Date.parse(now),nextEvent:0,attempts:0,providerHistoryTracked:true,
-  events:[{kind:'DEV_ECAS_SWAP',payload:ecasNotificationIntent}]});
+  events:[event]});
  return {entities,replayed:false};
 }

@@ -131,7 +131,8 @@ export async function previewWeeklyFirestoreDigests20({store,references,today}){
   const blocks=Object.fromEntries(Object.entries(group).filter(([key])=>!['swaps','transfers'].includes(key)).map(([key,items])=>[key,items.map(item=>{
    const company=companies.get(item.companyUid)??{};
    const plannedDays=item.blocks.map(block=>day(block.date)).filter(value=>value!==null).sort((a,b)=>a-b);
-   return {...item,number:company.Number,country:company.Country,assigned:name(item.auditorUid),preassigned:name(item.preassignedAuditorUid),
+   const status={'PENDING PLANNING':'Pending Planning','PENDING APPROVAL':'Pending approval',APPROVED:'Pending acceptance',ACCEPTED:'Ready'}[item.status]||item.status;
+   return {...item,status,number:company.Number,country:company.Country,assigned:name(item.auditorUid),preassigned:name(item.preassignedAuditorUid),
     allowSelfPlanning:item.allowSelfPlanning?'Yes':'No',scopes:item.scopeCodes,
     plannedDisplay:[...new Set([item.planned,plannedDays.at(-1)??null])].map(displayDay).filter(Boolean).join(' – '),
     planningWindowDisplay:[day(item.windowFrom),day(item.windowTo)].map(displayDay).filter(Boolean).join(' – '),

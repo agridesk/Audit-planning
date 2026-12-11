@@ -86,12 +86,7 @@ export function createFirestoreAddOnVisitValidator20({readTable,readRealizedAudi
   const relevant=policies.filter(row=>yes(row.Active)&&used.has(canonical(row.Child_ScopeCode))&&
    dates.at(-1)>=row.Effective_From&&(!row.Effective_Through||dates[0]<=row.Effective_Through));
   if(!relevant.length)return [];
-  const [coverage,certificates,realizedAudits]=await Promise.all([
-   read('realized_audit_history_coverage',['Company_UID','ScopeCode','Complete_Through','Verified']),
-   readParentCertificates?readParentCertificates(companyUid):
-    read('company_certificate_evidence',['Company_UID','ScopeCode','Status','Valid_From','Valid_Through','Company_Wide','Location_Codes_JSON']),
-   readRealizedAudits()
-  ]);
+  let separateEvidence;
   const seen=new Set();
   const exceptions=[];
   const historyAsOf=[dates[0],clock().toISOString().slice(0,10)].sort()[0];
@@ -100,11 +95,28 @@ export function createFirestoreAddOnVisitValidator20({readTable,readRealizedAudi
    if(seen.has(child)||!preview&&dates.some(date=>date<row.Effective_From||row.Effective_Through&&date>row.Effective_Through))
     throw Error('ADD_ON_FIRESTORE_POLICY_AMBIGUOUS');
    seen.add(child);
+   const rule={childScopeCode:row.Child_ScopeCode,parentScopeCodes:list(row.Parent_ScopeCodes_JSON),
+    allowInitialSeparate:yes(row.Allow_Initial_Separate)};
+   const childScopeSlots=list(row.Child_Scope_Slots_JSON);
+   const decision=evaluateAddOnVisit20({rule,companyUid,visitScopeCodes,scheduledDates:dates}).decision;
+   if(decision==='PARENT_IN_VISIT'||decision==='PARENT_REQUIRED'){
+    if(preview)assessments?.push({scopeCode:row.Child_ScopeCode,decision});
+    else if(decision==='PARENT_REQUIRED')throw Error('ADD_ON_PARENT_REQUIRED');
+    continue;
+   }
+   separateEvidence??=Promise.all([
+    read('realized_audit_history_coverage',['Company_UID','ScopeCode','Complete_Through','Verified']).catch(error=>{
+     if(error.message==='REFERENCE_TABLE_NOT_MIGRATED')throw Error('ADD_ON_HISTORY_UNVERIFIED');
+     throw error;
+    }),
+    readParentCertificates?readParentCertificates(companyUid):
+     read('company_certificate_evidence',['Company_UID','ScopeCode','Status','Valid_From','Valid_Through','Company_Wide','Location_Codes_JSON']),
+    readRealizedAudits()
+   ]);
+   const [coverage,certificates,realizedAudits]=await separateEvidence;
    const evidence=coverage.filter(item=>item.Company_UID===companyUid&&canonical(item.ScopeCode)===child&&
     yes(item.Verified)&&item.Complete_Through>=historyAsOf);
-   const input={rule:{childScopeCode:row.Child_ScopeCode,parentScopeCodes:list(row.Parent_ScopeCodes_JSON),
-    allowInitialSeparate:yes(row.Allow_Initial_Separate)},companyUid,visitScopeCodes,
-    childScopeSlots:list(row.Child_Scope_Slots_JSON),realizedAudits,
+   const input={rule,companyUid,visitScopeCodes,childScopeSlots,realizedAudits,
     historyComplete:evidence.length===1||Object.hasOwn(firstAddOnConfirmations,row.Child_ScopeCode),
     certificates:readParentCertificates?certificates:certificates.filter(item=>item.Company_UID===companyUid).map(item=>({
      companyUid,scopeCode:item.ScopeCode,status:item.Status,validFrom:item.Valid_From,validThrough:item.Valid_Through,

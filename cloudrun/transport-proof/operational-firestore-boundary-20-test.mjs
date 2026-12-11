@@ -10,3 +10,13 @@ await boundary.run('manager-availability',async()=>{
  assert.throws(()=>boundary.fetch(new Request('https://script.google.com/macros/s/test/exec')),/OPERATIONAL_SHEETS_OR_GAS_FORBIDDEN/);
 });
 assert.equal(await boundary.fetch(sheets),sheets);
+const productionCheck=createOperationalFirestoreBoundary20(async input=>String(input),{always:true});
+for(const endpoint of [
+ sheets,
+ 'https://www.googleapis.com/v4/spreadsheets/fixture',
+ 'https://docs.google.com/spreadsheets/d/fixture',
+ 'https://script.googleapis.com/v1/scripts/fixture:run',
+ 'https://script.googleusercontent.com/macros/echo'
+])assert.throws(()=>productionCheck.fetch(new URL(endpoint)),/OPERATIONAL_SHEETS_OR_GAS_FORBIDDEN/);
+assert.equal(await productionCheck.fetch(firestore),firestore);
+assert.equal(await productionCheck.fetch('http://127.0.0.1:8081/health'),'http://127.0.0.1:8081/health');

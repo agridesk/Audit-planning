@@ -115,10 +115,10 @@ export function portalCompletedDate20(record,snapshot){
  return record?.live===true&&validDate(record.completedAt)?record.completedAt:'';
 }
 
-export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,fetchImpl=fetch,productionReadOnly=false}={}){
+export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,fetchImpl=fetch,productionReadOnly=false,databaseId='(default)'}={}){
  if(!/^[a-z][a-z0-9-]{4,62}$/.test(projectId||'')||typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('ROTATION_FIRESTORE_CONFIG_INVALID');
  if(productionReadOnly&&projectId!=='audit-management-system-2-prod')throw Error('ROTATION_PROD_FIRESTORE_BINDING_INVALID');
- const root='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/(default)/documents';
+ const root='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
  const activeCollection=productionReadOnly?'ams_rotation_realized_audits_20_prod':COLLECTION;
  const liveCollection=productionReadOnly?'ams_rotation_realized_audit_events_20_prod':LIVE_COLLECTION;
  const migrationCollection=productionReadOnly?'ams_rotation_realized_audit_migrations_20_prod':MIGRATIONS;
@@ -229,11 +229,15 @@ export function createRotationRealizedAuditFirestoreStore20({projectId,getToken,
   const ordered=records.sort((a,b)=>a.auditId.localeCompare(b.auditId));
   if(recordManifest20(ordered)!==marker.recordManifest)throw Error('ROTATION_FIRESTORE_MIGRATION_PARITY_FAILED');
   const byAuditId=new Map(ordered.map(record=>[record.auditId,record]));
-  for(const record of liveRecords){
+  for(const {sheetImport,...record} of liveRecords){
    if(!validRecord(record))throw Error('ROTATION_FIRESTORE_RECORD_INVALID');
+   if(sheetImport!==undefined&&(!validDate(sheetImport?.executedOn)||sheetImport.executedOn>record.completedAt||
+      !sheetImport.actorUid||!Number.isFinite(Date.parse(sheetImport.at))||
+      sheetImport.hoursDedicated!==undefined&&(!Number.isInteger(sheetImport.hoursDedicated*4)||sheetImport.hoursDedicated<=0)))
+    throw Error('ROTATION_FIRESTORE_IMPORT_INVALID');
    const prior=byAuditId.get(record.auditId);
    if(prior&&stable(prior)!==stable(record))throw Error('ROTATION_FIRESTORE_LIVE_CONFLICT');
-   byAuditId.set(record.auditId,includeLiveOrigin?{...record,live:true}:record);
+   byAuditId.set(record.auditId,includeLiveOrigin?{...record,live:true,...(sheetImport?{sheetImport}:{})}:record);
   }
   return [...byAuditId.values()].sort((a,b)=>a.auditId.localeCompare(b.auditId));
  }

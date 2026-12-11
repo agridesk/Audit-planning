@@ -86,7 +86,7 @@ export async function writeNativeModelCApproval20(tx,{audit,nextSnapshot,modelCA
  return [...scopeCodes].sort();
 }
 
-export function createNativeModelCApprove20({store,gate,readRoster,action='APPROVE'}){
+export function createNativeModelCApprove20({store,gate,readRoster,action='APPROVE',automaticTransferNotice=false}){
  const accepting=action==='ACCEPT';
  async function commit({actor,body,onCommitted}){
   const auditId=clean(body?.auditId),actorId=clean(actor?.auditorId);
@@ -136,7 +136,7 @@ export function createNativeModelCApprove20({store,gate,readRoster,action='APPRO
      :'Auditor gewijzigd';
     Object.assign(external.payload.ecasBriefing,{auditorReassigned:true,previousBlocks:change.blocks,
      ecasComment:[ecasComment,clean(transfer.externalReason)].filter(Boolean).join('\n')});
-    external.payload.requiresManagerRelease=true;
+    if(!automaticTransferNotice)external.payload.requiresManagerRelease=true;
    }
    const trail={kind:'MODEL_C_AUDIT_TRAIL',payload:change.auditTrail};
    const nativeEvents=accepting?[trail,

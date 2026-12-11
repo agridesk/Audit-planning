@@ -125,17 +125,17 @@ export function createCombinedVisitSave20({store,gate,readSource,readRoster,vali
  };
 }
 
-export function createGroupedVisitSave20({store,gate,readSource,readDependencies,readRoster,validateVisit,availabilityService,hardGate}){
+export function createGroupedVisitSave20({store,gate,readSource,readDependencies,readRoster,validateVisit,availabilityService,hardGate,allowMultipleVisits=false}){
  return async function saveGroupedVisit({actor,body}){
   const auditId=String(body?.auditId??'').trim(),actorId=actor?.auditorId;
   if(actor?.role!=='manager'||!actorId||!auditId||!body.sourceRevision||
-    !Array.isArray(body.visits)||body.visits.length!==1||body.visits.length>14)
+    !Array.isArray(body.visits)||!body.visits.length||body.visits.length>(allowMultipleVisits?14:1))
    throw fail('GROUPED_PLANNING_INPUT_INVALID');
   const operationId=hash(['GROUPED_VISIT',actorId,body]);
   const prior=await store.readOutbox(operationId);
   if(prior?.publication==='FIRESTORE_ONLY'&&prior.state==='PROJECTED')
    return {success:true,commitStatus:'COMMITTED',projectionStatus:'PROJECTED',
-    auditId,operationId,newStatus:'Approved',reloadGrid:true,replayed:true};
+    auditId,operationId,newStatus:'Approved',reloadGrid:true,replayed:true,successorAuditIds:prior.snapshot?.successorAuditIds??[]};
   const lock=await gate.acquire({operationId,actorId,kind:'ATOMIC_GROUPED_VISIT'});
   const leases=[],leaseActor={role:'manager',id:actorId};
   let attempted=false,committed=false;
@@ -146,26 +146,38 @@ export function createGroupedVisitSave20({store,gate,readSource,readDependencies
    if(!audit||audit.removed||audit.pendingOperationId||audit.snapshot?.status!=='Pending Planning'||
      audit.snapshot.sourceRevision!==body.sourceRevision||!await store.hasNativePlanWriterFence(auditId))
     throw fail('GROUPED_PLANNING_SOURCE_REVISION_CONFLICT');
-   const selectedIds=body.visits[0]?.obligationIds;
-   if(!Array.isArray(selectedIds)||!selectedIds.length)throw fail('GROUPED_PLANNING_INPUT_INVALID');
+   const booked=body.visits.map(visit=>{
+    if(!allowMultipleVisits)return visit;
+    const matches=roster.filter(person=>person.role==='auditor'&&person.active!==false&&
+     (visit?.auditorUid?person.auditorId===visit.auditorUid:person.email===visit?.auditorEmail));
+    if(matches.length!==1)throw fail('GROUPED_PLANNING_AUDITOR_OR_SCHEDULE_REQUIRED');
+    return {...visit,auditorUid:matches[0].auditorId,obligationIds:[visit.obligationId]};
+   });
+   if(booked.some(visit=>!Array.isArray(visit?.obligationIds)||!visit.obligationIds.length))
+    throw fail('GROUPED_PLANNING_INPUT_INVALID');
+   const selectedIds=booked.flatMap(visit=>visit.obligationIds);
    const selected=new Set(selectedIds);
+   if(selected.size!==selectedIds.length)throw fail('GROUPED_PLANNING_INPUT_INVALID');
    const remainingObligationIds=Object.keys(source.modelCPlan.obligationRevisions).filter(id=>!selected.has(id));
-   const requested=[...body.visits,...(remainingObligationIds.length?[{obligationIds:remainingObligationIds}]:[])];
+   if(allowMultipleVisits&&remainingObligationIds.length)throw fail('GROUPED_PLANNING_OBLIGATIONS_INVALID');
+   const requested=[...booked,...(remainingObligationIds.length?[{obligationIds:remainingObligationIds}]:[])];
    let visitDependencies=dependencies;
    if(source.validateAddOnVisit){
     const [headers,...obligations]=source.obligations;
     const idColumn=headers.indexOf('Obligation_ID'),scopeColumn=headers.indexOf('ScopeCode');
-    const scopes=obligations.filter(row=>selected.has(row[idColumn])).map(row=>row[scopeColumn]);
-    const blocks=body.visits[0].blocks;
-    if(idColumn<0||scopeColumn<0||scopes.length!==selected.size||!Array.isArray(blocks)||!blocks.length)
-     throw fail('GROUPED_PLANNING_OBLIGATIONS_INVALID');
-    const exceptions=await source.validateAddOnVisit({companyUid:source.modelCPlan.companyUid,
-     visitScopeCodes:[...new Set(scopes)],blocks:blocks.map(block=>({date:block.date,
-      locationUid:block.execLoc||undefined}))});
-    visitDependencies=withAddOnVisitExceptions20(dependencies,exceptions);
+    for(const visit of booked){
+     const scopes=obligations.filter(row=>visit.obligationIds.includes(row[idColumn])).map(row=>row[scopeColumn]);
+     const blocks=visit.blocks;
+     if(idColumn<0||scopeColumn<0||scopes.length!==visit.obligationIds.length||!Array.isArray(blocks)||!blocks.length)
+      throw fail('GROUPED_PLANNING_OBLIGATIONS_INVALID');
+     const exceptions=await source.validateAddOnVisit({companyUid:source.modelCPlan.companyUid,
+      visitScopeCodes:[...new Set(scopes)],blocks:blocks.map(block=>({date:block.date,
+       locationUid:block.execLoc||undefined}))});
+     visitDependencies=withAddOnVisitExceptions20(visitDependencies,exceptions);
+    }
    }
-   const [group,remainder]=prepareGroupedVisitSources20({source,auditId,visits:requested,scopeDependencies:visitDependencies});
-   const groups=[group];
+   const prepared=prepareGroupedVisitSources20({source,auditId,visits:requested,scopeDependencies:visitDependencies});
+   const groups=prepared.slice(0,booked.length),remainder=prepared[booked.length];
    const nativeEvents=[],destinations=[],fallbackWindowObligationIds=[];
    for(const group of groups){
     const {visit,source:groupSource}=group;

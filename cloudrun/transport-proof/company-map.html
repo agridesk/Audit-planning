@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Company Map · AMS</title>
+<style>
+body{margin:0;background:#f2f5fa;color:#142238;font:14px system-ui,sans-serif}
+.portal-header{background:#111827;color:white;padding:14px 22px;display:flex;justify-content:space-between;align-items:center;font-size:16px}
+.portal-header .meta{font-size:12px;color:#cbd5e1}
+.portal-header button{padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font:13.33px Arial,sans-serif}
+.ams-nav20{background:#e5edf8;border-bottom:1px solid #ccdbee;color:#284762}
+.ams-nav20-inner{padding:8px 20px;min-height:54px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ams-nav20-control{display:inline-flex;align-items:center;gap:4px;padding:8px 12px;border:1px solid transparent;border-radius:6px;background:transparent;color:#284762;font:650 13px/1.35 system-ui,Arial;text-decoration:none;white-space:nowrap;cursor:pointer}
+.ams-nav20-control:hover{background:#f4f8ff;color:#183e66}
+.ams-nav20-control:focus-visible{outline:2px solid #3777bc;outline-offset:2px}
+.ams-nav20 [aria-current="page"]{color:#fff;background:#244f7b;border-color:#244f7b}
+.ams-nav20 #mapScopesLink{margin-inline-start:8px;border-left:1px solid #aac0d7}
+a{color:#174a7a} main{margin:20px auto;padding:0 20px;max-width:1500px}
+h1{font-size:20px;margin-top:0} label{display:grid;gap:4px;min-width:0} input,select,button{font:inherit;padding:8px;border:1px solid #b5c5da;border-radius:6px;background:white;color:#142238}
+button{cursor:pointer}.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:end;margin-bottom:12px}
+.layout{display:grid;grid-template-columns:minmax(290px,380px) minmax(0,1fr);gap:16px}
+.panel{background:white;border:1px solid #cbd7e7;border-radius:10px;padding:14px;min-width:0}
+#locations{list-style:none;padding:0;margin:0;max-height:65vh;overflow:auto}
+#locations>li{border:1px solid #e2e8f1;border-radius:8px;margin-bottom:8px;overflow:hidden}
+#locations h2{margin:0;padding:9px 10px;background:#f2f5fa;font-size:14px}
+#locations .sites{list-style:none;margin:0;padding:0}
+#locations .sites li{padding:9px 10px;border-top:1px solid #e8eef5}
+.location-name{display:block;font-weight:650;margin-bottom:4px}
+.map{min-height:max(520px,calc(100vh - 220px));margin-top:12px;background:#eef3f8;border-radius:8px}
+[hidden]{display:none!important}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 0;padding:0;list-style:none}
+.legend li::before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--pin);margin-right:5px}
+@media(max-width:760px){.ams-nav20-inner{padding-inline:12px;gap:2px}.ams-nav20-control{padding-inline:8px}}
+@media(max-width:750px){.layout{grid-template-columns:1fr}.map{min-height:360px}}
+</style>
+<script src="/company-map.js" defer></script>
+</head>
+<body>
+<header class="portal-header"><div><strong id="portalTitle">Audit Grid 2.0</strong><div class="meta" id="identity"></div></div><form method="post" action="/auth/logout"><button type="submit">Log out</button></form></header>
+<nav class="ams-nav20" aria-label="Portal sections"><div class="ams-nav20-inner">
+<a class="ams-nav20-control" href="/">Grid</a>
+<a class="ams-nav20-control" id="availabilityLink" href="/my-availability-20">Availability</a>
+<a class="ams-nav20-control" href="/?section=companies">Companies</a>
+<a class="ams-nav20-control" href="/company-map" aria-current="page">Company Map</a>
+<a class="ams-nav20-control" href="/rotation">Rotation</a>
+<a class="ams-nav20-control" id="mapScopesLink" href="/?section=scopes" data-manager-section hidden>Scopes</a>
+<a class="ams-nav20-control" href="/?section=auditors" data-manager-section hidden>Staff</a>
+<a class="ams-nav20-control" href="/notifications-manager-20" data-manager-section hidden>Notifications</a>
+</div></nav>
+<main>
+<div class="layout">
+<section class="panel" aria-label="Locations">
+<h1>Company Map</h1>
+<div class="filters">
+<label>Search company or location <input id="search" type="search"></label>
+<label>Country <select id="country"><option value="">All countries</option><option>Spain</option><option>Portugal</option></select></label>
+<label>Region <select id="region"><option value="">All regions</option></select></label>
+<label>Locations <select id="type"><option value="">HQ and sites</option><option value="hq">HQ only</option><option value="site">Sites only</option></select></label>
+<label><span><input id="active" type="checkbox" checked> Active only</span></label>
+<label><span><input id="companies" type="checkbox" checked> Companies</span></label>
+<label><span><input id="workload" type="checkbox" checked> My audit workload</span></label>
+<label id="otherWorkloadToggle" hidden><span><input id="otherWorkload" type="checkbox"> Other future audits</span></label>
+<button id="refresh" type="button">Reload</button>
+</div>
+<p id="status" role="status">Loading locations…</p>
+<ul id="locations"></ul><details id="issues" hidden><summary>Location data issues</summary><ul id="issueList"></ul></details></section>
+<section class="panel" aria-label="Google Maps">
+<button id="allow" type="button">Show Google Maps</button>
+<button id="decline" type="button">Keep map off</button>
+<button id="fit" type="button" hidden>Fit mainland Spain &amp; Portugal</button>
+<p id="mapStatus" role="status">Google Maps loads when you choose to show it.</p>
+<div id="map" class="map" hidden></div>
+<ul class="legend" aria-label="Map legend">
+<li style="--pin:#2867dd">HQ</li><li style="--pin:#18865a">Site</li>
+<li id="ownAuditLegend" style="--pin:#cb7400" hidden>My audit workload</li>
+<li id="otherAuditLegend" style="--pin:#7946ad" hidden>Other future audits</li>
+</ul>
+</section>
+</div>
+</main>
+</body>
+</html>

@@ -19,11 +19,12 @@ const normalizedHeaders=headers=>{
 };
 export function createAtomicExtensionService20({store,gate,preflight,buildModelCWriteSet,projector,appendProjector,deferNotification=false,nativeModelCOnly=false}={}){
  if(typeof store?.readAudit!=='function'||typeof store?.readOutbox!=='function'||
-    typeof store?.commit!=='function'||typeof store?.markProjected!=='function'||
+    typeof store?.commit!=='function'||
     typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||
-    typeof gate?.uncertain!=='function'||typeof preflight!=='function'||
+    typeof gate?.uncertain!=='function'||
+    (!nativeModelCOnly&&(typeof store?.markProjected!=='function'||typeof preflight!=='function'||
     typeof projector?.apply!=='function'||typeof projector?.inspect!=='function'||
-    typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function')
+    typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function')))
   throw Error('EXT_ATOMIC_SERVICE_CONFIG_INVALID');
  async function commit({actor,body}={}){
   const auditId=str(body?.auditId),obligationId=str(body?.obligationId),
@@ -65,8 +66,9 @@ export function createAtomicExtensionService20({store,gate,preflight,buildModelC
     }));
     const headers=previous.snapshot.headers,row=previous.snapshot.row.slice();
     const set=(name,value)=>{
-     const index=headers.indexOf(name);
-     if(index<0||headers.lastIndexOf(name)!==index)throw Error('EXT_ATOMIC_MODEL_C_SNAPSHOT_SCHEMA_INVALID');
+     const keys=headers.map(header=>str(header).toLowerCase());
+     const keyword=name.toLowerCase(),index=keys.indexOf(keyword);
+     if(index<0||keys.lastIndexOf(keyword)!==index)throw Error('EXT_ATOMIC_MODEL_C_SNAPSHOT_SCHEMA_INVALID');
      row[index]=value;
     };
     const patch={auditId,extensionApplied:aggregateApplied,expiryZ:aggregate.earliestExpiry,

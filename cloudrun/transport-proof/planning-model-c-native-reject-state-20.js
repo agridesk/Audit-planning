@@ -6,15 +6,15 @@ const column=(headers,key)=>{
  if(index<0||headers.lastIndexOf(key)!==index)throw fail('REFERENCE_SCHEMA');
  return index;
 };
-export async function writeNativeRejectCompanyState20(tx,{action,evidence,modelCLifecycle,now}){
+export async function writeNativeRejectCompanyState20(tx,{action,evidence,modelCLifecycle,now,production=false}){
  if(action!=='REJECT'||!evidence||evidence.companyUid!==modelCLifecycle?.companyUid||
     !Array.isArray(evidence.companyObligations)||!Array.isArray(evidence.relations)||
-    !evidence.relations.length||evidence.companyObligations.length>200)
+    !production&&!evidence.relations.length||evidence.companyObligations.length>200)
   throw fail('STATE_EVIDENCE_INVALID');
  const {companyUid,companyObligations,relations}=evidence;
  const closed=new Set(modelCLifecycle.closed.map(row=>row.obligationId));
  const scopeCodes=new Set(modelCLifecycle.closed.map(row=>row.scopeCode));
- if(new Set(relations.map(x=>x.scopeCode)).size!==scopeCodes.size||relations.length!==scopeCodes.size||
+ if(new Set(relations.map(x=>x.scopeCode)).size!==relations.length||!production&&relations.length!==scopeCodes.size||
     relations.some(relation=>!scopeCodes.has(relation.scopeCode))||!closed.size||
     new Set(companyObligations.map(x=>x.obligationId)).size!==companyObligations.length)
   throw fail('RELATIONSHIP_MEMBERSHIP_MISMATCH');
@@ -51,5 +51,5 @@ export async function writeNativeRejectCompanyState20(tx,{action,evidence,modelC
  tx.set('companyReference',companyUid,{...company,cells:companyCells});
  tx.set('referenceMeta','companies',{...cm,revision:cm.revision+1,lastWriter:'MODEL_C_NATIVE_REJECT'});
  for(const update of updates)tx.set('companyScopeReference',update.id,update.value);
- tx.set('referenceMeta','company_scopes',{...sm,revision:sm.revision+1,lastWriter:'MODEL_C_NATIVE_REJECT'});
+ if(updates.length)tx.set('referenceMeta','company_scopes',{...sm,revision:sm.revision+1,lastWriter:'MODEL_C_NATIVE_REJECT'});
 }

@@ -1,5 +1,9 @@
 import {resolveProdRuntimeIdentity} from './prod-runtime-identity-20.mjs';
 const DEV_PORTAL_HOST='ams-fase12-dev-zwtcar7xpa-ew.a.run.app';
+export function operationalFirestoreOnly20(env){
+ return env.AMS_RUNTIME_ENV==='DEV'&&env.AMS_DEV_FIRESTORE_ONLY==='true'||
+  env.AMS_RUNTIME_ENV==='PROD'&&env.AMS_PROD_FIRESTORE_ONLY==='true';
+}
 // Deployment configuration for the shared AMS 2.0 runtime.
 // PROD is opt-in and must be configured independently from DEV.
 export function resolveAmsRuntimeConfig(env, projectId) {
@@ -7,11 +11,15 @@ export function resolveAmsRuntimeConfig(env, projectId) {
  const mode=String(env.AMS_RUNTIME_ENV||'DEV').trim().toUpperCase();
  if(!['DEV','PROD'].includes(mode))throw Error('AMS_RUNTIME_ENV_INVALID');
  if(mode==='DEV'){
+  if(env.AMS_PROD_FIRESTORE_ONLY==='true')throw Error('AMS_PROD_FIRESTORE_ONLY_IN_DEV');
   if(project!=='audit-management-system-dev')throw Error('AVAILABILITY_DEV_PROJECT_ONLY');
-  const spreadsheet=String(env.DEV_SSOT_SPREADSHEET_ID||'').trim();
-  if(!spreadsheet)throw Error('AVAILABILITY_DEV_SHEET_REQUIRED');
+  const firestoreOnly=operationalFirestoreOnly20({...env,AMS_RUNTIME_ENV:mode});
+  const spreadsheet=firestoreOnly?'':String(env.DEV_SSOT_SPREADSHEET_ID||'').trim();
+  if(!firestoreOnly&&!spreadsheet)throw Error('AVAILABILITY_DEV_SHEET_REQUIRED');
   if(env.AMS_PROD_RELEASE_ENABLED==='true')throw Error('AMS_PROD_RELEASE_FLAG_IN_DEV');
-  return Object.freeze({mode,project,spreadsheet,isDev:true,origin:'https://'+DEV_PORTAL_HOST});
+  if(firestoreOnly&&env.AMS_AUTH_FAST_OTP_ENABLED!=='true')throw Error('AMS_DEV_FIRESTORE_OTP_REQUIRED');
+  if(firestoreOnly&&env.AMS_AUTH_LOGOUT_REVOCATION_ENABLED!=='true')throw Error('AMS_DEV_FIRESTORE_LOGOUT_REQUIRED');
+  return Object.freeze({mode,project,spreadsheet,isDev:true,origin:'https://'+DEV_PORTAL_HOST,...(firestoreOnly?{firestoreOnly}:{})});
  }
  // An explicit release switch, exact project binding and independent sheet prevent DEV data reaching PROD.
  if(env.AMS_PROD_RELEASE_ENABLED!=='true')throw Error('AMS_PROD_NOT_AUTHORIZED');
@@ -23,20 +31,23 @@ export function resolveAmsRuntimeConfig(env, projectId) {
  const availabilityCollection=String(env.AMS_PROD_AVAILABILITY_COLLECTION||'').trim();
  if(!/^ams_availability_20_prod(?:_[a-z0-9_]+)?$/.test(availabilityCollection))throw Error('AMS_PROD_AVAILABILITY_COLLECTION_REQUIRED');
  if(availabilityCollection===String(env.AMS_DEV_AVAILABILITY_COLLECTION||'ams_availability_20_dev').trim())throw Error('AMS_PROD_AVAILABILITY_COLLECTION_NOT_ISOLATED');
- const spreadsheet=String(env.AMS_PROD_SSOT_SPREADSHEET_ID||'').trim();
- if(!spreadsheet||spreadsheet===String(env.DEV_SSOT_SPREADSHEET_ID||'').trim())throw Error('AMS_PROD_SHEET_NOT_ISOLATED');
- const gasWriteUrl=String(env.AMS_PROD_GAS_WRITE_URL||'').trim();
- if(!/^https:\/\//.test(gasWriteUrl))throw Error('AMS_PROD_GAS_WRITE_URL_REQUIRED');
- if(gasWriteUrl===String(env.GAS_DEV_WRITE_URL||'').trim())throw Error('AMS_PROD_GAS_BRIDGE_NOT_ISOLATED');
- const prodWriteKey=String(env.AMS_PROD_EXTERNAL_WRITE_BRIDGE_KEY||'').trim();
- if(prodWriteKey.length<32)throw Error('AMS_PROD_WRITE_BRIDGE_KEY_REQUIRED');
- if(prodWriteKey===String(env.AMS_EXTERNAL_WRITE_BRIDGE_KEY||'').trim())throw Error('AMS_PROD_WRITE_KEY_NOT_ISOLATED');
+ const firestoreOnly=operationalFirestoreOnly20({...env,AMS_RUNTIME_ENV:mode});
+ const spreadsheet=firestoreOnly?'':String(env.AMS_PROD_SSOT_SPREADSHEET_ID||'').trim();
+ const gasWriteUrl=firestoreOnly?'':String(env.AMS_PROD_GAS_WRITE_URL||'').trim();
+ if(!firestoreOnly){
+  if(!spreadsheet||spreadsheet===String(env.DEV_SSOT_SPREADSHEET_ID||'').trim())throw Error('AMS_PROD_SHEET_NOT_ISOLATED');
+  if(!/^https:\/\//.test(gasWriteUrl))throw Error('AMS_PROD_GAS_WRITE_URL_REQUIRED');
+  if(gasWriteUrl===String(env.GAS_DEV_WRITE_URL||'').trim())throw Error('AMS_PROD_GAS_BRIDGE_NOT_ISOLATED');
+  const prodWriteKey=String(env.AMS_PROD_EXTERNAL_WRITE_BRIDGE_KEY||'').trim();
+  if(prodWriteKey.length<32)throw Error('AMS_PROD_WRITE_BRIDGE_KEY_REQUIRED');
+  if(prodWriteKey===String(env.AMS_EXTERNAL_WRITE_BRIDGE_KEY||'').trim())throw Error('AMS_PROD_WRITE_KEY_NOT_ISOLATED');
+ }
  const prodSessionSecret=String(env.AMS_PROD_SESSION_SIGNING_SECRET||'').trim();
  if(prodSessionSecret.length<32)throw Error('AMS_PROD_SESSION_SECRET_REQUIRED');
  if(prodSessionSecret===String(env.AMS_SESSION_SIGNING_SECRET||'').trim())throw Error('AMS_PROD_SESSION_SECRET_NOT_ISOLATED');
  const origin=String(env.AMS_PROD_ALLOWED_ORIGIN||'').trim();
  if(!/^https:\/\//.test(origin)||origin===String(env.DEV_ALLOWED_ORIGIN||'').trim())throw Error('AMS_PROD_ORIGIN_NOT_ISOLATED');
- return Object.freeze({mode,project,spreadsheet,isDev:false,origin,gasWriteUrl,runtimeServiceAccount,availabilityCollection});
+ return Object.freeze({mode,project,spreadsheet,isDev:false,origin,gasWriteUrl,runtimeServiceAccount,availabilityCollection,firestoreOnly});
 }
 
 /** A Cloud Run revision tag is never a second functional AMS DEV environment.

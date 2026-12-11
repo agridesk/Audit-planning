@@ -1,3 +1,4 @@
+import {auditDay20,lastBookedDay20,operationalDay20} from './audit-day-policy-20.mjs';
 import {createHash} from 'node:crypto';
 import {directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
 import {resolveCompanyScopeHours20} from './company-scope-hours-resolver-20.js';
@@ -46,6 +47,13 @@ export async function planNativeModelCComplete20({
     !Number.isSafeInteger(previous.revision)||!Number.isInteger(hoursDedicated*4)||hoursDedicated<=0||
     !['manager','auditor'].includes(actor?.role)||actor.role==='auditor'&&actor.auditorId!==previous.auditorId)
   throw fail('AUDIT_NOT_ACTIONABLE');
+ const dateColumn=headers.findIndex(name=>['date planned','date - planned','date_planned'].includes(clean(name).toLowerCase()));
+ const lastBookedDay=lastBookedDay20(previous.blocks??[],snapshot.row[dateColumn]);
+ const executionDay=auditDay20(actualExecutionDate)||lastBookedDay;
+ if(actualExecutionDate&&!auditDay20(actualExecutionDate))throw fail('EXECUTION_DATE_INVALID');
+ const today=operationalDay20(now);
+ if(executionDay>today||lastBookedDay>today)
+  throw Object.assign(fail('FUTURE_EXECUTION_DATE'),{writeOutcome:'NOT_COMMITTED'});
  const companyUid=clean(snapshot.row[column(headers,'Company_UID')]),company=clean(snapshot.row[column(headers,'Company')]);
  if(!company||!companyUid||clean(snapshot.row[column(headers,'Auditor_UID')])!==previous.auditorId||
     context?.auditId!==auditId||context.companyUid!==companyUid||context.pilotOnly||!context.obligations.length)
@@ -129,7 +137,7 @@ export async function planNativeModelCComplete20({
  const {projectionWrites,projectionPreconditions,appendIntents,projectionEnsureRows,...base}=snapshot;
  const completedAt=now.slice(0,10),realizedAudit={auditId,auditorUid:previous.auditorId,company,companyUid,
   status:'Completed',completedAt,year:Number(completedAt.slice(0,4)),scopeSlots:[...slots].sort()};
- const executedThrough=actualExecutionDate||(previous.blocks??[]).map(block=>block.date).filter(iso).sort().at(-1)||null;
+ const executedThrough=executionDay||null;
  const certificateFollowup=needsCertificate?{state:'PENDING',companyUid,obligationIds:closed.map(item=>item.obligationId),
   scopeCodes:missingCertificateScopes,executedThrough,alertFrom:executedThrough?addMonths(executedThrough,3):null}:undefined;
  const projectionPlan={...base,row,status:'Completed',assignedTo:'',sourceRevision:directLifecycleRowRevision20(headers,row),
@@ -170,7 +178,7 @@ export function completedPlannedHours20(snapshot,committedBlocks){
  return minutes/60;
 }
 
-export function createNativeModelCComplete20({store,gate,readContext,readCompanyObligations,readReference,readDependencies,qualifySuccessor}){
+export function createNativeModelCComplete20({store,gate,readContext,readCompanyObligations,readReference,readDependencies,qualifySuccessor,notifyCompletion=false}){
  const readTerms=async()=>Object.fromEntries(await Promise.all(
   Object.entries({catalog:'config_scopes',companyScopes:'company_scopes',hourOverrides:'company_scope_hours',scopeVersions:'scope_versions'})
    .map(async([key,table])=>[key,await readReference(table)])));
@@ -305,6 +313,14 @@ export function createNativeModelCComplete20({store,gate,readContext,readCompany
    ]);
    const plan=await planNativeModelCComplete20({previous,context,companyObligations,dependencies,catalog,
     companyScopes,hourOverrides,scopeVersions,qualifySuccessor,actor,operationId,hoursDedicated,actualExecutionDate,now:new Date().toISOString()});
+   if(notifyCompletion){
+    const {company}=plan.projectionPlan.realizedAudit;
+    plan.nativeEvents.push({kind:'MODEL_C_LIFECYCLE_NOTIFICATION',payload:{
+     eventType:'AUDIT_COMPLETED',auditId,
+     subject:`Audit completed – ${company}`,
+     body:`The audit for ${company} is complete.\nDedicated hours: ${hoursDedicated}\nAudit ID: ${auditId}`
+    }});
+   }
    attempted=true;
    const receipt=await store.commitMulti({operationId,actorId,action:'COMPLETE',...plan}).catch(error=>{
     definitelyRejected=error?.writeOutcome==='NOT_COMMITTED';throw error;

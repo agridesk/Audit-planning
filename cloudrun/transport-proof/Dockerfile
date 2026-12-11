@@ -101,6 +101,17 @@ COPY availability-my-calendar-20.html ./
 COPY scheduling-delta-test.mjs ./
 COPY manager-portal.html ./
 COPY manager-portal.js ./
+COPY audit-day-policy-20.mjs ./
+COPY company-map-data-20.mjs ./
+COPY company-map.html ./
+COPY company-map.js ./
+COPY firestore-only-acceptance-20.mjs ./
+COPY observer-audit-grid-20.js ./
+COPY portal-chrome-20.mjs ./
+COPY portal-dialogs-20.html ./
+COPY prod-portal-origin-alias-20.mjs ./
+COPY sheet-import-audits-20.mjs ./
+COPY staff-observer-store-20.js ./
 ENV NODE_ENV=production
 EXPOSE 8080
 CMD ["npm","start"]

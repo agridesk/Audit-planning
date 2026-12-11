@@ -7,7 +7,8 @@ import {writeNativeModelCPlanContext20} from './planning-model-c-native-plan-com
 import {writeNativeRejectCompanyState20} from './planning-model-c-native-reject-state-20.js';
 import {persistNativeModelCPublication20,validateNativeModelCPublication20} from './planning-model-c-native-publication-20.js';
 import {materializeStandaloneModelCVisit20} from './planning-model-c-standalone-visit-20.js';
-import {prepareCompanyScopeAuditDestination20} from './company-scope-audit-destination-20.js';
+import {writeSheetAuditImport20} from './sheet-import-audits-20.mjs';
+import {companyScopeAuditReferenceHeaders20,prepareCompanyScopeAuditDestination20} from './company-scope-audit-destination-20.js';
 import {writeModelCExtensionInPlanningTransaction20} from './planning-model-c-extension-commit-20.js';
 import {writeModelCComposition20} from './planning-model-c-composition-commit-20.js';
 import {writeModelCLifecycle20,writeModelCSuccessors20} from './planning-model-c-lifecycle-commit-20.js';
@@ -21,6 +22,15 @@ import {randomUUID,createHash} from 'node:crypto';
 import {isValidRotationRealizedAudit20,rotationRealizedAuditDocumentId20} from './rotation-realized-audit-firestore-20.mjs';
 import {companyFirstCertificationDate20} from './company-management-readmodel-20.js';
 const clone=x=>structuredClone(x);
+function snapshotWithClientAttribution(next,previous){
+ const snapshot=clone(next);
+ if(!previous)return snapshot;
+ for(const field of ['clientAttribution','importOrder']){
+  if(Object.hasOwn(previous,field))snapshot[field]=clone(previous[field]);
+  else delete snapshot[field];
+ }
+ return snapshot;
+}
 const str=x=>String(x??'').trim();
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=180&&!/[\\/]/.test(x)&&x!=='.'&&x!=='..';
 export const isPlanningDocumentId20=validId;
@@ -111,11 +121,15 @@ function claimsFor(blocks,auditorId,{includePast=false}={}){
  }
  return [...result.values()].sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
-export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',singleSavePilotAuditId='',productionRealizedHours=false,productionManagerLifecycle=false,automaticReadjustEcas=false}={}){
- const production=productionRealizedHours||productionManagerLifecycle;
+export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',singleSavePilotAuditId='',productionRealizedHours=false,productionManagerLifecycle=false,productionNativeWorkflow=false,productionEventDelivery=false,productionNativeReadjust=false,automaticReadjustEcas=false}={}){
+ const production=productionRealizedHours||productionManagerLifecycle||productionNativeWorkflow;
+ if(productionNativeWorkflow&&(productionRealizedHours||productionManagerLifecycle))throw Error('PLANNING_FIRESTORE_PROD_MODE_CONFLICT');
+ if(productionEventDelivery&&!productionNativeWorkflow)throw Error('PLANNING_FIRESTORE_PROD_EVENT_MODE_INVALID');
+ if(productionNativeReadjust&&!productionNativeWorkflow)throw Error('PLANNING_FIRESTORE_PROD_READJUST_MODE_INVALID');
  if(production&&(projectId!=='audit-management-system-2-prod'||prefix!=='ams_planning_20_prod'||!['(default)','ams-release-check'].includes(databaseId)))
   throw Error('REALIZED_HOURS_PROD_FIRESTORE_BINDING_INVALID');
  const nativeDev=projectId==='audit-management-system-dev'&&prefix==='ams_planning_20_dev';
+ const nativeWorkflow=nativeDev||productionNativeWorkflow;
  if(singleSavePilotAuditId&&(projectId!=='audit-management-system-dev'||prefix!=='ams_planning_20_dev'||typeof singleSavePilotAuditId!=='string'))
   throw Error('MODEL_C_SINGLE_PILOT_FENCE_CONFIG_INVALID');
  const assertPilotWrite=(auditIds,allowNativeSave=false)=>{
@@ -131,9 +145,14 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  if(productionRealizedHours)coll.rotationImported=coll.migratedRotation;
  coll.companyScopeHoursReference='ams_reference_20_dev_company_scope_hours';
  coll.companyScopeAuditTrail='ams_reference_20_dev_change_log';
- if(productionManagerLifecycle){
+ coll.companyScopeAuditSeries=prefix+'_company_scope_audit_series';
+ if(productionManagerLifecycle||productionNativeWorkflow){
   coll.referenceMeta='ams_reference_20_prod_meta';
   coll.companyReference='ams_reference_20_prod_companies';
+  coll.companyScopeReference='ams_reference_20_prod_company_scopes';
+  coll.companyScopeHoursReference='ams_reference_20_prod_company_scope_hours';
+  coll.companyScopeAuditTrail='ams_reference_20_prod_change_log';
+  coll.rotationImported='ams_rotation_realized_audits_20_prod';
   coll.modelCObligation='ams_scope_extension_20_prod_obligation';
   coll.modelCAuditContext='ams_scope_extension_20_prod_auditcontext';
  }
@@ -255,7 +274,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  async function readRejectedAudit(auditId){return clone((await get('rejectedAudit',auditId))?.value??null);}
  async function readAudit(auditId){return clone((await get('audit',auditId))?.value??null);}
  async function saveReadyAdjustment({auditId,actor,proposalId,baseRevision,bookingRevision,blocks,scopes,externalReason}){
-  if(!nativeDev||actor?.role!=='manager'||![auditId,actor.auditorId,proposalId].every(validId))throw Error('ADJUSTMENT_REQUEST_FORBIDDEN');
+  if(!(nativeDev||productionNativeReadjust)||actor?.role!=='manager'||![auditId,actor.auditorId,proposalId].every(validId))throw Error('ADJUSTMENT_REQUEST_FORBIDDEN');
   return transaction(async tx=>{
    const audit=(await tx.get('audit',auditId))?.value;
    const context=(await tx.get('modelCAuditContext',auditId))?.value;
@@ -269,7 +288,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   });
  }
  async function declineReadyAdjustment({auditId,actor,proposalId}){
-  if(!nativeDev||actor?.role!=='auditor'||![auditId,actor.auditorId,proposalId].every(validId))throw Error('ADJUSTMENT_REQUEST_FORBIDDEN');
+  if(!(nativeDev||productionNativeReadjust)||actor?.role!=='auditor'||![auditId,actor.auditorId,proposalId].every(validId))throw Error('ADJUSTMENT_REQUEST_FORBIDDEN');
   return transaction(async tx=>{
    const audit=(await tx.get('audit',auditId))?.value;
    const proposal=resolveReadyAdjustment20({audit,proposalId,actorUid:actor.auditorId,decision:'DECLINE',now:new Date().toISOString()});
@@ -290,7 +309,10 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  }
  async function readReadjustEcasBriefing(audit,read=get,at=Date.now()){
   const pending=await pendingReadjustNotice(audit,read,at);
-  if(automaticReadjustEcas&&nativeDev&&audit.snapshot.status==='Accepted'&&
+  const importedEcas=audit.snapshot.clientAttribution;
+  const legacyBaselineAllowed=nativeDev||productionNativeReadjust&&importedEcas?.clientCode==='ECAS'&&
+   importedEcas.source==='OWNER_CONFIRMED_PROD_1_0_CUTOVER';
+  if(automaticReadjustEcas&&legacyBaselineAllowed&&audit.snapshot.status==='Accepted'&&
    (!audit.ecasApprovalOperationId||pending?.baselineOperationId===null)){
    if(pending)return pending.events[0].payload.ecasBriefing;
    const {headers,row}=audit.snapshot;
@@ -308,10 +330,14 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    previousBlocks:pending?.events[0].payload.ecasBriefing.previousBlocks||audit.blocks};
   if(audit.snapshot.status!=='Accepted'||!verifiedNativeEcasApprovalReceipt20(prior,source,batch))
    throw Object.assign(Error('READJUST_ECAS_EVIDENCE_UNVERIFIED'),{writeOutcome:'NOT_COMMITTED'});
-  return source.events.find(event=>event.payload?.eventType==='ECAS_AUDIT_APPROVAL_DIGEST').payload.ecasBriefing;
+  for(const event of source.events){
+   const briefing=event.payload?.ecasBriefing??event.payload?.ecasSwapBriefings?.find(item=>item.auditId===audit.auditId);
+   if(briefing?.auditId===audit.auditId)return briefing;
+  }
+  throw Object.assign(Error('READJUST_ECAS_EVIDENCE_UNVERIFIED'),{writeOutcome:'NOT_COMMITTED'});
  }
  async function commitReadjustTime({auditId,operationId,actorRole,actorUid,expectedRevision,expectedSourceRevision,requestedBlocks,reason,externalReason,readyProposalId}){
-  if(!nativeDev||(readyProposalId?actorRole!=='auditor'||!validId(readyProposalId):actorRole!=='manager')||
+  if(!(nativeDev||productionNativeReadjust)||(readyProposalId?(actorRole!=='auditor'||!validId(readyProposalId)):actorRole!=='manager')||
    ![auditId,operationId,actorUid].every(validId)||!Number.isSafeInteger(expectedRevision))
    throw Error('READJUST_REQUEST_INVALID');
   const requestDigest=hex(JSON.stringify([auditId,actorUid,expectedRevision,expectedSourceRevision,requestedBlocks,reason,externalReason,
@@ -359,7 +385,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    let ecasQueued=false;
    if(previousEcas){
     const {auditorReassigned,...prior}=previousEcas;
-    const automatic=automaticReadjustEcas&&projectId==='audit-management-system-dev'&&prefix==='ams_planning_20_dev';
+    const automatic=automaticReadjustEcas&&(nativeDev||productionNativeReadjust);
     const pending=automatic?await pendingReadjustNotice(audit,tx.get,Date.parse(now)):null;
     const previousBlocks=pending?.events[0].payload.ecasBriefing.previousBlocks||change.trail.beforeBlocks;
     const baselineOperationId=pending?pending.baselineOperationId:(audit.ecasApprovalOperationId||null);
@@ -458,13 +484,20 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    if(seen===undefined)throw Error('PLANNING_TX_DELETE_WITHOUT_READ');
    if(seen)writes.push({delete:target,currentDocument:{updateTime:seen.updateTime}});
   };
+  const rollback=()=>request(base+':rollback','POST',{transaction:tx}).catch(()=>null);
   let result;
   try{result=await fn({get:getInTx,set,remove});}
-  catch(error){if(error&&typeof error==='object')error.writeOutcome='NOT_COMMITTED';throw error;}
-  // Firestore read/write transactions are all-or-nothing: never silently
-  // accept a planning command which staged no durable mutation.
-  if(!writes.length){if(result?.replayed===true||result?.seeded===false&&result?.idempotent===true)return result;throw outcomeError('PLANNING_TX_EMPTY_WRITESET','NOT_COMMITTED');}
-  if(writes.length>500)throw outcomeError('PLANNING_FIRESTORE_WRITE_LIMIT','NOT_COMMITTED');
+  catch(error){await rollback();if(error&&typeof error==='object')error.writeOutcome='NOT_COMMITTED';throw error;}
+  if(!writes.length){
+   // A replay still holds Firestore read locks until the transaction closes.
+   await rollback();
+   if(result?.replayed===true||result?.unchanged===true||result?.seeded===false&&result?.idempotent===true)return result;
+   throw outcomeError('PLANNING_TX_EMPTY_WRITESET','NOT_COMMITTED');
+  }
+  if(writes.length>500){
+   await rollback();
+   throw outcomeError('PLANNING_FIRESTORE_WRITE_LIMIT','NOT_COMMITTED');
+  }
   let committed;
   try{committed=await request(base+':commit','POST',{transaction:tx,writes});}
   catch{throw outcomeError('PLANNING_FIRESTORE_COMMIT_OUTCOME_UNKNOWN','UNKNOWN');}
@@ -503,23 +536,30 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   const publishedNatively=validateNativeModelCPublication20({nativeEvents,action,nextSnapshot,
    nativeModelC:Boolean(modelCExtension||modelCPlan||modelCApproval||modelCCancel),legacyIntents:deferredNotificationIntents});
   const nativeManagerAction=action==='APPROVE'&&modelCApproval&&!modelCCancel||action==='CANCEL'&&modelCCancel&&!modelCApproval;
+  const nativeExtensionAction=['EXT_APPLY','EXT_UNDO'].includes(action);
   if(productionManagerLifecycle&&(!nativeManagerAction||!publishedNatively||modelCExtension||modelCPlan||deferredNotificationIntents!==undefined))
    throw outcomeError('PROD_NATIVE_MANAGER_LIFECYCLE_REQUIRED','NOT_COMMITTED');
+  if(productionNativeWorkflow&&(!publishedNatively||
+     !(['PLAN','APPROVE','ACCEPT','CANCEL'].includes(action)||
+       nativeExtensionAction&&modelCExtension||action==='TRANSFER'&&modelCCancel?.transfer?.keepBooking===true)))
+   throw outcomeError('PROD_NATIVE_WORKFLOW_REQUIRED','NOT_COMMITTED');
   const keptTransfer=modelCCancel?.transfer?.keepBooking===true;
   if((modelCCancel!==undefined)!==(publishedNatively&&['CANCEL','TRANSFER','READJUST'].includes(action))||
      modelCCancel&&Boolean(modelCCancel.transfer)!==(action==='TRANSFER')||
      modelCCancel&&Boolean(modelCCancel.readjust)!==(action==='READJUST')||
-     modelCCancel&&((!nativeDev&&!productionManagerLifecycle)||
+     modelCCancel&&((!nativeWorkflow&&!productionManagerLifecycle)||
       (keptTransfer?auditorId!==modelCCancel.transfer.toUid||!blocks.length||nextSnapshot?.status!=='Approved':
        auditorId||blocks.length||nextSnapshot?.status!=='Pending Planning')))
    throw outcomeError('MODEL_C_NATIVE_CANCEL_EVIDENCE_REQUIRED','NOT_COMMITTED');
   if((modelCApproval!==undefined)!==(publishedNatively&&['APPROVE','ACCEPT'].includes(action))||
-     modelCApproval&&!nativeDev&&!productionManagerLifecycle)
+     modelCApproval&&!nativeWorkflow&&!productionManagerLifecycle)
    throw outcomeError('LIFECYCLE_NATIVE_APPROVE_EVIDENCE_REQUIRED','NOT_COMMITTED');
   if((modelCPlan!==undefined)!==(publishedNatively&&action==='PLAN')||
-     modelCPlan&&(projectId!=='audit-management-system-dev'||prefix!=='ams_planning_20_dev'))
+     modelCPlan&&!nativeWorkflow)
    throw outcomeError('MODEL_C_NATIVE_PLAN_EVIDENCE_REQUIRED','NOT_COMMITTED');
-  if(modelCExtension!==undefined&&(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'||auditorId||blocks.length))
+  if(modelCExtension!==undefined&&(!nativeExtensionAction||auditorId||blocks.length||
+     (productionNativeWorkflow?!publishedNatively:
+      projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev')))
    throw outcomeError('EXT_ATOMIC_MODEL_C_TARGET_INVALID','NOT_COMMITTED');
   if(deferredNotificationIntents!==undefined&&(
    projectId!=='audit-management-system-dev'||prefix!=='ams_planning_20_dev'||
@@ -578,8 +618,9 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     if(!existing||existing.auditId!==auditId)throw Error('PLANNING_EXISTING_CLAIM_CORRUPT');
    }
    const nextRevision=expectedRevision+1,now=new Date().toISOString();
-   const canonical={...(old?.value?.preassignment?{preassignment:old.value.preassignment}:{}),auditId,revision:nextRevision,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),claimIds:newIds,pendingOperationId:publishedNatively?null:operationId,updatedAt:now,lastOperationId:operationId};
-   const outbox={auditId,operationId,actorId,action,revision:nextRevision,requestDigest,snapshot:clone(nextSnapshot),auditorId:auditorId||null,blocks:clone(blocks),...(dispatchMetadata?{dispatchMetadata:clone(dispatchMetadata)}:{}),state:publishedNatively?'PROJECTED':'PENDING',createdAt:now,...(publishedNatively?{publication:'FIRESTORE_ONLY'}:{})};
+   const snapshot=snapshotWithClientAttribution(nextSnapshot,old?.value?.snapshot);
+   const canonical={...(old?.value?.preassignment?{preassignment:old.value.preassignment}:{}),auditId,revision:nextRevision,snapshot,auditorId:auditorId||null,blocks:clone(blocks),claimIds:newIds,pendingOperationId:publishedNatively?null:operationId,updatedAt:now,lastOperationId:operationId};
+   const outbox={auditId,operationId,actorId,action,revision:nextRevision,requestDigest,snapshot,auditorId:auditorId||null,blocks:clone(blocks),...(dispatchMetadata?{dispatchMetadata:clone(dispatchMetadata)}:{}),state:publishedNatively?'PROJECTED':'PENDING',createdAt:now,...(publishedNatively?{publication:'FIRESTORE_ONLY'}:{})};
    if(publishedNatively&&action==='ACCEPT'&&nativeEvents.some(event=>event.payload.ecasBriefing))
     canonical.ecasApprovalOperationId=nativeEvents.some(event=>event.payload.requiresManagerRelease===true)?operationId+'_ECAS_RELEASE':operationId;
    if(modelCCancel?.transfer){
@@ -598,17 +639,35 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     tx.set('notification',operationId,{operationId,auditId,intents:clone(deferredNotificationIntents),
      state:'PENDING',attempts:0,nextAttemptAt:Date.now(),createdAt:now});
    }
-   if(modelCCancel!==undefined)await writeNativeModelCCancel20(tx,{audit:old.value,nextSnapshot,evidence:modelCCancel,actorId});
+   let externalScopes;
+   if(modelCCancel!==undefined){
+    const scopes=await writeNativeModelCCancel20(tx,{audit:old.value,nextSnapshot,evidence:modelCCancel,actorId});
+    if(nativeEvents.some(event=>event.payload.ecasBriefing))externalScopes=scopes;
+    if(action==='CANCEL'&&externalScopes&&old.value.ecasApprovalOperationId){
+     const priorId=old.value.ecasApprovalOperationId;
+     const previous=(await tx.get('nativeModelCEvent',priorId))?.value;
+     if(previous?.auditId===auditId&&['PENDING','AWAITING_MANAGER_RELEASE'].includes(previous.state)){
+      const superseded=previous.events.flatMap((event,index)=>
+       index>=previous.nextEvent&&event.payload?.eventType==='ECAS_AUDIT_APPROVAL_DIGEST'&&
+       !previous.providerAttemptStartedAt?.[index]?[index]:[]);
+      if(superseded.length)tx.set('nativeModelCEvent',priorId,{...previous,
+       suppressedEvents:[...new Set([...(previous.suppressedEvents??[]),...superseded])],
+       ...(previous.state==='AWAITING_MANAGER_RELEASE'?{state:'SUPPRESSED',settledAt:now}:{})});
+     }
+    }
+   }
    let publicationEvents=nativeEvents;
    if(modelCApproval!==undefined){
-    const scopes=await writeNativeModelCApproval20(tx,{audit:old.value,nextSnapshot,modelCApproval,auditorId,actorId,action});
-    const companyUid=modelCApproval.companyUid;
+    externalScopes=await writeNativeModelCApproval20(tx,{audit:old.value,nextSnapshot,modelCApproval,auditorId,actorId,action});
+   }
+   if(externalScopes){
+    const companyUid=modelCApproval?.companyUid??nativeEvents.find(event=>event.payload.ecasBriefing).payload.ecasBriefing.companyUid;
     const meta=(await tx.get('referenceMeta','companies'))?.value;
     const company=(await tx.get('companyReference',companyUid))?.value;
     const numberColumn=meta?.headers?.indexOf('Number')??-1;
     const mpsNumber=meta?.stale||company?.key!==companyUid||numberColumn<0?'':company.cells?.[numberColumn]??'';
     publicationEvents=nativeEvents.map(event=>event.payload.ecasBriefing?{...event,payload:{...event.payload,
-     ecasBriefing:{...event.payload.ecasBriefing,scopes,mpsNumber}}}:event);
+     ecasBriefing:{...event.payload.ecasBriefing,scopes:externalScopes,mpsNumber}}}:event);
    }
    if(modelCPlan!==undefined)await writeNativeModelCPlanContext20(tx,{auditId,audit:old.value,modelCPlan,nextSnapshot,singleSavePilotAuditId,actorId,auditorId});
    if(publishedNatively)await persistNativeModelCPublication20(tx,{operationId,auditId,action,nativeEvents:publicationEvents,now});
@@ -623,20 +682,25 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  async function commitMulti({operationId,actorId,action,entities,projectionPlan,modelCLifecycle,modelCComposition,nativeEvents,nativeRejectState}){
   assertPilotWrite(Array.isArray(entities)?entities.map(entity=>entity?.auditId):[]);
   if(!validId(operationId)||!validId(actorId)||!str(action)||!Array.isArray(entities)||!entities.length||entities.length>15||!projectionPlan||typeof projectionPlan!=='object')throw Error('PLANNING_MULTI_INPUT_INVALID');
-  if(modelCLifecycle!==undefined&&(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'))
+  if(modelCLifecycle!==undefined&&(!nativeWorkflow||databaseId!=='(default)'))
    throw Error('PLANNING_MULTI_MODEL_C_DEV_REQUIRED');
   const combinedBooking=action==='BOOK_COMBINED_VISIT';
-  if(combinedBooking&&(!nativeDev||entities.length<2||modelCLifecycle||modelCComposition||!Array.isArray(nativeEvents)||
+  const groupedScopeBooking=action==='VISIT_COMPOSITION_SEPARATELY'&&
+   modelCComposition?.scopeDependencies!==undefined&&modelCLifecycle===undefined;
+  if(combinedBooking&&(!nativeWorkflow||entities.length<2||modelCLifecycle||modelCComposition||!Array.isArray(nativeEvents)||
    entities.some(e=>e.remove||e.expectedRevision===null||!e.modelCPlan||!e.blocks?.length||!e.auditorId||
     e.nextSnapshot?.status!=='Approved'||e.nextSnapshot?.combinedVisitId!==operationId||
     e.auditorId!==entities[0].auditorId||e.modelCPlan.companyUid!==entities[0].modelCPlan?.companyUid)))
    throw outcomeError('COMBINED_VISIT_TRANSACTION_EVIDENCE_REQUIRED','NOT_COMMITTED');
   const publishedNatively=validateNativeModelCPublication20({nativeEvents,action,nextSnapshot:projectionPlan,
    nativeModelC:Boolean(modelCLifecycle||modelCComposition||combinedBooking)});
+  if(productionNativeWorkflow&&(!publishedNatively||!combinedBooking&&!groupedScopeBooking&&(!modelCLifecycle||!['COMPLETE','REJECT'].includes(action))))
+   throw outcomeError('PROD_NATIVE_WORKFLOW_REQUIRED','NOT_COMMITTED');
   if((nativeRejectState!==undefined)!==(publishedNatively&&action==='REJECT'))throw outcomeError('MODEL_C_NATIVE_REJECT_STATE_REQUIRED','NOT_COMMITTED');
   if(modelCComposition?.scopeDependencies!==undefined&&!publishedNatively)
    throw outcomeError('COMPOSITION_GROUP_FIRESTORE_ONLY_REQUIRED','NOT_COMMITTED');
-  if(modelCComposition!==undefined&&(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'))
+  if(modelCComposition!==undefined&&!(productionNativeWorkflow&&groupedScopeBooking)&&
+     (projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'))
    throw Error('COMPOSITION_MODEL_C_DEV_REQUIRED');
   const realizedAudit=projectionPlan.realizedAudit;
   if(action==='COMPLETE'&&(!isValidRotationRealizedAudit20(realizedAudit)||realizedAudit.auditId!==entities[0]?.auditId||entities[0]?.remove!==true))throw outcomeError('PLANNING_MULTI_REALIZED_AUDIT_REQUIRED','NOT_COMMITTED');
@@ -719,7 +783,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
      nextSnapshot:e.nextSnapshot,actorId,auditorId:e.auditorId});
    }
    const now=new Date().toISOString(),receipts=[];
-   if(nativeRejectState!==undefined)await writeNativeRejectCompanyState20(tx,{action,evidence:nativeRejectState,modelCLifecycle,now});
+   if(nativeRejectState!==undefined)await writeNativeRejectCompanyState20(tx,{action,evidence:nativeRejectState,
+    modelCLifecycle,now,production:productionNativeWorkflow});
    if(nativeRejectState!==undefined){
     if(sorted.length!==1||!sorted[0].remove||sorted[0].nextSnapshot.status!=='Rejected')
      throw Error('MODEL_C_REJECT_ARCHIVE_TARGET_INVALID');
@@ -744,7 +809,10 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    }
    for(const e of sorted){
     const old=existing.get(e.auditId),revision=(old?.value?.revision??-1)+1,claimIds=newClaimGroups.get(e.auditId).map(c=>c.claimId);
-    const canonical={...(old?.value?.preassignment?{preassignment:old.value.preassignment}:{}),auditId:e.auditId,revision,snapshot:clone(e.nextSnapshot),auditorId:e.remove?null:e.auditorId||null,blocks:e.remove?[]:clone(e.blocks||[]),claimIds,pendingOperationId:publishedNatively?null:operationId,removed:e.remove===true,updatedAt:now,lastOperationId:operationId};
+    const attributionSource=old?.value?.snapshot??
+     (groupedScopeBooking?existing.get(modelCComposition.sourceAuditId)?.value?.snapshot:undefined);
+    const snapshot=snapshotWithClientAttribution(e.nextSnapshot,attributionSource);
+    const canonical={...(old?.value?.preassignment?{preassignment:old.value.preassignment}:{}),auditId:e.auditId,revision,snapshot,auditorId:e.remove?null:e.auditorId||null,blocks:e.remove?[]:clone(e.blocks||[]),claimIds,pendingOperationId:publishedNatively?null:operationId,removed:e.remove===true,updatedAt:now,lastOperationId:operationId};
     tx.set('audit',e.auditId,canonical);
     receipts.push({auditId:e.auditId,revision,removed:e.remove===true});
    }
@@ -842,7 +910,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   });
  }
  async function setAllowSelfPlanning({auditId,operationId,actorId,expectedRevision,expectedSourceRevision,expectedValue,value}){
-  if(projectId!=='audit-management-system-dev'||prefix!=='ams_planning_20_dev'||databaseId!=='(default)'||
+  if(!(productionNativeWorkflow||nativeDev&&databaseId==='(default)')||
      !validId(auditId)||!validId(operationId)||!validId(actorId)||!Number.isSafeInteger(expectedRevision)||
      !str(expectedSourceRevision)||typeof expectedValue!=='boolean'||typeof value!=='boolean')
    throw outcomeError('SELF_PLANNING_NATIVE_INPUT_INVALID','NOT_COMMITTED');
@@ -866,7 +934,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    const [column]=columns;
    const existing=['x','yes','true','1','ja'].includes(str(snapshot.row[column]).toLowerCase());
    if(existing!==expectedValue)throw Error('STALE_SELF_PLANNING_VALUE');
-   if(existing===value)return {revision:current.revision,unchanged:true,state:'PROJECTED'};
+   if(existing===value)return {revision:current.revision,sourceRevision:expectedSourceRevision,unchanged:true,state:'PROJECTED'};
    const row=[...snapshot.row];row[column]=value?'Yes':'No';
    const revision=current.revision+1,now=new Date().toISOString();
    tx.set('audit',auditId,{...current,revision,snapshot:{...snapshot,row},updatedAt:now,lastOperationId:operationId});
@@ -1205,7 +1273,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   if(!validId(auditId))return '';
   const key=rotationRealizedAuditDocumentId20(auditId);
   const record=(await get('rotation',key))?.value??(await get('rotationImported',key))?.value;
-  return isValidRotationRealizedAudit20(record)&&record.auditId===auditId?record.companyUid:'';
+  const {sheetImport,...base}=record??{};
+  return isValidRotationRealizedAudit20(base)&&base.auditId===auditId?base.companyUid:'';
  }
  async function saveFirstCertificationDates(tx,companyUid,items){
   if(!items.length)return;
@@ -1230,7 +1299,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   if(changed)tx.set('referenceMeta','company_scopes',{...meta,revision:meta.revision+1,lastWriter:'CLOUD_RUN_CERTIFICATE_FOLLOWUP'});
  }
  async function startHistoricalCertificateFollowup({auditId,actorId,operationId,scopes,executedThrough,alertFrom,validThrough={},closedScopes={},firstCertifications=[]}){
-  if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'||
+  if(!(productionNativeWorkflow||(nativeDev&&databaseId==='(default)'))||
      ![auditId,actorId,operationId].every(validId)||!Array.isArray(scopes)||!scopes.length||
      scopes.some(({code,slot})=>!validId(code)||!validId(slot)))throw Error('CERTIFICATE_FOLLOWUP_INPUT_INVALID');
   const action='CERTIFICATE_FOLLOWUP_STARTED';
@@ -1247,7 +1316,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    if(live&&imported&&stableRotationAudit(live.value)!==stableRotationAudit(imported.value))
     throw Error('CERTIFICATE_HISTORICAL_AUDIT_HISTORY_CONFLICT');
    const audit=parent?.value,realized=live?.value??imported?.value;
-   if(!isValidRotationRealizedAudit20(realized)||realized.auditId!==auditId||!realized.companyUid||
+   const {sheetImport,...baseRealized}=realized??{};
+   if(!isValidRotationRealizedAudit20(baseRealized)||realized.auditId!==auditId||!realized.companyUid||
       scopes.some(({slot})=>!realized.scopeSlots.includes(slot))||audit&&(!audit.removed||audit.snapshot?.status!=='Completed'||
        audit.snapshot.certificateFollowup||audit.pendingOperationId))
     throw Error('CERTIFICATE_HISTORICAL_AUDIT_INELIGIBLE');
@@ -1265,7 +1335,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   });
  }
  async function settleCertificateFollowup({auditId,actorId,operationId,expectedRevision,validThrough,closedScopes={},successors=[],created=[],links=[],firstCertifications=[]}){
-  if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'||
+  if(!(productionNativeWorkflow||(nativeDev&&databaseId==='(default)'))||
      ![auditId,actorId,operationId].every(validId))throw Error('CERTIFICATE_FOLLOWUP_INPUT_INVALID');
   const action='CERTIFICATE_CONFIRMED';
   return transaction(async tx=>{
@@ -1310,12 +1380,19 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    return {auditId,state,replayed:false};
   });
  }
+ async function commitSheetAuditImport(plan,digest,{previewOnly=false}={}){
+  if(!['audit-management-system-dev','audit-management-system-2-prod'].includes(projectId)||
+     databaseId!=='ams-release-check'||(!nativeDev&&!productionNativeWorkflow))
+   throw outcomeError('AUDIT_IMPORT_REHEARSAL_DATABASE_REQUIRED','NOT_COMMITTED');
+  if(previewOnly)return writeSheetAuditImport20({get},plan,digest,{previewOnly:true});
+  return transaction(tx=>writeSheetAuditImport20(tx,plan,digest));
+ }
  async function commitCompanyScopeAudit(input){
-  if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev')
-   throw outcomeError('COMPANY_SCOPE_AUDIT_DEV_REQUIRED','NOT_COMMITTED');
-  const {operationId,actorId,auditId,obligationId,companyUid,scopeCode,destination,sourceAuditId,
+  if(!nativeWorkflow||databaseId!=='(default)')
+   throw outcomeError('COMPANY_SCOPE_AUDIT_NATIVE_DATABASE_REQUIRED','NOT_COMMITTED');
+  const {operationId,actorId,auditId,obligationId:seriesId,companyUid,scopeCode,destination,sourceAuditId,
    expectedRevision,referenceVersions,relation,obligation,hoursOverride}=input;
-  const requiredIds=[operationId,actorId,auditId,obligationId,companyUid,scopeCode,relation?.row?.key,...(sourceAuditId?[sourceAuditId]:[])];
+  const requiredIds=[operationId,actorId,auditId,seriesId,companyUid,scopeCode,relation?.row?.key,...(sourceAuditId?[sourceAuditId]:[])];
   if(requiredIds.some(id=>!validId(id))||!['NEW','EXISTING'].includes(destination)||
      destination==='EXISTING'&&sourceAuditId!==auditId||!Array.isArray(referenceVersions)||!referenceVersions.length||
      obligation?.scopeCode!==scopeCode||obligation?.companyUid!==companyUid)
@@ -1325,11 +1402,12 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    const replay=(await tx.get('outbox',operationId))?.value;
    if(replay){
     if(replay.requestDigest!==requestDigest)throw Error('COMPANY_SCOPE_AUDIT_REPLAY_CONFLICT');
-    return {auditId,obligationId,replayed:true};
+    return {auditId,obligationId:replay.obligationId??seriesId,replayed:true};
    }
-   const [target,context,source,priorObligation,existingRelation,priorTrail,existingOverride]=await Promise.all([
+   const [target,context,source,originalObligation,series,existingRelation,priorTrail,existingOverride]=await Promise.all([
     tx.get('audit',auditId),tx.get('modelCAuditContext',auditId),sourceAuditId?tx.get('modelCAuditContext',sourceAuditId):null,
-    tx.get('modelCObligation',obligationId),tx.get('companyScopeReference',relation.row.key),
+    tx.get('modelCObligation',seriesId),nativeDev?tx.get('companyScopeAuditSeries',seriesId):null,
+    tx.get('companyScopeReference',relation.row.key),
     tx.get('companyScopeAuditTrail',operationId),
     hoursOverride?tx.get('companyScopeHoursReference',hoursOverride.key):null
    ]);
@@ -1340,24 +1418,42 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     references.set(table,ref.value);
    }
    const reference=references.get('company_scopes');
-   const field=(row,name)=>row?.cells?.[reference?.headers?.indexOf(name)];
+   const relationHeaders=reference&&companyScopeAuditReferenceHeaders20(reference.headers);
+   if(reference&&relationHeaders!==reference.headers&&(reference.rowCount!==0||!relation.create))
+    throw Error('COMPANY_SCOPE_RELATION_SCHEMA_UNVERIFIED');
+   const field=(row,name)=>row?.cells?.[relationHeaders?.indexOf(name)];
    const canonicalRelation=existingRelation?.value??relation.row;
    if(!reference||field(canonicalRelation,'Company_UID')!==companyUid||field(canonicalRelation,'ScopeCode')!==scopeCode||
       field(canonicalRelation,'Active')!=='YES'||Boolean(existingRelation)===relation.create||
       sourceAuditId&&(!hasVerifiedModelCWriterFence(sourceAuditId,source?.value)||source.value.companyUid!==companyUid)||
       Boolean(target)!==(destination==='EXISTING')||Boolean(context)!==Boolean(target)||
-      target&&target.value.revision!==expectedRevision||priorObligation||priorTrail)
+      target&&target.value.revision!==expectedRevision||!nativeDev&&originalObligation||priorTrail)
     throw Error('COMPANY_SCOPE_AUDIT_STATE_CHANGED');
    if(target&&(context.value.lifecycleStatus!=='PENDING_PLANNING'||context.value.companyUid!==companyUid||
       !hasVerifiedModelCWriterFence(auditId,context.value)||!Array.isArray(context.value.obligationIds)))
     throw Error('COMPANY_SCOPE_AUDIT_TARGET_CONTEXT_UNVERIFIED');
+   const latestId=series?.value?.obligationId;
+   if(series&&(!validId(latestId)||series.value.companyUid!==companyUid||series.value.scopeCode!==scopeCode||!originalObligation))
+    throw Error('COMPANY_SCOPE_AUDIT_STATE_CHANGED');
+   const previous=series?await tx.get('modelCObligation',latestId):originalObligation;
+   if(series&&!previous)throw Error('COMPANY_SCOPE_AUDIT_STATE_CHANGED');
+   let obligationId=seriesId;
+   if(previous){
+    const item=previous.value;
+    if(item.companyUid!==companyUid||item.scopeCode!==scopeCode)throw Error('COMPANY_SCOPE_AUDIT_STATE_CHANGED');
+    if(item.linkState!=='INACTIVE'||item.pendingProjectionId||
+       !['COMPLETED','CANCELLED','REJECTED'].includes(item.obligationState))
+     throw Error('COMPANY_SCOPE_AUDIT_ALREADY_OPEN');
+    obligationId='OB-CS-'+hex(JSON.stringify([seriesId,operationId])).slice(0,32);
+    if(await tx.get('modelCObligation',obligationId))throw Error('COMPANY_SCOPE_AUDIT_STATE_CHANGED');
+   }
    const writerFreezeEvidenceRef=source?.value.writerFreezeEvidenceRef??'NATIVE_FIRESTORE_COMPANY_SCOPE_AUDIT:'+operationId;
    const {snapshot}=prepareCompanyScopeAuditDestination20({...input,audit:target?.value});
    const obligationIds=[...(context?.value?.obligationIds??[]),obligationId];
    const revision=(target?.value?.revision??-1)+1,createdAt=new Date().toISOString();
    if(relation.create){
     tx.set('companyScopeReference',relation.row.key,relation.row);
-    tx.set('referenceMeta','company_scopes',{...reference,rowCount:reference.rowCount+1,
+    tx.set('referenceMeta','company_scopes',{...reference,headers:relationHeaders,rowCount:reference.rowCount+1,
      revision:reference.revision+1,lastWriter:'CLOUD_RUN_COMPANY_SCOPE_AUDIT'});
    }
    if(hoursOverride){
@@ -1371,9 +1467,10 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     blocks:[],claimIds:[],auditorId:null,pendingOperationId:null,lastOperationId:operationId,updatedAt:createdAt});
    tx.set('modelCObligation',obligationId,{...obligation,obligationId,auditId,revision:0,linkState:'ACTIVE',
     obligationState:'LINKED_TO_VISIT',writerFenceVerified:true,writerFreezeEvidenceRef});
+   if(previous)tx.set('companyScopeAuditSeries',seriesId,{companyUid,scopeCode,obligationId});
    tx.set('modelCAuditContext',auditId,{...context?.value,auditId,companyUid,lifecycleStatus:'PENDING_PLANNING',
     obligationIds,writerFenceVerified:true,writerFreezeEvidenceRef});
-   tx.set('outbox',operationId,{operationId,auditId,actorId,action:'COMPANY_SCOPE_AUDIT',revision,requestDigest,
+   tx.set('outbox',operationId,{operationId,auditId,obligationId,actorId,action:'COMPANY_SCOPE_AUDIT',revision,requestDigest,
     state:'PROJECTED',publication:'FIRESTORE_ONLY',createdAt});
    tx.set('companyScopeAuditTrail',operationId,{id:operationId,actorUid:actorId,entityUid:companyUid,
     action:'COMPANY_SCOPE_AUDIT',auditId,scopeCode,obligationId,destination,at:createdAt});
@@ -1469,14 +1566,23 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   });
  }
  async function commitPlanningSwap({operationId,actorId,validateAddOnVisit}){
-  if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||prefix!=='ams_planning_20_dev'||
-    !validId(operationId)||!validId(actorId))throw Error('SWAP_DEV_INPUT_REQUIRED');
+  if(!(nativeDev&&databaseId==='(default)'||productionNativeReadjust)||!validId(operationId)||!validId(actorId))
+   throw Error('SWAP_NATIVE_INPUT_REQUIRED');
   return transaction(tx=>writePlanningSwap20(tx,{operationId,actorId,claimsFor,
-   hasFence:hasVerifiedModelCWriterFence,now:new Date().toISOString(),validateAddOnVisit}));
+   hasFence:hasVerifiedModelCWriterFence,now:new Date().toISOString(),validateAddOnVisit,
+   readEcasBriefing:productionNativeReadjust?readReadjustEcasBriefing:undefined}));
  }
+ if(productionNativeWorkflow)return Object.freeze({readAudit,readOutbox,listAudits,listAuditVersions,batchGetAudits,
+  ...(productionNativeReadjust?{readReadjustEcasBriefing,commitReadjustTime,saveReadyAdjustment,declineReadyAdjustment,
+   createPlanningSwap,readPlanningSwap,listPlanningSwaps,mutatePlanningSwap,commitPlanningSwap,inspectAuditClaimIndex}:{}),
+  ...(databaseId==='ams-release-check'?{commitSheetAuditImport}:{}),
+  ...(databaseId==='ams-release-check'||productionEventDelivery?{listDueNativeModelCEvents,readNativeModelCEvent,
+   claimNativeModelCEvent,beginNativeModelCProviderAttempt,settleNativeModelCEvent}:{}),
+  readCalendarClaims,listNativeNotificationOverview,commit,commitMulti,hasNativePlanWriterFence,setAllowSelfPlanning,setPreassignedAuditor,commitCompanyScopeAudit,
+  readCertificateFollowupCompany,startHistoricalCertificateFollowup,settleCertificateFollowup});
  if(production)return Object.freeze({readAudit,readOutbox,
   ...(productionRealizedHours?{commitRealizedHours,listAudits,listAuditVersions,batchGetAudits}:{}),
   ...(productionManagerLifecycle?{commit}:{})});
- return Object.freeze({createPlanningSwap,readPlanningSwap,listPlanningSwaps,mutatePlanningSwap,commitPlanningSwap,readRejectedAudit,readReadjustEcasBriefing,commitReadjustTime,saveReadyAdjustment,declineReadyAdjustment,hasNativePlanWriterFence,setPreassignedAuditor,confirmFirstAddOn,setAllowSelfPlanning,listNativeNotificationOverview,releaseEcasTransfer,enqueueWeeklyDevNotification,listDueNativeModelCEvents,listDueEcasApprovalSources,bundleEcasApprovalSources,readNativeModelCEvent,claimNativeModelCEvent,beginNativeModelCProviderAttempt,settleNativeModelCEvent,createStandaloneModelCVisit,commitCompanyScopeAudit,readCertificateFollowupCompany,startHistoricalCertificateFollowup,settleCertificateFollowup,listDueExtensionNotifications,claimExtensionNotification,assertExtensionNotificationLease,settleExtensionNotification,readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,readCalendarClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain});
+ return Object.freeze({createPlanningSwap,readPlanningSwap,listPlanningSwaps,mutatePlanningSwap,commitPlanningSwap,readRejectedAudit,readReadjustEcasBriefing,commitReadjustTime,saveReadyAdjustment,declineReadyAdjustment,hasNativePlanWriterFence,setPreassignedAuditor,confirmFirstAddOn,setAllowSelfPlanning,listNativeNotificationOverview,releaseEcasTransfer,enqueueWeeklyDevNotification,listDueNativeModelCEvents,listDueEcasApprovalSources,bundleEcasApprovalSources,readNativeModelCEvent,claimNativeModelCEvent,beginNativeModelCProviderAttempt,settleNativeModelCEvent,createStandaloneModelCVisit,commitCompanyScopeAudit,commitSheetAuditImport,readCertificateFollowupCompany,startHistoricalCertificateFollowup,settleCertificateFollowup,listDueExtensionNotifications,claimExtensionNotification,assertExtensionNotificationLease,settleExtensionNotification,readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,readCalendarClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain});
 }
 import {isDeepStrictEqual} from 'node:util';

@@ -9,9 +9,16 @@ const validEmail=(e)=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)&&e.length<=254;
 const digest=(s)=>createHash('sha256').update(s).digest('hex');
 const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
+export function firestoreOtpEnabled(env){
+ return (env.AMS_RUNTIME_ENV==='PROD'&&env.AMS_PROD_AUTH_OTP_ENABLED==='true')||
+  (env.AMS_RUNTIME_ENV==='DEV'&&env.AMS_AUTH_FAST_OTP_ENABLED==='true');
+}
+
 export function createFastOtpService({projectId,secret,getAccessToken,lookupAccount,sendEmail,fetchImpl=fetch,now=Date.now,codeGenerator=()=>String(randomInt(0,1000000)).padStart(6,'0')}={}){
- if(projectId!=='audit-management-system-dev'||typeof secret!=='string'||secret.length<32||!getAccessToken||!lookupAccount||!sendEmail)throw Error('FAST_OTP_DEV_CONFIG_REQUIRED');
- const root='https://firestore.googleapis.com/v1/projects/'+projectId+'/databases/(default)/documents/ams_auth_fast_otp_dev';
+ const production=projectId==='audit-management-system-2-prod';
+ if((!production&&projectId!=='audit-management-system-dev')||typeof secret!=='string'||secret.length<32||!getAccessToken||!lookupAccount||!sendEmail)throw Error('FAST_OTP_CONFIG_REQUIRED');
+ const collection=production?'ams_auth_fast_otp_prod':'ams_auth_fast_otp_dev';
+ const root='https://firestore.googleapis.com/v1/projects/'+projectId+'/databases/(default)/documents/'+collection;
  const identifier=(email)=>createHmac('sha256',secret).update('otp-account:'+email).digest('hex');
  const otpHash=(email,code,nonce)=>createHmac('sha256',secret).update('otp-code:'+email+':'+code+':'+nonce).digest('hex');
  async function call(url,init={}){
@@ -57,7 +64,7 @@ export function createFastOtpService({projectId,secret,getAccessToken,lookupAcco
   const email=clean(rawEmail).toLowerCase();
   if(!validEmail(email))return{ok:false,error:'INVALID_EMAIL'};
   const account=await lookupAccount(email);
-  if(!account||!['Manager','Auditor'].includes(account.role))return{ok:false,error:'UNKNOWN_EMAIL'};
+  if(!account||!['Manager','Auditor','Observer'].includes(account.role))return{ok:false,error:'UNKNOWN_EMAIL'};
   const issued=await change(email,(state)=>{
    const current=now();
    if(current-Number(state.lastRequestedAt||0)<THROTTLE_MS)return{ok:true,update:false,throttled:true,retryAfterSeconds:Math.ceil((THROTTLE_MS-(current-state.lastRequestedAt))/1000)};
@@ -80,7 +87,7 @@ export function createFastOtpService({projectId,secret,getAccessToken,lookupAcco
   const email=clean(rawEmail).toLowerCase(),code=clean(rawCode);
   if(!validEmail(email)||!/^\d{6}$/.test(code))return{ok:false,error:'INVALID_LOGIN_INPUT'};
   const account=await lookupAccount(email);
-  if(!account||!['Manager','Auditor'].includes(account.role))return{ok:false,error:'INVALID_OR_EXPIRED_CODE'};
+  if(!account||!['Manager','Auditor','Observer'].includes(account.role))return{ok:false,error:'INVALID_OR_EXPIRED_CODE'};
   const result=await change(email,(state)=>{
    const time=now();
    let matched=null;

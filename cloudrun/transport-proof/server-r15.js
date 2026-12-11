@@ -123,6 +123,12 @@ const runtime=resolveAmsRuntimeConfig(process.env,await resolveProject());
 if(!runtime.isDev)await verifyProdRuntimeIdentity(runtime.runtimeServiceAccount);
 const operationalFirestoreBoundary=createOperationalFirestoreBoundary20(globalThis.fetch,{always:runtime.firestoreOnly===true});
 const prodFirestoreOnly=!runtime.isDev&&runtime.firestoreOnly===true;
+function withCompanyMapNavigation20(html) {
+ const link=runtime.firestoreOnly
+  ? '<a class="ams-nav20-control" data-portal-section="company-map" href="/company-map">Company map</a>'
+  : '';
+ return html.replace('<!-- company-map-navigation -->',link);
+}
 const project=runtime.project;
 process.env.AMS_GCP_PROJECT=project;
 process.env.GOOGLE_CLOUD_PROJECT=project;
@@ -4466,7 +4472,7 @@ http.createServer(async(req,res)=>{
    if(!actor||!['manager','auditor'].includes(actor.role)){
     res.writeHead(actor?403:401);res.end('Staff session required');return;
    }
-   if(!runtime.firestoreOnly){res.writeHead(404);res.end('Company Map unavailable');return;}
+   if(!runtime.firestoreOnly){res.writeHead(404);res.end('Company map unavailable');return;}
    if(u.pathname==='/api/v1/company-map'){
     const data=await operationalFirestoreBoundary.run('company-map',async()=>{
      const [companies,audits]=await Promise.all([readToolkitReference20('companies'),readVersionedPlanningAudits()]);
@@ -4488,7 +4494,7 @@ http.createServer(async(req,res)=>{
    const actor=await session(req);
    if(!actor||!['manager','auditor'].includes(actor.role)){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
    const {readFile}=await import('node:fs/promises');
-   const html=await readFile(new URL('./rotation-manager-20.html',import.meta.url));
+   const html=withCompanyMapNavigation20(await readFile(new URL('./rotation-manager-20.html',import.meta.url),'utf8'));
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
    res.end(html);return;
   }
@@ -4901,14 +4907,14 @@ http.createServer(async(req,res)=>{
    const identity=await session(req,{firestoreRoster:planningAtomicEnabled});
    if(identity?.role==='manager'){res.writeHead(302,{'location':'/availability-manager-20','cache-control':'no-store'});res.end();return;}if(!identity||identity.role!=='auditor'){res.writeHead(identity?403:401,{'cache-control':'no-store'});res.end('Not authorized');return;}
    const {readFile}=await import('node:fs/promises');
-   const html=await readFile(new URL('./availability-my-calendar-20.html',import.meta.url));
+   const html=withCompanyMapNavigation20(await readFile(new URL('./availability-my-calendar-20.html',import.meta.url),'utf8'));
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(html);return;
   }
   if(req.method==='GET'&&u.pathname==='/availability-manager-20'){
    const identity=await session(req);
    if(!identity||identity.role!=='manager'){res.writeHead(identity?403:401);res.end('Not authorized');return;}
    const {readFile}=await import('node:fs/promises');
-   const html=await readFile(new URL('./availability-manager-calendar-20.html',import.meta.url));
+   const html=withCompanyMapNavigation20(await readFile(new URL('./availability-manager-calendar-20.html',import.meta.url),'utf8'));
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(html);return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/notifications-manager-20/preview'){await notificationPreviewOrSend(req,res,'preview');return;}
@@ -4924,7 +4930,7 @@ http.createServer(async(req,res)=>{
    const actor=await session(req);
    if(!actor||actor.role!=='manager'){res.writeHead(actor?403:401,{'cache-control':'no-store'});res.end('Manager session required');return;}
    const {readFile}=await import('node:fs/promises');
-   const html=await readFile(new URL('./notification-manager-20.html',import.meta.url));
+   const html=withCompanyMapNavigation20(await readFile(new URL('./notification-manager-20.html',import.meta.url),'utf8'));
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(html);return;
   }
   if(req.method==='POST'&&u.pathname==='/api/v1/auditor/swap20/canonical-grid-dates'){

@@ -3403,7 +3403,7 @@ try{var mailActionEvents20=new BroadcastChannel("ams-auditor-actions-20");mailAc
  const companiesLink=document.getElementById('companyManagement20');
  if(navigation&&gridLink&&companiesLink){
   const mapLink=document.createElement('a');
-  mapLink.textContent='Company Map';
+  mapLink.textContent='Company map';
   mapLink.id='companyMapNavigation20';
   mapLink.href='/company-map';
   mapLink.className=gridLink.className;

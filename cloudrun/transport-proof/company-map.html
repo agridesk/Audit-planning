@@ -3,19 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Company Map · AMS</title>
+<title>Company map · AMS</title>
 <style>
 body{margin:0;background:#f2f5fa;color:#142238;font:14px system-ui,sans-serif}
-.portal-header{background:#111827;color:white;padding:14px 22px;display:flex;justify-content:space-between;align-items:center;font-size:16px}
-.portal-header .meta{font-size:12px;color:#cbd5e1}
-.portal-header button{padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font:13.33px Arial,sans-serif}
+header.portal-header20{box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;gap:12px;background:#111827;color:#fff;padding:16px 20px;font:14px/1.3 system-ui,Arial}
+.portal-header20 strong{font-weight:700}
+.portal-header20 [data-portal-identity]{font-size:11px;color:#e4e9f2;margin-top:3px}
+.portal-header20 button{font:12px/1.3 system-ui,Arial;color:#111827;background:white;border:1px solid #cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;white-space:nowrap}
 .ams-nav20{background:#e5edf8;border-bottom:1px solid #ccdbee;color:#284762}
 .ams-nav20-inner{padding:8px 20px;min-height:54px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ams-nav20-control{display:inline-flex;align-items:center;gap:4px;padding:8px 12px;border:1px solid transparent;border-radius:6px;background:transparent;color:#284762;font:650 13px/1.35 system-ui,Arial;text-decoration:none;white-space:nowrap;cursor:pointer}
 .ams-nav20-control:hover{background:#f4f8ff;color:#183e66}
 .ams-nav20-control:focus-visible{outline:2px solid #3777bc;outline-offset:2px}
 .ams-nav20 [aria-current="page"]{color:#fff;background:#244f7b;border-color:#244f7b}
-.ams-nav20 #mapScopesLink{margin-inline-start:8px;border-left:1px solid #aac0d7}
+.ams-nav20 [data-portal-section="scopes"]{position:relative;margin-inline-start:10px}.ams-nav20 [data-portal-section="scopes"]::before{content:"";position:absolute;inset-inline-start:-8px;top:6px;bottom:6px;border-inline-start:1px solid #aac0d7}
 a{color:#174a7a} main{margin:20px auto;padding:0 20px;max-width:1500px}
 h1{font-size:20px;margin-top:0} label{display:grid;gap:4px;min-width:0} input,select,button{font:inherit;padding:8px;border:1px solid #b5c5da;border-radius:6px;background:white;color:#142238}
 button{cursor:pointer}.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:end;margin-bottom:12px}
@@ -32,26 +33,27 @@ button{cursor:pointer}.filters{display:grid;grid-template-columns:repeat(2,minma
 .legend{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 0;padding:0;list-style:none}
 .legend li::before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--pin);margin-right:5px}
 @media(max-width:760px){.ams-nav20-inner{padding-inline:12px;gap:2px}.ams-nav20-control{padding-inline:8px}}
+@media(max-width:640px){header.portal-header20{padding:12px}}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.map{min-height:360px}}
 </style>
 <script src="/company-map.js" defer></script>
 </head>
 <body>
-<header class="portal-header"><div><strong id="portalTitle">Audit Grid 2.0</strong><div class="meta" id="identity"></div></div><form method="post" action="/auth/logout"><button type="submit">Log out</button></form></header>
+<header class="portal-header20"><div><strong id="portalTitle">Audit Grid 2.0</strong><div id="identity" data-portal-identity></div></div><form method="post" action="/auth/logout"><button type="submit">Log out</button></form></header>
 <nav class="ams-nav20" aria-label="Portal sections"><div class="ams-nav20-inner">
 <a class="ams-nav20-control" href="/">Grid</a>
 <a class="ams-nav20-control" id="availabilityLink" href="/my-availability-20">Availability</a>
 <a class="ams-nav20-control" href="/?section=companies">Companies</a>
-<a class="ams-nav20-control" href="/company-map" aria-current="page">Company Map</a>
+<a class="ams-nav20-control" href="/company-map" aria-current="page">Company map</a>
 <a class="ams-nav20-control" href="/rotation">Rotation</a>
-<a class="ams-nav20-control" id="mapScopesLink" href="/?section=scopes" data-manager-section hidden>Scopes</a>
+<a class="ams-nav20-control" data-portal-section="scopes" href="/?section=scopes" data-manager-section hidden>Scopes</a>
 <a class="ams-nav20-control" href="/?section=auditors" data-manager-section hidden>Staff</a>
 <a class="ams-nav20-control" href="/notifications-manager-20" data-manager-section hidden>Notifications</a>
 </div></nav>
 <main>
 <div class="layout">
 <section class="panel" aria-label="Locations">
-<h1>Company Map</h1>
+<h1>Company map</h1>
 <div class="filters">
 <label>Search company or location <input id="search" type="search"></label>
 <label>Country <select id="country"><option value="">All countries</option><option>Spain</option><option>Portugal</option></select></label>

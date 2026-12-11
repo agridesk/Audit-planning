@@ -42,13 +42,19 @@ Een verkeersrollback draait opgeslagen gegevens of verstuurde mail niet terug. B
 
 ## 5. Ontwikkelbasis voor AMS 3.0
 
-Op 11 december 2026 verwerkt PROD-revisie `ams20-portal-candidate-portal-domain-alias-261211` 100% en DEV-revisie `ams-fase12-dev-prod-parity-261211` 100% van het reguliere verkeer. De DEV-build komt uit `ceb79eb3` en bevat de teruggevoerde PROD-portaalfixes plus de bestaande DEV-logica voor vervolgaudits. DEV gebruikt zijn eigen Firestore, accounts en mailconfiguratie. De PROD-staffworker is reproduceerbaar uit Git en draait alleen met de bedoelde PROD-jobconfiguratie.
+Bij de terugvoer op 11 december 2026 draaide PROD op `ams20-portal-candidate-portal-domain-alias-261211`. De eerste geïntegreerde DEV-revisie was `ams-fase12-dev-prod-parity-261211` uit `ceb79eb3`. Die bevatte de teruggevoerde PROD-portaalfixes plus de bestaande DEV-logica voor vervolgaudits.
+
+Bij de hercontrole op 11 december kreeg diezelfde PROD-revisie nog 100% van het PROD-verkeer. `ams-fase12-dev-centered-hours-261211` uit `52fd3043` kreeg 100% van het DEV-verkeer. Deze DEV-revisie bevat daarbovenop de Company map-navigatiefix en de gecentreerde uren in Active en Completed. Controleer vóór een volgende release altijd de actuele verkeersverdeling.
+
+DEV gebruikt zijn eigen Firestore, accounts en mailconfiguratie. De PROD-staffworker is reproduceerbaar uit Git en draait alleen met de bedoelde PROD-jobconfiguratie.
 
 De integratietak en [PR #150](https://github.com/agridesk/Audit-planning/pull/150) koppelen het werk terug naar `dev`. Gebruik voor 3.0 de expliciete tak `development/ams-3.0`, die vanaf dezelfde teruggevoerde bron vertrekt. Neem eventuele latere 2.x-hotfixes meteen in die tak op.
 
 | Buildreferentie | Waarde |
 |---|---|
 | PROD-portal | `sha256:3c912b70e2a9b63d187523a90a5f4f1b9ceb6118588e4201947365dd147648df` |
-| DEV-portal | `sha256:bdc3100149cbcff8dd6e41b7731dc3d174dc65ef85eac611224903b0a397b9de` |
+| Eerste DEV-portal na PROD-terugvoer | `sha256:bdc3100149cbcff8dd6e41b7731dc3d174dc65ef85eac611224903b0a397b9de` |
+| DEV-portal met Company map en gecentreerde uren | `sha256:a62aca4600751b5b64f0b33a9e3d31b31c2f206f5f9afc3e6f718e3fb81aa90e` |
+| Cloud Build voor DEV met gecentreerde uren | `5269bb26-92cf-4e01-8093-bbbcca4a6329` |
 | PROD-staffworker | `sha256:95a9a5443765431ddc0446c44c2d2ca528b57aca8df1f8f94c14de612bbb9ba7` |
 | Cloud Build voor DEV | `cabe5433-6ac5-40be-8f64-f5be6efb96db` |

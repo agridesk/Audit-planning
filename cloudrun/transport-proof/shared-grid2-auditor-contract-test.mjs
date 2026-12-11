@@ -31,9 +31,12 @@ const checks=[
 
 for(const [source,needle] of checks)assert.ok(source.includes(needle),needle);
 const auditorGrid=r4.slice(r4.indexOf('async function auditorOpenRead'),r4.indexOf('function managerArchived('));
-const nativeRead=auditorGrid.slice(auditorGrid.indexOf("if(firestoreSource&&process.env.AMS_RUNTIME_ENV==='DEV')"),
- auditorGrid.indexOf('}else{'));
-assert.match(nativeRead,/readBase\(\{includePreassignment:true\}\)/);
+const nativeStart=auditorGrid.indexOf("if(firestoreSource&&(process.env.AMS_RUNTIME_ENV==='DEV'||prodFirestoreOnly))");
+const fallbackStart=auditorGrid.indexOf('}else{',nativeStart);
+assert.ok(nativeStart>=0&&fallbackStart>nativeStart);
+const nativeRead=auditorGrid.slice(nativeStart,fallbackStart);
+assert.match(nativeRead,/readBase\(\{includePreassignment:true,auditorGrid:prodFirestoreOnly,includeIdentityVersions:versioned\}\)/);
+assert.match(nativeRead,/if\(prodFirestoreOnly\)nativeQualificationRelations=workspace\?\.qualificationRelations/);
 assert.match(nativeRead,/referenceProfileStore20\(\),'auditor_identity_versions'/);
 assert.match(nativeRead,/assertAuditorQualificationFirestoreRoster20\(auditors,qualifications\)/);
 assert.doesNotMatch(nativeRead,/sheetsBatchGet|scope20QualificationRelations20/);

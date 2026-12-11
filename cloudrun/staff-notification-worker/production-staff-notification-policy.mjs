@@ -12,7 +12,8 @@ export const isProductionEcasNotice=event=>ecasEvents.has(event.payload?.eventTy
 const extensionEventKeys={EXT_APPLY:'CB_EXTENSION_APPLIED',EXT_UNDO:'CB_EXTENSION_UNDONE'};
 export const isProductionExtensionNotice=event=>event.kind==='MODEL_C_CERTIFICATION_NOTIFICATION'&&
  Object.hasOwn(extensionEventKeys,event.payload?.action);
-const ownerMailbox='rombouts@agridesk.com';
+const ecasReviewMailbox='planning@agriqa.es';
+const excludedStaffMailbox=/^romboutsrwj(?:\+[^@]*)?@gmail\.com$/i;
 
 function attributedToEcas(audit){
  const confirmed=audit?.snapshot?.clientAttribution;
@@ -88,10 +89,7 @@ export function productionStaffNotificationPolicy({settings,configuration,roster
  const mode=text(values.get('PROD_NOTIFICATION_MODE'));
  const send=text(values.get('SEND_NOTIFICATIONS')).toUpperCase();
  if(!['OFF','DRY_RUN','TEST_TO_SELF','STAFF_ONLY'].includes(mode)||!['YES','NO'].includes(send))fail('PROD_MAIL_MODE_INVALID');
- const fallback=mailbox(values.get('PROD_TEST_EMAIL'));
- if(ecasOwnerEnabled&&fallback!==ownerMailbox)fail('PROD_ECAS_OWNER_MAILBOX_MISMATCH');
  if(mode==='STAFF_ONLY'&&!liveStaffEnabled&&send==='YES')fail('PROD_STAFF_MAIL_NOT_RELEASED');
- if(mode==='TEST_TO_SELF'&&send==='YES'&&!address.test(fallback))fail('PROD_TEST_MAILBOX_NOT_CONFIGURED');
  const rows=records(configuration,['EVENT_KEY','ACTIVE','SEND_EMAIL','LOG_ONLY','RECIPIENT_TARGET','BUFFER_MINUTES']);
  const ruleByKey=new Map(rows.map(r=>[r.EVENT_KEY,r]));
  if(ruleByKey.size!==rows.length)fail('PROD_MAIL_RULE_DUPLICATE');
@@ -101,7 +99,7 @@ export function productionStaffNotificationPolicy({settings,configuration,roster
  const managers=active.filter(r=>r.role==='manager');
  const completionRecipient=managers.length===1?managers[0].email:'';
  if(staff.size!==active.length||byUid.size!==active.length||[...staff.keys()].some(e=>!address.test(e)))fail('PROD_MAIL_STAFF_ROSTER_INVALID');
- const running=send==='YES'&&['TEST_TO_SELF','STAFF_ONLY'].includes(mode);
+ const running=send==='YES'&&mode==='STAFF_ONLY';
  function routing(event,{verifiedEcas=false}={}){
   const p=event.payload??{};
   const extension=isProductionExtensionNotice(event);
@@ -113,11 +111,11 @@ export function productionStaffNotificationPolicy({settings,configuration,roster
   if(!Number.isInteger(buffer)||buffer<0||buffer>1440)fail('PROD_MAIL_BUFFER_INVALID');
   if(extension){
    return ecasOwnerEnabled&&verifiedEcas&&rule.RECIPIENT_TARGET==='SCOPE_CERTIFICATION_BODY'?
-    {state:'ECAS_OWNER',to:ownerMailbox,buffer}:{state:'HOLD_EXTERNAL'};
+    {state:'ECAS_OWNER',to:ecasReviewMailbox,buffer}:{state:'HOLD_EXTERNAL'};
   }
   if(isProductionEcasNotice(event)){
-   return ecasOwnerEnabled&&verifiedEcas&&(p.ecasBriefing||p.ecasSwapBriefings)?
-    {state:'ECAS_OWNER',to:ownerMailbox,buffer}:{state:'HOLD_EXTERNAL'};
+   return ecasOwnerEnabled&&verifiedEcas&&rule.RECIPIENT_TARGET==='ECAS_DEFAULT'&&(p.ecasBriefing||p.ecasSwapBriefings)?
+    {state:'ECAS_OWNER',to:ecasReviewMailbox,buffer}:{state:'HOLD_EXTERNAL'};
   }
   const role=targetRoles.get(rule.RECIPIENT_TARGET);
   if(!role)return {state:'HOLD_EXTERNAL'};
@@ -126,7 +124,8 @@ export function productionStaffNotificationPolicy({settings,configuration,roster
   const to=mailbox(p.recipientEmail||defaultRecipient);
   const person=staff.get(to);
   if(person?.role!==role)return {state:'HOLD_RECIPIENT'};
-  return {state:'STAFF',to:mode==='TEST_TO_SELF'?fallback:to,buffer};
+  if(excludedStaffMailbox.test(to))return {state:'SUPPRESS'};
+  return {state:'STAFF',to,buffer};
  }
  function decide(event,{createdAt,verifiedEcas}={}){
   const route=routing(event,{verifiedEcas});
@@ -142,15 +141,15 @@ export function productionStaffNotificationPolicy({settings,configuration,roster
   if(route.state==='ECAS_OWNER'){
    if(!text(rendered?.subject)||!text(rendered?.body))fail('PROD_ECAS_RENDER_REQUIRED');
    return {...event,payload:{...rendered,recipientEmail:route.to,
-    subject:mode==='TEST_TO_SELF'?'[AMS 2.0 TEST] '+rendered.subject:rendered.subject}};
+    subject:rendered.subject}};
   }
   const reject=p.action==='REJECT';
   const subject=text(p.subject)||(reject&&p.company&&p.auditId?`Audit rejected by manager – ${p.company} – ${p.auditId}`:'');
   const body=text(p.body)||(reject&&p.reason?`Audit rejected by manager\nCompany: ${p.company}\nAudit ID: ${p.auditId}\nReason: ${p.reason}`:'');
   if(!subject||!body)fail('PROD_MAIL_BODY_MISSING');
-  return {...event,payload:{recipientEmail:route.to,subject:mode==='TEST_TO_SELF'?'[AMS 2.0 TEST] '+subject:subject,body}};
+  return {...event,payload:{recipientEmail:route.to,subject,body}};
  }
- const allowedRecipients=mode==='TEST_TO_SELF'?[fallback]:[...staff.keys()];
- if(ecasOwnerEnabled&&!allowedRecipients.includes(ownerMailbox))allowedRecipients.push(ownerMailbox);
+ const allowedRecipients=running?[...staff.keys()].filter(email=>!excludedStaffMailbox.test(email)):[];
+ if(running&&ecasOwnerEnabled&&!allowedRecipients.includes(ecasReviewMailbox))allowedRecipients.push(ecasReviewMailbox);
  return {mode,running,decide,routing,envelope,allowedRecipients};
 }

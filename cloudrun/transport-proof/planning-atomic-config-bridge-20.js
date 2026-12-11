@@ -34,7 +34,7 @@ function input(path,body){
  const tab=path.includes('company-management')?'Companies':path.includes('auditor-management')?'Auditors':'Config_Scopes';
  const keyColumn=tab==='Companies'?'Company_UID':tab==='Auditors'?'E-mail':'ScopeCode';
  const key=tab==='Companies'?str(body.companyUid):tab==='Auditors'?str(body.email).toLowerCase():str(body.scopeCode);
- const allowed=tab==='Companies'?new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Number','Group','Region','Country','Time zone',' Language communication','Manager_Email','Comments','Audit planning limitations - days','Audit planning limitations - hours','Preferred_Audit_Months','Locations_JSON','Auditor_Exclusions','Auditor comments']):tab==='Auditors'?new Set(['Area','Default time zone','Blocked weekdays','Default departure from','Mobile telephone','Role','Active']):new Set(['DisplayName','Color','TextColor','SortOrder']);
+ const allowed=tab==='Companies'?new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Number','Group','Region','Country','Time zone',' Language communication','Manager_Email','Comments','Audit planning limitations - days','Audit planning limitations - hours','Preferred_Audit_Months','Locations_JSON','Auditor_Exclusions','Auditor comments','Status']):tab==='Auditors'?new Set(['Area','Default time zone','Blocked weekdays','Default departure from','Mobile telephone','Role','Active']):new Set(['DisplayName','Color','TextColor','SortOrder']);
  if(path==='/api/v1/auditor/company-management/save'){
   const auditorFields=new Set(['Contactperson ','Contactperson e-mail',
    'Contactperson phone','Auditor comments','Preferred_Audit_Months',

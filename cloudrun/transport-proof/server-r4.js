@@ -3595,7 +3595,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let b;try{b=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    const allowed=new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Number','Group','Region','Country','Time zone',' Language communication','Manager_Email','Comments','Audit planning limitations - days','Audit planning limitations - hours','Preferred_Audit_Months','Locations_JSON','Auditor_Exclusions','Auditor comments']);
+    const allowed=new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Number','Group','Region','Country','Time zone',' Language communication','Manager_Email','Comments','Audit planning limitations - days','Audit planning limitations - hours','Preferred_Audit_Months','Locations_JSON','Auditor_Exclusions','Auditor comments','Status']);
     const changes=b?.changes;if(!clean(b?.companyUid)||!changes||typeof changes!=='object'||Array.isArray(changes)||!Object.keys(changes).length||Object.keys(changes).some(k=>!allowed.has(k)))return send(res,400,{ok:false,error:'INVALID_COMPANY_CHANGES'});
     try{
       const store=referenceCompanyWriteStore20(),snapshot=store?await referenceProfileTable20(store,'companies'):null;
@@ -3609,6 +3609,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       const target=hits[0],updates=[];for(const [key,item] of Object.entries(changes)){
         if(!item||typeof item!=='object'||typeof item.value!=='string'||typeof item.expected!=='string'||item.value.length>12000)return send(res,400,{ok:false,error:'INVALID_CHANGE_VALUE',field:key});
         const col=headers.indexOf(key);if(col<0)return send(res,409,{ok:false,error:'COMPANY_FIELD_MISSING',field:key});const old=String(target.row[col]??'');if(old!==item.value&&old!==item.expected&&!(old.trim()===item.expected.trim())&&!(old!==''&&item.expected!==''&&Number.isFinite(Number(old))&&Number.isFinite(Number(item.expected))&&Number(old)===Number(item.expected)))return send(res,409,{ok:false,error:'STALE_COMPANY_FIELD',field:key,current:old});
+        if(key==='Status'&&!['Active','Inactive'].includes(item.value))return send(res,400,{ok:false,error:'INVALID_COMPANY_STATUS',field:key});
         if(key==='Auditor_Exclusions'){
           let exclusions;try{exclusions=JSON.parse(item.value||'[]')}catch{return send(res,400,{ok:false,error:'INVALID_AUDITOR_EXCLUSIONS'})}
           if(!Array.isArray(exclusions)||exclusions.length>100||exclusions.some(v=>typeof v!=='string'||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))||new Set(exclusions.map(v=>v.toLowerCase())).size!==exclusions.length)return send(res,400,{ok:false,error:'INVALID_AUDITOR_EXCLUSIONS'});
@@ -3621,7 +3622,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
 
         if(key==='Locations_JSON'){let loc;try{loc=JSON.parse(item.value)}catch{return send(res,400,{ok:false,error:'INVALID_LOCATIONS_JSON'})}if(!Array.isArray(loc)||loc.length>100)return send(res,400,{ok:false,error:'INVALID_LOCATIONS_JSON'});
           const codes=new Set(),active=loc.filter(x=>x&&x.active===true);for(const x of loc){if(!x||typeof x.code!=='string'||!x.code.trim()||codes.has(x.code)||typeof x.name!=='string'||typeof x.active!=='boolean'||Object.values(x).some(y=>typeof y==='string'&&y.length>4000))return send(res,400,{ok:false,error:'INVALID_LOCATION_ENTRY'});codes.add(x.code)}
-          if(clean(target.row[headers.indexOf('Status')]).toLowerCase()==='active'&&(active.filter(x=>x.hq===true||x.isHQ===true||(x.code.toUpperCase()==='HQ'&&!loc.some(y=>y.hq===true||y.isHQ===true))).length!==1))return send(res,409,{ok:false,error:'EXACTLY_ONE_ACTIVE_HQ_REQUIRED'});
+          if(clean(changes.Status?.value??target.row[headers.indexOf('Status')]).toLowerCase()==='active'&&(active.filter(x=>x.hq===true||x.isHQ===true||(x.code.toUpperCase()==='HQ'&&!loc.some(y=>y.hq===true||y.isHQ===true))).length!==1))return send(res,409,{ok:false,error:'EXACTLY_ONE_ACTIVE_HQ_REQUIRED'});
         }
         if(old!==item.value){let n=col+1,letter='';while(n){n--;letter=String.fromCharCode(65+n%26)+letter;n=Math.floor(n/26)}updates.push({range:'Companies!'+letter+target.i,values:[[item.value]]})}
       }

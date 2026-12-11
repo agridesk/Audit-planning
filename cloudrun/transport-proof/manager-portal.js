@@ -2654,6 +2654,27 @@ function refreshSave(){
   msg.textContent=busy?'Saving…':saveError||(waiting?'Choose an audit and complete its planning window.':count?count+' unsaved changes':'All changes saved')
  }
 }
+function companyStatusField20(){
+ if(!isManagerGrid20()){plain('Status',selected.status);return}
+ const original=selected.status;
+ const control=el('select');
+ control.setAttribute('aria-label','Company status');
+ for(const value of ['Active','Inactive']){
+  const option=el('option',value);option.value=value;control.append(option);
+ }
+ const normalized=['Active','Inactive'].find(value=>value.toLowerCase()===String(original||'').trim().toLowerCase());
+ if(!normalized){
+  const placeholder=el('option',original||'Select status');placeholder.value='';placeholder.disabled=true;
+  control.prepend(placeholder);
+ }
+ control.value=normalized||'';
+ control.onchange=function(){
+  if(control.value===normalized)delete pending.Status;
+  else pending.Status={expected:original,value:control.value};
+  refreshSave();
+ };
+ line('Status',control);
+}
 function certificationDateCell(scope){
  var initial=scope.firstCertificationDate||'',cell=el('td');
  if(!isManagerGrid20()||scope.unassigned){
@@ -2700,7 +2721,7 @@ try{
 }
 function renderDossier(savedAudits){if(!selected)return;if(String(actorRole).toLowerCase()==='auditor'&&tab==='governance')tab='company';document.querySelectorAll('[data-company-tab="governance"]').forEach(function(b){b.hidden=String(actorRole).toLowerCase()==='auditor'});if(Object.keys(pending).length){status.textContent='Save changes before navigating';return}dossier.hidden=false;name.textContent=selected.name;details.replaceChildren();pending={};
 incompleteAuditDrafts.clear();
-if(tab==='company'){var layout=el('div');layout.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:12px;align-items:stretch';var fields=el('div');fields.id='companyManagement20Fields';var mapColumn=el('div');mapColumn.id='companyManagement20MapColumn';mapColumn.style.cssText='min-width:0;display:flex;align-self:stretch';layout.append(fields,mapColumn);details.appendChild(layout);var originalDetails=details;details=fields;plain('Company',selected.name);plain('Status',selected.status);field('Company number','Number',selected.companyNumber);field('Group','Group',selected.companyGroup);field('Region','Region',selected.region);field('Country','Country',selected.country);field('Contact person','Contactperson ',selected.contactPerson);field('Contact email','Contactperson e-mail',selected.contactEmail,'email');field('Contact phone','Contactperson phone',selected.contactPhone);languageField('Communication language',' Language communication',selected.communicationLanguage);field('Time zone','Time zone',selected.timeZone);field('Manager email','Manager_Email',selected.managerEmail,'email');field('General comments','Comments',selected.generalComments,'multiline');field('Auditor comments','Auditor comments',selected.auditorComments||'','multiline');details=originalDetails;companyMap()}
+if(tab==='company'){var layout=el('div');layout.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:12px;align-items:stretch';var fields=el('div');fields.id='companyManagement20Fields';var mapColumn=el('div');mapColumn.id='companyManagement20MapColumn';mapColumn.style.cssText='min-width:0;display:flex;align-self:stretch';layout.append(fields,mapColumn);details.appendChild(layout);var originalDetails=details;details=fields;plain('Company',selected.name);companyStatusField20();field('Company number','Number',selected.companyNumber);field('Group','Group',selected.companyGroup);field('Region','Region',selected.region);field('Country','Country',selected.country);field('Contact person','Contactperson ',selected.contactPerson);field('Contact email','Contactperson e-mail',selected.contactEmail,'email');field('Contact phone','Contactperson phone',selected.contactPhone);languageField('Communication language',' Language communication',selected.communicationLanguage);field('Time zone','Time zone',selected.timeZone);field('Manager email','Manager_Email',selected.managerEmail,'email');field('General comments','Comments',selected.generalComments,'multiline');field('Auditor comments','Auditor comments',selected.auditorComments||'','multiline');details=originalDetails;companyMap()}
 if(tab==='scopes'){
  if(!extensionTargetAuditId20){
  var assigned=selected.scopes.filter(function(x){return x.active});

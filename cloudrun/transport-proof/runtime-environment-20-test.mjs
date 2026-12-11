@@ -37,7 +37,7 @@ assert.match(entry,/notifications-manager-20\/send-test'\)\{if\(!runtime\.isDev\
 assert.match(entry,/const includeTestData=runtime\.isDev/);
 assert.match(entry,/envHeaders\.indexOf\(runtime\.mode\)/);
 assert.match(entry,/sysHeadersForCount\.indexOf\(runtime\.mode\)/);
-assert.match(entry,/runtime\.isDev\?'DEV_NOTIFICATION_MODE':'PROD_NOTIFICATION_MODE'/);
+assert.match(entry,/isDev\?'DEV_NOTIFICATION_MODE':'PROD_NOTIFICATION_MODE'/);
 assert.match(entry,/planningCache\.invalidate\(\)/);
 assert.match(entry,/u\.pathname==='\/api\/v1\/manager\/runtime-readiness'/);
 assert.match(entry,/entrypoint:'R15',environment:runtime\.mode/);

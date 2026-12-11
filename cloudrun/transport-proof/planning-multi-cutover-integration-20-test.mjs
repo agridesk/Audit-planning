@@ -45,7 +45,7 @@ assert.match(r15,/const planningAtomicStore=\(planningAtomicEnabled\|\|planningA
 assert.match(r15,/const planningAtomicCommands=planningFirestoreReadEnabled\?/);
 assert.match(r15,/const planningAtomicLifecycle=planningAtomicEnabled&&!runtime\.firestoreOnly\?/);
 assert.match(r15,/const planningMultiLifecycle=planningAtomicEnabled&&!runtime\.firestoreOnly\?/);
-assert.match(r15,/const planningAtomicTransfer=\(prodFirestoreOnly\|\|modelCNativeCutover\)\?createNativePlanningTransfer20\([\s\S]*?\}\):planningAtomicEnabled\?createPlanningAtomicTransferService\(/);
+assert.match(r15,/const planningAtomicTransfer=\(prodFirestoreOnly\|\|modelCNativeCutover\)\?createNativePlanningTransfer20\([\s\S]*?\}\):planningAtomicEnabled&&!runtime\.firestoreOnly\?createPlanningAtomicTransferService\(/);
 assert.match(r15,/PLANNING_DEV_BACKFILL_WRITE_NOT_AUTHORIZED/);
 assert.match(r15,/AMS_DEV_ATOMIC_BACKFILL_WRITE_ENABLED/);
 assert.match(r15,/AMS_DEV_LEGACY_WRITERS_FROZEN_VERIFIED/);

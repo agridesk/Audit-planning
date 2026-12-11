@@ -50,7 +50,7 @@ for(const kind of ['email','name']){
  }
 }
 const r15=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
-assert.match(r15,/planningAtomicAuditorIdentity&&u\.pathname===atomicAuditorIdentityRoute20/);
+assert.match(r15,/\(planningAtomicAuditorIdentity\|\|runtime\.isDev&&runtime\.firestoreOnly\)&&u\.pathname===atomicAuditorIdentityRoute20/);
 assert.match(r15,/const input=\{actor,path:u\.pathname,body,[^\n]+\};\s*[\s\S]{0,800}?\(nativeNameChange\|\|nativeEmailChange\?writeNativeReferenceProfile20\(input\):planningAtomicAuditorIdentity\.commit\(input\)\)/);
 assert.match(r15,/Auditor_Identity_Versions:2000,'Audit planning':2500,Auditor_Tokens:1024/);
 console.log('Atomic Auditor Identity: 10 dynamic scenarios and R15 routing PASS');

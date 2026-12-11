@@ -32,7 +32,7 @@ assert.equal(result.planning[1][3],iso(46139));
 assert.equal(result.planning[1][4],iso(46231));
 assert.deepEqual(data,clone,'Source reads must remain immutable');
 assert.throws(()=>f([{values:[['Base_Expiry_Date'],[46262.5]]},null,{values:[['Audit ID']]}]),/EXT_DEV_DATE_SERIAL_INVALID/);
-assert(server.includes('obligationRows:dates.obligations')&&server.includes('const planningRows=atomicPreflight?canonicalPlanningRows:dates.planning')&&server.includes('return {obligationRows:dates.obligations,linkRows:r[1]?.values||[],planningRows,scopeRows,sharedExpiryPairs,cbOutboxRows:r[6]?.values}')&&server.includes('inspectDevScopeExtension20({...source,companyUid})')&&server.includes('inspectDevScopeExtension20({...await readIsolatedDevModelCExt20(),companyUid})'),'Both normalized datasets must reach the Model C inspector and post-write readback; atomic preflight must use canonical planning rows');
+assert(server.includes('const planningRows=atomicPreflight?canonicalPlanningRows:dates.planning')&&server.includes('return {obligationRows:dates.obligations,linkRows:r[1]?.values||[],planningRows,scopeRows,sharedExpiryPairs,cbOutboxRows:r[5]?.values}')&&server.includes('inspectDevScopeExtension20({...source,companyUid})')&&server.includes('inspectDevScopeExtension20({...await readIsolatedDevModelCExt20(),companyUid})'),'Both normalized datasets must reach the Model C inspector and post-write readback; atomic preflight must use canonical planning rows');
 console.log('DEV Model C numeric Sheets serial date conversion and immutable readback PASS');
 
 const readerEnd=server.indexOf('function isolatedExtPilot20(',b);
@@ -47,7 +47,7 @@ for(const render of ['FORMATTED_VALUE','UNFORMATTED_VALUE']){
    data[1],data[2],
    {values:[['ScopeCode'],['MPS-GAP'],['GRASP']]},
    {values:[['KEY','DEV','PROD'],['ENV','DEV','PROD'],['ALLOW_DEV_WRITES','FALSE','TRUE'],['DEV_WRITE_MODE','BLOCK','LIVE']]},
-   {values:dependencies},{values:[['Event_ID']]}
+   {values:[['Event_ID']]}
   ];
   const canonical=[['Audit ID','Effective expiry','Hours'],['A1','2027-01-01',render==='UNFORMATTED_VALUE'?8:'8']];
   const reader=vm.runInNewContext(readerSource,{
@@ -60,6 +60,7 @@ for(const render of ['FORMATTED_VALUE','UNFORMATTED_VALUE']){
     assert.equal(batchFinished,false,'canonical read starts before batch completes');
     return canonical;
    },
+   readFirestoreScopeDependencies20:async()=>dependencies,
    normalizeDevModelCDateCells20:f,clean:x=>String(x??'').trim(),
    requiredTogetherScopePairs20:({dependencies:actual})=>{assert.strictEqual(actual,dependencies);return ['pair']}
   });
@@ -71,10 +72,10 @@ for(const render of ['FORMATTED_VALUE','UNFORMATTED_VALUE']){
   assert.strictEqual(actual.planningRows,canonical,'preserve canonical types, values and row boundary');
   assert.equal(actual.obligationRows.length,obligationCount+1);
   assert.equal(actual.obligationRows[1][1],iso(46262));
-  assert.strictEqual(actual.cbOutboxRows,ranges[6].values);
+  assert.strictEqual(actual.cbOutboxRows,ranges[5].values);
  }
 }
-for(const failure of ['project','config','batch','canonical']){
+for(const failure of ['project','config','batch','canonical','dependencies']){
  let canonicalCalls=0;
  const reader=vm.runInNewContext(readerSource,{
   SID:'1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs',
@@ -84,15 +85,16 @@ for(const failure of ['project','config','batch','canonical']){
    if(failure==='batch')throw Error('BATCH_READ_FAILED');
    return [data[0],data[1],data[2],{values:[['ScopeCode']]},
     {values:[['KEY','DEV','PROD'],['ENV','DEV'],['ALLOW_DEV_WRITES',failure==='config'?'TRUE':'FALSE'],['DEV_WRITE_MODE','BLOCK']]},
-    {values:dependencies},{values:[]}];
+    {values:[]}];
   },
   readCanonicalPlanningRowsForAtomic20:async()=>{
    canonicalCalls++;if(failure==='canonical')throw Error('CANONICAL_READ_FAILED');return data[2].values;
   },
+  readFirestoreScopeDependencies20:async()=>{if(failure==='dependencies')throw Error('DEPENDENCY_READ_FAILED');return dependencies},
   normalizeDevModelCDateCells20:f,clean:x=>String(x??'').trim(),
   requiredTogetherScopePairs20:()=>[]
  });
- const expected={project:/ISOLATION_REQUIRED/,config:/WRITERS_NOT_FROZEN/,batch:/BATCH_READ_FAILED/,canonical:/CANONICAL_READ_FAILED/};
+ const expected={project:/ISOLATION_REQUIRED/,config:/WRITERS_NOT_FROZEN/,batch:/BATCH_READ_FAILED/,canonical:/CANONICAL_READ_FAILED/,dependencies:/DEPENDENCY_READ_FAILED/};
  await assert.rejects(reader(),expected[failure]);
  assert.equal(canonicalCalls,1);
 }
@@ -102,7 +104,8 @@ for(const failure of ['project','config','batch','canonical']){
   SID:'1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs',
   isolatedExtDirect20:()=>true,isolatedExtAtomicPreflight20:()=>false,
   verifiedAuditorLockDevProject:async()=> 'audit-management-system-dev',
-  sheetsBatchGet:async()=>[data[0],data[1],data[2],{values:[['ScopeCode']]},{values:[['KEY','DEV','PROD']]},{values:dependencies},{values:[]}],
+  sheetsBatchGet:async()=>[data[0],data[1],data[2],{values:[['ScopeCode']]},{values:[['KEY','DEV','PROD']]},{values:[]}],
+  readFirestoreScopeDependencies20:async()=>dependencies,
   readCanonicalPlanningRowsForAtomic20:async()=>{canonicalCalls++;throw Error('UNEXPECTED_ATOMIC_READ')},
   devManagerDirectWritesConfigAllowed20:()=>true,
   normalizeDevModelCDateCells20:f,clean:x=>String(x??'').trim(),

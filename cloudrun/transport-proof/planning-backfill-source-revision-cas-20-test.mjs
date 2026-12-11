@@ -18,9 +18,8 @@ assert.notEqual(previewRevision,sha(fields.join('|')),
 const emptyUid=preparePlanningBackfill({rows:[headers,[...row.slice(0,7),'']],roster,asOfDate:'2026-11-14'});
 assert.equal(emptyUid.items[0].snapshot.sourceRevision,sha(fields.join('|')),
  'Blank legacy UID must preserve the existing six-field fingerprint');
-const noUid=preparePlanningBackfill({rows:[headers.slice(0,7),row.slice(0,7)],roster,asOfDate:'2026-11-14'});
-assert.equal(noUid.items[0].snapshot.sourceRevision,sha(fields.join('|')),
- 'Absent legacy UID header must preserve compatibility');
+assert.throws(()=>preparePlanningBackfill({rows:[headers.slice(0,7),row.slice(0,7)],roster,asOfDate:'2026-11-14'}),
+ /BACKFILL_AUDITOR_UID_HEADER_MISSING/,'Backfill requires an explicit identity column even when individual rows are unassigned');
 const s15=await import('node:fs').then(fs=>fs.readFileSync(new URL('./server-r15.js',import.meta.url),'utf8'));
 assert.match(s15,/fingerprint\+\(uid\?'\|'\+uid:''\)/);
 const split=await import('node:fs').then(fs=>fs.readFileSync(new URL('./visit-composition-separate-authority-preflight-20.mjs',import.meta.url),'utf8'));

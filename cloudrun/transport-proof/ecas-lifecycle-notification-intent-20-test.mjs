@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import {previewEcasLifecycleIntent20} from './ecas-lifecycle-notification-intent-20.mjs';
+import {previewEcasLifecycleIntent20,ecasProvisionedScopes20} from './ecas-lifecycle-notification-intent-20.mjs';
+const scopeHeaders=['ScopeCode','Provisioning source'];
+const scopeRows=[['MPS-ABC','ECAS'],['GRASP','Other partner'],['MPS-GAP','']];
+assert.deepEqual(ecasProvisionedScopes20(scopeHeaders,scopeRows,['MPS-ABC','GRASP','MPS-GAP']),['MPS-ABC']);
+assert.deepEqual(ecasProvisionedScopes20(scopeHeaders,[...scopeRows,['MPS-ABC','Other partner']],['MPS-ABC']),[]);
 const base={auditId:'A1',action:'CANCEL',reason:'Schedule cancelled'};
 assert.throws(()=>previewEcasLifecycleIntent20({...base,reason:'   '}),/ACTION_REASON_REQUIRED/);
 assert.equal(previewEcasLifecycleIntent20(base).decision,'NO_VERIFIED_PRIOR_ECAS_COMMUNICATION');

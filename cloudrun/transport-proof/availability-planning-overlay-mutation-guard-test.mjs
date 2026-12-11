@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createPlanningOverlayService} from './availability-planning-overlay-service-20.js';
-const rows=[['Audit ID','Status','Assigned to','Planning JSON'],['A1','ACCEPTED','a@example.com',JSON.stringify([{date:'2027-01-12',start:'09:00',end:'12:00'}])],['A2','PENDING_APPROVAL','a@example.com',JSON.stringify([{date:'2027-01-13',start:'10:00',end:'11:00'}])]];
+const rows=[['Audit ID','Status','Assigned to','Auditor_UID','Planning JSON'],['A1','ACCEPTED','a@example.com','a',JSON.stringify([{date:'2027-01-12',start:'09:00',end:'12:00'}])],['A2','PENDING_APPROVAL','a@example.com','a',JSON.stringify([{date:'2027-01-13',start:'10:00',end:'11:00'}])]];
 let calls=0;
 const service={read:async()=>({}),mutate:async()=>{calls++;return {success:true}}};
 const overlay=createPlanningOverlayService({service,readPlanningRows:async()=>rows,listCanonicalAuditors:async()=>[{auditorId:'a',email:'a@example.com'}]});

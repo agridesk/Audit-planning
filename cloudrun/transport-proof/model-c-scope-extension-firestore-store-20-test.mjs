@@ -24,4 +24,27 @@ assert.equal(typeof store.markProjected,'function');
 assert.equal(typeof store.listOutbox,'function');
 await assert.rejects(()=>store.listOutbox({pageSize:201}),/EXT_OUTBOX_SCAN_INVALID/);
 await assert.rejects(()=>store.listOutbox({pageSize:0}),/EXT_OUTBOX_SCAN_INVALID/);
+const batches=[];
+const gridStore=createScopeExtensionFirestoreStore20({
+ projectId:'audit-management-system-dev',getToken:async()=> 'fake',migrationVerified:true,writerFenceVerified:true,
+ fetchImpl:async(url,{body})=>{
+  assert.ok(url.endsWith(':runQuery'));
+  const {structuredQuery}=JSON.parse(body);
+  const filter=structuredQuery.where.fieldFilter;
+  assert.equal(filter.field.fieldPath,'payload.auditId');
+  assert.equal(filter.op,'IN');
+  const group=filter.value.arrayValue.values.map(value=>value.stringValue);
+  batches.push(group);
+  if(!group.includes('A1'))return {ok:true,json:async()=>[{}]};
+  return {ok:true,json:async()=>[
+   {document:{name:'path/O1',fields:{payload:payload({...current,extensionApplied:true})}}},
+   {document:{name:'path/O2',fields:{payload:payload({...current,obligationId:'O2',linkState:'REMOVED'})}}}
+  ]};
+ }
+});
+const ids=Array.from({length:31},(_,index)=>'A'+(index+1));
+const [obligations,links]=await gridStore.readGridObligationValues([...ids,'A1']);
+assert.deepEqual(batches,[ids.slice(0,30),ids.slice(30)]);
+assert.deepEqual(obligations.values.slice(1),[['O1','C1','ABC','','','','Yes','','2027-01-31','2027-01-31','2026-12-01','2027-01-31']]);
+assert.deepEqual(links.values.slice(1),[['A1','O1','ACTIVE']]);
 console.log('PASS Firestore extension gate and three-write transaction contract');

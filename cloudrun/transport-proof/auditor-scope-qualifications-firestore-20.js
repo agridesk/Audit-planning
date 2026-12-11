@@ -136,10 +136,12 @@ export function prepareAuditorQualificationFirestoreMigration20({auditors,catalo
  };
 }
 
-export function createAuditorScopeQualificationsFirestore20({projectId,getToken,fetchImpl=fetch}={}){
- if(projectId!==DEV_PROJECT||typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('QUALIFICATION_FIRESTORE_DEV_CONFIGURATION_REQUIRED');
+export function createAuditorScopeQualificationsFirestore20({projectId,getToken,fetchImpl=fetch,productionReadOnly=false}={}){
+ const expectedProject=productionReadOnly?'audit-management-system-2-prod':DEV_PROJECT;
+ if(projectId!==expectedProject||typeof getToken!=='function'||typeof fetchImpl!=='function')throw Error('QUALIFICATION_FIRESTORE_DEV_CONFIGURATION_REQUIRED');
  const documentsBase=`https://firestore.googleapis.com/v1/projects/${enc(projectId)}/databases/(default)/documents`;
- const base=`${documentsBase}/${COLLECTION}`;
+ const collection=productionReadOnly?'ams_scope20_auditor_qualifications_20_prod':COLLECTION;
+ const base=`${documentsBase}/${collection}`;
  async function request(url,init={}){
   const token=await getToken();
   if(!token)throw Error('QUALIFICATION_FIRESTORE_AUTH_REQUIRED');
@@ -283,7 +285,23 @@ export function createAuditorScopeQualificationsFirestore20({projectId,getToken,
  }
  // Internal primitive only: the caller must authorize the manager and validate
  // the auditor and scope against the current canonical roster and catalog.
- async function editQualification({auditorUid,scopeCode,qualified,expectedQualified,expectedContentSha256,actorUid,operationId}={}){
+ async function prepareEmptyAuditor(auditorUid){
+  if(!validUid(auditorUid))throw Error('QUALIFICATION_FIRESTORE_AUDITOR_INVALID');
+  const rawManifest=await readRaw(MANIFEST_ID);
+  if(!rawManifest?.updateTime)throw Error('QUALIFICATION_FIRESTORE_MANIFEST_NOT_READY');
+  const manifest=validateManifest(payload(rawManifest));
+  const records=normalizeDocuments(await listRaw(),manifest);
+  if(records.length>=MAX_AUDITORS||records.some(record=>record.auditorUid===auditorUid))
+   throw Error('QUALIFICATION_FIRESTORE_AUDITOR_PROVISION_CONFLICT');
+  const record={auditorUid,qualifiedScopeCodes:[],sourceManifest:manifest.sourceManifest};
+  const next={...manifest,auditorCount:records.length+1,contentSha256:auditorQualificationRecordsDigest20([...records,record])};
+  const path=`projects/${DEV_PROJECT}/databases/(default)/documents/${COLLECTION}`;
+  return [
+   {update:{name:`${path}/${auditorUid}`,fields:{payload:encodeValue(record)}},currentDocument:{exists:false}},
+   {update:{name:`${path}/${MANIFEST_ID}`,fields:{payload:encodeValue(next)}},currentDocument:{updateTime:rawManifest.updateTime}}
+  ];
+ }
+ async function editQualification({auditorUid,scopeCode,qualified,expectedQualified,expectedContentSha256,actorUid,operationId,native=false}={}){
   if(!validUid(auditorUid)||typeof scopeCode!=='string'||!scopeCode.trim()||scopeCode!==scopeCode.trim()
    ||scopeCode.length>100||scopeCode.includes('/')||typeof qualified!=='boolean'||typeof expectedQualified!=='boolean'
    ||typeof expectedContentSha256!=='string'||!/^[a-f0-9]{64}$/.test(expectedContentSha256)
@@ -307,9 +325,11 @@ export function createAuditorScopeQualificationsFirestore20({projectId,getToken,
   const updatedRecords=records.map(r=>r.auditorUid===auditorUid?updated:r);
   const nextManifest={...manifest,grantCount:manifest.grantCount+(qualified?1:-1),contentSha256:auditorQualificationRecordsDigest20(updatedRecords)};
   const path=`projects/${DEV_PROJECT}/databases/(default)/documents/${COLLECTION}`;
+  const now=new Date().toISOString();
   const event={operationId,auditorUid,actorUid,scopeCode,previousQualified:hasScope,qualified,
    previousContentSha256:manifest.contentSha256,contentSha256:nextManifest.contentSha256,
-   state:'PENDING',createdAt:new Date().toISOString()};
+   state:native?'PROJECTED':'PENDING',createdAt:now,
+   ...(native?{publication:'FIRESTORE_ONLY',projectedContentSha256:nextManifest.contentSha256,projectedAt:now}:{})};
   try{
    await commit([
     {update:{name:`${path}/${auditorUid}`,fields:{payload:encodeValue(updated)}},currentDocument:{updateTime:document.updateTime}},
@@ -404,5 +424,6 @@ export function createAuditorScopeQualificationsFirestore20({projectId,getToken,
    throw Error('QUALIFICATION_FIRESTORE_EVENT_ACK_UNCONFIRMED_RECONCILE');
   return{acknowledged:true,unchanged:false};
  }
- return Object.freeze({readSnapshot,previewSnapshot,applySnapshot,editQualification,readEditEvent,listEditEvents,acknowledgeEditEvent});
+ if(productionReadOnly)return Object.freeze({readSnapshot});
+ return Object.freeze({readSnapshot,previewSnapshot,applySnapshot,prepareEmptyAuditor,editQualification,readEditEvent,listEditEvents,acknowledgeEditEvent});
 }

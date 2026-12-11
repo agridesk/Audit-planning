@@ -5,7 +5,7 @@ const actor={id:'manager:a',role:'manager'};
 const base=id=>({auditorId:id,version:3,blocks:[],baselineExceptions:[],baselineReleases:[],recurring:[],overrides:[],metadata:{changes:[],historyComplete:true}});
 let reads=0,rosterReads=0;
 const service={read:async(a,id)=>base(id),mutate:async()=>({success:true})};
-const rows=[['Audit ID','Status','Assigned to','Planning JSON'],['A1','ACCEPTED','a@example.com',JSON.stringify([{date:'2027-01-12',start:'09:00',end:'12:00'}])],['A2','PENDING_APPROVAL','b@example.com',JSON.stringify([{date:'2027-01-13',start:'10:00',end:'11:00'}])]];
+const rows=[['Audit ID','Status','Assigned to','Auditor_UID','Planning JSON'],['A1','ACCEPTED','a@example.com','a',JSON.stringify([{date:'2027-01-12',start:'09:00',end:'12:00'}])],['A2','PENDING_APPROVAL','b@example.com','b',JSON.stringify([{date:'2027-01-13',start:'10:00',end:'11:00'}])]];
 const auditors=[{auditorId:'a',email:'a@example.com'},{auditorId:'b',email:'b@example.com'}];
 const overlay=createPlanningOverlayService({service,readPlanningRows:async()=>{reads++;return rows;},listCanonicalAuditors:async()=>{rosterReads++;return auditors;}});
 const p=await overlay.period({actor,auditorId:'a',fromDate:'2027-01-11',toDate:'2027-01-14'});
@@ -89,10 +89,10 @@ assert.equal(lastMutation.mutation.action,'BLOCK_PERIOD','Nonoverlapping HARD bl
 assert.equal(safeHard.protectedAudits.length,0);
 lastMutation=null;
 const doubleRows=[
- ['Audit ID','Status','Assigned to','Planning JSON','Company','Scopes','Execution location'],
- ['A-MORNING','ACCEPTED','a@example.com',JSON.stringify([{date:'2027-01-12',start:'08:00',end:'12:00'}]),'Company Morning','Scope M','Site M'],
- ['A-AFTERNOON','PENDING_APPROVAL','a@example.com',JSON.stringify([{date:'2027-01-12',start:'13:00',end:'17:00'}]),'Company Afternoon','Scope A','Site A'],
- ['B-OTHER','APPROVED','b@example.com',JSON.stringify([{date:'2027-01-12',start:'10:00',end:'15:00'}]),'Other Company','Other Scope','Other Site']
+ ['Audit ID','Status','Assigned to','Auditor_UID','Planning JSON','Company','Scopes','Execution location'],
+ ['A-MORNING','ACCEPTED','a@example.com','a',JSON.stringify([{date:'2027-01-12',start:'08:00',end:'12:00'}]),'Company Morning','Scope M','Site M'],
+ ['A-AFTERNOON','PENDING_APPROVAL','a@example.com','a',JSON.stringify([{date:'2027-01-12',start:'13:00',end:'17:00'}]),'Company Afternoon','Scope A','Site A'],
+ ['B-OTHER','APPROVED','b@example.com','b',JSON.stringify([{date:'2027-01-12',start:'10:00',end:'15:00'}]),'Other Company','Other Scope','Other Site']
 ];
 const doubleOverlay=createPlanningOverlayService({service,readPlanningRows:async()=>doubleRows,listCanonicalAuditors:async()=>auditors});
 let doubleMutation=null;
@@ -121,9 +121,9 @@ assert.deepEqual((doubleManager.auditDetailsByAuditor.a||[]).map(x=>[x.auditId,x
 assert.equal(doubleManager.auditDetailsByAuditor.b[0].auditId,'B-OTHER','Manager must keep identities separate');
 assert.deepEqual(doubleManager.auditors.find(x=>x.auditorId==='a').days,doubleA.days,'Manager and auditor must resolve identical calendar state');
 const overlappingRows=[
- ['Audit ID','Status','Assigned to','Planning JSON','Company','Scopes'],
- ['C1','ACCEPTED','a@example.com',JSON.stringify([{date:'2027-01-12',start:'09:00',end:'12:00'}]),'Company 1','Scope 1'],
- ['P1','PENDING_APPROVAL','a@example.com',JSON.stringify([{date:'2027-01-12',start:'10:00',end:'11:00'}]),'Company 2','Scope 2']
+ ['Audit ID','Status','Assigned to','Auditor_UID','Planning JSON','Company','Scopes'],
+ ['C1','ACCEPTED','a@example.com','a',JSON.stringify([{date:'2027-01-12',start:'09:00',end:'12:00'}]),'Company 1','Scope 1'],
+ ['P1','PENDING_APPROVAL','a@example.com','a',JSON.stringify([{date:'2027-01-12',start:'10:00',end:'11:00'}]),'Company 2','Scope 2']
 ];
 const overlapOverlay=createPlanningOverlayService({service,readPlanningRows:async()=>overlappingRows,listCanonicalAuditors:async()=>auditors});
 const overlap=await overlapOverlay.period({actor,auditorId:'a',fromDate:'2027-01-12',toDate:'2027-01-12'});
@@ -155,7 +155,10 @@ assert.equal(scopedStatus,200,'Full canonical roster must remain available when 
 assert.equal(scopedBody.unknownReservationOwner,false);
 assert.deepEqual(scopedBody.incompleteAuditDiagnostics,[]);
 currentRoster=[auditors[0]];
-await assert.rejects(()=>rosterSnapshot.managerOverview({actor,auditorIds:['b'],fromDate:'2026-03-08',toDate:'2026-03-08'}),/AUDIT_PLANNING_AUDITOR_UID_UNKNOWN/);
+const removedAuditor=await rosterSnapshot.managerOverview({actor,auditorIds:['b'],fromDate:'2026-03-08',toDate:'2026-03-08'});
+assert.equal(removedAuditor.unknownReservationOwner,true,'An unresolved reservation is flagged in the read-only overview');
+assert.equal(removedAuditor.incompleteAuditDiagnostics.find(item=>item.auditId==='MISSING-A').auditorId,'');
+assert.equal(removedAuditor.outsidePeriodAuditDiagnostics.find(item=>item.auditId==='VALID-C').code,'AUDIT_PLANNING_AUDITOR_UID_UNKNOWN');
 assert.equal(requestRosterReads,2,'Later read requests must not reuse an old roster');
 let mutationRosterReads=0,mutationPlanningFresh;
 const freshMutation=createPlanningOverlayService({service:av003Storage,readPlanningRows:async options=>{mutationPlanningFresh=options.fresh;return av003Rows;},listCanonicalAuditors:async()=>{mutationRosterReads++;return auditors;}});
@@ -231,7 +234,7 @@ for(const [state,action] of [['Rejected','REJECT'],['Completed','COMPLETE']]){
 }
 await assert.rejects(()=>withSwap(cancellation,[staleRows[0]]).period(staleQuery),/AVAILABILITY_SWAP_SHEET_AUDIT_NOT_FOUND/);
 let evidenceReads=0;
-const activeSwap=createPlanningOverlayService({service,readPlanningRows:async()=>[['Audit ID','Status','Assigned to','Planning JSON'],['STALE','Accepted','a@example.com',JSON.stringify([{date:'2027-01-11',start:'09:00',end:'10:00'}])]],listCanonicalAuditors:async()=>auditors,readCanonicalSwaps:async()=>({ok:true,rows:[staleSwap]}),readInactiveSwapEvidence:async()=>{evidenceReads++;throw Error('UNEXPECTED_EVIDENCE_READ')}});
+const activeSwap=createPlanningOverlayService({service,readPlanningRows:async()=>[['Audit ID','Status','Assigned to','Auditor_UID','Planning JSON'],['STALE','Accepted','a@example.com','a',JSON.stringify([{date:'2027-01-11',start:'09:00',end:'10:00'}])]],listCanonicalAuditors:async()=>auditors,readCanonicalSwaps:async()=>({ok:true,rows:[staleSwap]}),readInactiveSwapEvidence:async()=>{evidenceReads++;throw Error('UNEXPECTED_EVIDENCE_READ')}});
 assert.equal(Object.values((await activeSwap.period(staleQuery)).auditDetails)[0].date,'2027-01-12');
 assert.equal(evidenceReads,0,'Active SWAP replacement must retain existing behavior');
 console.log('PASS: planning overlay period, manager overview, authorization, fail closed');

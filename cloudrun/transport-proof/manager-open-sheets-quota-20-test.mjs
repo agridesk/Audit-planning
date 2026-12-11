@@ -5,8 +5,10 @@ import {buildPlanningValuesFromAudits20,scopeDefaultHours20} from './planning-fi
 
 const r4=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
 const r9=readFileSync(new URL('./server-r9.js',import.meta.url),'utf8');
-const route=r4.split('\n').find(line=>line.includes("if(u.pathname==='/api/v1/manager/open'&&req.method==='GET')"));
-assert.ok(route,'manager open route is present');
+const routeStart=r4.indexOf("if(u.pathname==='/api/v1/manager/open'&&req.method==='GET')");
+const routeEnd=r4.indexOf("if(u.pathname==='/api/v1/internal/dev-auditor-uid'",routeStart);
+assert.ok(routeStart>=0&&routeEnd>routeStart,'manager open route is present');
+const route=r4.slice(routeStart,routeEnd);
 const r4Functions=r4.slice(r4.indexOf('function managerR9PlanningSnapshot20('),r4.indexOf('async function managerEnrichmentSource20('));
 const r9Helpers=r9.slice(r9.indexOf('function clean('),r9.indexOf('async function readRaw('));
 const r9Enrichment=r9.slice(r9.indexOf('async function enrichManagerOpen('),r9.indexOf('function combinedRequest('));
@@ -34,7 +36,7 @@ const gridRows=['visit-1','visit-2','visit-483','visit-484'].map(auditId=>({audi
 let sheetsReads=0,fallbackReads=0,forceSheetsError=false,identity=null,lastForwarded=null,responseOverride=null,gridAuditSource=null,gridReferenceSource=null,lastPlanningValues=null;
 const r4Context={
  process:{env:{AMS_RUNTIME_ENV:'DEV',K_SERVICE:'ams-fase12-dev'}},
- SESSION_SECRET:secret,BUILD:'test',Date:{now:()=>1000},URL,clean,key,col,console:{warn:()=>{}},
+ SESSION_SECRET:secret,BUILD:'test',Date:{now:()=>1000},URL,clean,key,col,console:{warn:()=>{},error:()=>{}},
  firestoreGridAuditSource20:()=>gridAuditSource,firestoreGridReferenceSource20:()=>gridReferenceSource,buildPlanningValuesFromAudits20,scopeDefaultHours20,
  sessionConfigured:()=>secret.length>=32,safeEq:(a,b)=>a===b,
  scopeCatalog:()=>[],gridScopeStyles20:()=>({}),extensionMonthsForScopes:()=>0,
@@ -101,6 +103,7 @@ async function request({mode='DEV',service='ams-fase12-dev',actor={role:'Manager
 }
 
 const dev=await request();
+assert.equal(dev.body.actorRole,'Manager');
 assert.equal(dev.status,200);
 assert.equal(dev.sheetsReads,1);
 assert.equal(dev.fallbackReads,0,'The manager grid must not reread planning from Sheets');
@@ -164,28 +167,29 @@ const beyondOnly=Array(51).fill('');beyondOnly[50]='outside range';
 assert.equal(r4Context.managerR9PlanningSnapshot20([['Audit ID'],beyondOnly]).length,1);
 assert.throws(()=>r4Context.managerR9PlanningSnapshot20([['Audit ID'],null]),/MANAGER_GRID_SNAPSHOT_SOURCE_INVALID/);
 
-// Firestore Grid source (DEV flag in r15): rows come from Firestore snapshots; any failure falls back to Sheets.
+// In DEV the active Firestore grid source must fail closed on errors.
 r4Context.process.env.AMS_RUNTIME_ENV='DEV';
 gridAuditSource=async()=>[{auditId:'fs-1',revision:0,snapshot:{auditId:'fs-1',sourceRow:3,headers:['Audit ID','Status'],row:['fs-1','Approved']}}];
 result=await direct({role:'Manager',email:'manager@example.test'},{});
 assert.equal(result.body.gridSource,'FIRESTORE');
 assert.deepEqual(lastPlanningValues,[['Audit ID','Status'],[],['fs-1','Approved']],'Firestore rows keep their sheet position');
-// Reference tables from Firestore: no Sheets read at all; an incomplete/failing reference source falls back to Sheets.
+// The Firestore grid and reference sources should make no Sheets reads.
 const readsBefore=sheetsReads;gridReferenceSource=async()=>[{values:[['SlotKey','Default_hours']]},{values:[]},{values:[]}];
 result=await direct({role:'Manager',email:'manager@example.test'},{});
 assert.equal(result.body.gridSource,'FIRESTORE');assert.equal(sheetsReads,readsBefore,'Firestore reference source replaces the Sheets batchGet');
 gridReferenceSource=async()=>[{values:[]}];
-{const okSource=gridAuditSource,get=r4Context.sheetsBatchGet;r4Context.sheetsBatchGet=async ranges=>{gridAuditSource=null;try{return await get(ranges);}finally{gridAuditSource=okSource;}};
- result=await direct({role:'Manager',email:'manager@example.test'},{});r4Context.sheetsBatchGet=get;}
-assert.equal(result.body.gridSource,'SHEETS_FALLBACK');
-gridReferenceSource=null;
-gridAuditSource=async()=>{throw Error('GRID_FIRESTORE_SCAN_TRUNCATED');};
-const fallbackSource=gridAuditSource;
-r4Context.sheetsBatchGet=(original=>async ranges=>{if(ranges.length===3)return original(ranges);gridAuditSource=null;try{return await original(ranges);}finally{gridAuditSource=fallbackSource;}})(r4Context.sheetsBatchGet);
 result=await direct({role:'Manager',email:'manager@example.test'},{});
-assert.equal(result.body.gridSource,'SHEETS_FALLBACK');
-assert.equal(lastPlanningValues[0][0],'Audit ID');assert.equal(lastPlanningValues.length,planningRows.length);
+assert.equal(result.status,500);
+assert.equal(result.body.detail,'GRID_FIRESTORE_SOURCE_UNAVAILABLE');
+assert.equal(sheetsReads,readsBefore);
+gridReferenceSource=async()=>[{values:[]},{values:[]},{values:[]}];
+gridAuditSource=async()=>{throw Error('GRID_FIRESTORE_SCAN_TRUNCATED');};
+result=await direct({role:'Manager',email:'manager@example.test'},{});
+assert.equal(result.status,500);
+assert.equal(result.body.detail,'GRID_FIRESTORE_SOURCE_UNAVAILABLE');
+assert.equal(sheetsReads,readsBefore);
 gridAuditSource=null;
+gridReferenceSource=null;
 
 await assert.rejects(()=>request({override:response(200,{success:true,rows:gridRows})}),/MANAGER_GRID_SNAPSHOT_REQUIRED/);
 await assert.rejects(()=>request({override:response(200,{success:true,rows:gridRows,_r9PlanningRows20:{}})}),/MANAGER_GRID_SNAPSHOT_INVALID/);

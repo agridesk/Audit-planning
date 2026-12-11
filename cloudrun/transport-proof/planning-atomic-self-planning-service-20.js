@@ -1,19 +1,16 @@
-/** Issue #87: DEV-only canonical Self planning toggle.
- * One Firestore audit transaction + fenced projection of the toggle cell.
- * Existing legacy route remains unchanged whenever atomic authority is off.
- */
+/** Canonical Self planning toggle, with projection for legacy callers. */
 import {createHash} from 'node:crypto';
 const clean=x=>String(x??'').trim();
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const normalizedRow=value=>{const row=(value||[]).map(x=>String(x??''));while(row.length&&row.at(-1)==='')row.pop();return row;};
 const sameRow=(a,b)=>JSON.stringify(normalizedRow(a))===JSON.stringify(normalizedRow(b));
 const normalizedHeaders=value=>{const headers=(value||[]).map(clean);while(headers.length&&headers.at(-1)==='')headers.pop();return headers;};
-export function createAtomicSelfPlanningService20({store,gate,preflight,projector}={}){
+export function createAtomicSelfPlanningService20({store,gate,preflight,projector,firestoreOnly=false}={}){
  if(typeof store?.readAudit!=='function'||typeof store?.readOutbox!=='function'||
-    typeof store?.commit!=='function'||typeof store?.markProjected!=='function'||
+    (firestoreOnly?typeof store?.setAllowSelfPlanning!=='function':typeof store?.commit!=='function'||typeof store?.markProjected!=='function')||
     typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||
-    typeof gate?.uncertain!=='function'||typeof preflight!=='function'||
-    typeof projector?.apply!=='function'||typeof projector?.inspect!=='function')
+    typeof gate?.uncertain!=='function'||(!firestoreOnly&&(typeof preflight!=='function'||
+    typeof projector?.apply!=='function'||typeof projector?.inspect!=='function')))
   throw Error('SELF_PLANNING_ATOMIC_CONFIG_INVALID');
  async function commit({actor,body,onCommitted}={}){
   const auditId=clean(body?.auditId),actorId=clean(actor?.auditorId||actor?.uid);
@@ -29,7 +26,7 @@ export function createAtomicSelfPlanningService20({store,gate,preflight,projecto
   if(prior){
    if(prior.auditId!==auditId||prior.actorId!==actorId)throw Error('SELF_PLANNING_ATOMIC_REPLAY_IDENTITY_CONFLICT');
    if(prior.state==='PROJECTED')return {success:true,auditId,allowSelfPlanning:body.allowSelfPlanning,
-    idempotent:true,authority:'FIRESTORE',projection:'PROJECTED'};
+    idempotent:true,sourceRevision:body.expectedRevision,authority:'FIRESTORE',projection:'PROJECTED'};
    throw Error('SELF_PLANNING_ATOMIC_RECOVERY_REQUIRED');
   }
   const started=Date.now(),timings={};
@@ -37,7 +34,7 @@ export function createAtomicSelfPlanningService20({store,gate,preflight,projecto
    const start=Date.now();
    try{return await run();}finally{timings[name]=Date.now()-start;}
   };
-  let lock=null,attempted=false,committed=false,projected=false;
+  let lock=null,attempted=false,committed=false,projected=false,safeRejection=false;
   try{
    lock=await measure('gateMs',()=>gate.acquire({operationId,actorId,kind:'ATOMIC_SELF_PLANNING'}));
    const previous=await measure('auditMs',()=>store.readAudit(auditId));
@@ -48,6 +45,16 @@ export function createAtomicSelfPlanningService20({store,gate,preflight,projecto
       !Array.isArray(previous.claimIds)||previous.claimIds.length||
       !Array.isArray(previous.blocks)||previous.blocks.length)
     throw Error('SELF_PLANNING_ATOMIC_BACKFILL_OR_PARITY_REQUIRED');
+   if(firestoreOnly){
+    attempted=true;
+    const receipt=await measure('commitMs',()=>store.setAllowSelfPlanning({auditId,operationId,actorId,
+     expectedRevision:previous.revision,expectedSourceRevision:body.expectedRevision,
+     expectedValue:body.expectedAllowSelfPlanning,value:body.allowSelfPlanning}));
+    committed=true;projected=true;
+    await gate.release({token:lock.token,verified:true,proof:'SELF_PLANNING_FIRESTORE_ONLY'});lock=null;
+    return {success:true,auditId,allowSelfPlanning:body.allowSelfPlanning,sourceRevision:body.expectedRevision,
+     authority:'FIRESTORE',projection:'PROJECTED',revision:receipt.revision,...(receipt.unchanged?{unchanged:true}:{})};
+   }
    if(body.allowSelfPlanning===body.expectedAllowSelfPlanning){
     const index=previous.snapshot.headers.findIndex(x=>/^allow self planning$/i.test(clean(x)));
     if(index<0||!['yes','true','1'].includes(clean(previous.snapshot.row[index]).toLowerCase())!==!body.allowSelfPlanning)
@@ -120,16 +127,16 @@ export function createAtomicSelfPlanningService20({store,gate,preflight,projecto
    return {success:true,auditId,allowSelfPlanning:body.allowSelfPlanning,
     sourceRevision:snapshot.sourceRevision,authority:'FIRESTORE',projection:'PROJECTED',revision:receipt.revision};
   }catch(error){
-   error.operationId=operationId;
-   error.writeOutcome=projected?'PROJECTED':committed?'COMMITTED':attempted?'UNKNOWN':'NOT_COMMITTED';
+   safeRejection=error.writeOutcome==='NOT_COMMITTED';
+   error.writeOutcome=projected?'PROJECTED':committed?'COMMITTED':attempted&&error.writeOutcome!=='NOT_COMMITTED'?'UNKNOWN':'NOT_COMMITTED';
    throw error;
   }finally{
    console.info('[AMS_SELF_PLANNING_TIMING]',JSON.stringify({operationId,...timings,totalMs:Date.now()-started,projected}));
    if(lock){
-    if(!attempted)await gate.release({token:lock.token,verified:true,proof:'SELF_PLANNING_PREFLIGHT_REJECTED'});
+    if(!attempted||firestoreOnly&&safeRejection)await gate.release({token:lock.token,verified:true,proof:'SELF_PLANNING_PREFLIGHT_REJECTED'});
     else if(projected)await gate.release({token:lock.token,verified:true,proof:'SELF_PLANNING_PROJECTED'});
     else{
-     if(typeof store.markUncertain==='function')
+     if(!firestoreOnly&&typeof store.markUncertain==='function')
       await store.markUncertain({auditId,operationId,reason:'SELF_PLANNING_PROJECTION_UNVERIFIED'}).catch(()=>{});
      await gate.uncertain({token:lock.token,reason:'SELF_PLANNING_COMMIT_OR_PROJECTION_UNKNOWN'});
     }

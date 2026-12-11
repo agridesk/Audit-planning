@@ -1,3 +1,4 @@
+import {operationalFirestoreOnly20} from './runtime-environment-20.mjs';
 import http from 'node:http';
 import {URL} from 'node:url';
 
@@ -29,7 +30,8 @@ async function proxy(req,res,raw){
   const open=req.method==='GET'&&u.pathname==='/api/v1/manager/open';
   for(const [k,v] of Object.entries(req.headers)){if(v!=null&&!['host','content-length','connection'].includes(k.toLowerCase()))headers[k]=v;}
   const secret=process.env.AMS_SESSION_SIGNING_SECRET||'';
-  const snapshotEnabled=open&&process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev'&&secret.length>=32;
+  const prodFirestoreOnly=operationalFirestoreOnly20(process.env);
+  const snapshotEnabled=open&&(prodFirestoreOnly||process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev')&&secret.length>=32;
   if(open){delete headers['x-ams-r9-grid-snapshot'];delete headers['x-ams-internal-secret'];}
   if(snapshotEnabled){headers['x-ams-r9-grid-snapshot']='1';headers['x-ams-internal-secret']=secret;}
   const init={method:req.method,headers,redirect:'manual'};if(req.method!=='GET'&&req.method!=='HEAD')init.body=raw||'';
@@ -43,13 +45,13 @@ async function proxy(req,res,raw){
    if(j){
     const hasSnapshot=Object.prototype.hasOwnProperty.call(j,'_r9PlanningRows20'),snapshot=j._r9PlanningRows20;
     delete j._r9PlanningRows20;
-    if(snapshotEnabled&&clean(j.actorRole).toLowerCase()!=='auditor'&&!hasSnapshot)throw Error('MANAGER_GRID_SNAPSHOT_REQUIRED');
+    if(snapshotEnabled&&(prodFirestoreOnly||clean(j.actorRole).toLowerCase()!=='auditor')&&!hasSnapshot)throw Error('MANAGER_GRID_SNAPSHOT_REQUIRED');
     if(hasSnapshot&&(!snapshotEnabled||!Array.isArray(snapshot)||snapshot.some(row=>!Array.isArray(row))))throw Error('MANAGER_GRID_SNAPSHOT_INVALID');
     j=await enrichManagerOpen(j,hasSnapshot?snapshot:undefined);
     body=Buffer.from(JSON.stringify(j),'utf8');outHeaders['content-length']=String(body.length);
    }
   }else if(r.ok&&open&&snapshotEnabled)throw Error('MANAGER_GRID_SNAPSHOT_RESPONSE_INVALID');
-  if(r.ok&&req.method==='POST'&&u.pathname==='/api/v1/planning/commit-handoff'&&ct.includes('application/json')){let requestBody=null,responseBody=null;try{requestBody=JSON.parse(raw||'{}');responseBody=JSON.parse(buf.toString('utf8'));}catch{}if(requestBody&&responseBody&&combinedRequest(requestBody)&&responseBody?.ok===true&&responseBody?.result?.success===true){const hours=plannedHoursFromBlocks(requestBody.blocks);if(hours!=null){try{responseBody.hoursProjectionWrite=await writeHoursProjection(requestBody.auditId,hours);}catch(e){responseBody.hoursProjectionWrite={success:false,error:clean(e?.message||e)};}body=Buffer.from(JSON.stringify(responseBody),'utf8');outHeaders['content-length']=String(body.length);}}}
+  if(!prodFirestoreOnly&&r.ok&&req.method==='POST'&&u.pathname==='/api/v1/planning/commit-handoff'&&ct.includes('application/json')){let requestBody=null,responseBody=null;try{requestBody=JSON.parse(raw||'{}');responseBody=JSON.parse(buf.toString('utf8'));}catch{}if(requestBody&&responseBody&&combinedRequest(requestBody)&&responseBody?.ok===true&&responseBody?.result?.success===true){const hours=plannedHoursFromBlocks(requestBody.blocks);if(hours!=null){try{responseBody.hoursProjectionWrite=await writeHoursProjection(requestBody.auditId,hours);}catch(e){responseBody.hoursProjectionWrite={success:false,error:clean(e?.message||e)};}body=Buffer.from(JSON.stringify(responseBody),'utf8');outHeaders['content-length']=String(body.length);}}}
   res.writeHead(r.status,outHeaders);res.end(body);
 }
 

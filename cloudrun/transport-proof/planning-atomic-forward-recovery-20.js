@@ -1,13 +1,20 @@
+import {hasPlanningWriterTerminationEvidence} from './planning-distributed-gate-20.js';
+import {assertPlanningNoMailTestSnapshot} from './planning-no-mail-test-guard-20.js';
+
 /** Explicit DEV-only rescue of one quarantined, already committed outbox.
  * No new planning command, no backfill and no unverified fence release.
  * A timeout after starting Sheets writes leaves RECOVERING locked for operator
  * investigation, rather than attempting a blind retry.
  */
-export function createPlanningAtomicForwardRecovery20({store,gate,projector,appendProjector,recovery,availabilityService}={}){
+export function createPlanningAtomicForwardRecovery20({store,gate,projector,appendProjector,recovery,availabilityService,noMailTest=null}={}){
  const funcs=[[store,'readOutbox'],[store,'readAudit'],[gate,'beginRecovery'],[gate,'finishRecovery'],
   [gate,'read'],[projector,'inspect'],[projector,'apply'],[appendProjector,'inspect'],
   [appendProjector,'apply'],[recovery,'recoverOne']];
  if(funcs.some(([obj,name])=>typeof obj?.[name]!=='function'))throw Error('ATOMIC_FORWARD_RECOVERY_CONFIG_INVALID');
+ if(noMailTest!==null&&(typeof noMailTest?.operationId!=='string'||
+    !/^[a-f0-9]{64}$/.test(noMailTest.operationId)||typeof noMailTest?.managerUid!=='string'||
+    !noMailTest.managerUid||noMailTest.managerUid.trim()!==noMailTest.managerUid))
+  throw Error('PLANNING_NO_MAIL_TEST_CONFIG_INVALID');
  async function commit({operationId}={}){
   if(!/^[a-f0-9]{64}$/.test(String(operationId||'')))throw Error('ATOMIC_FORWARD_RECOVERY_ID_INVALID');
   const entry=await store.readOutbox(operationId);
@@ -16,11 +23,17 @@ export function createPlanningAtomicForwardRecovery20({store,gate,projector,appe
      !entry.auditId||!entry.snapshot||
      !Array.isArray(entry.snapshot.projectionWrites)||!entry.snapshot.projectionWrites.length||
      !Array.isArray(entry.snapshot.projectionPreconditions)||
-     !Array.isArray(entry.snapshot.appendIntents)||!entry.snapshot.appendIntents.length)
+     !Array.isArray(entry.snapshot.appendIntents)||!entry.snapshot.appendIntents.length&&
+      !(entry.snapshot.extensionNotificationDeferred===true&&['EXT_APPLY','EXT_UNDO'].includes(entry.action)))
    throw Error('ATOMIC_FORWARD_RECOVERY_OUTBOX_UNSUPPORTED');
+  if(noMailTest!==null&&operationId===noMailTest.operationId)
+   assertPlanningNoMailTestSnapshot(entry.snapshot);
   const audit=await store.readAudit(entry.auditId);
   if(!audit||audit.pendingOperationId!==operationId||audit.revision!==entry.revision)
    throw Error('ATOMIC_FORWARD_RECOVERY_FIRESTORE_CAS_FAILED');
+  const gateState=await gate.read();
+  if(!hasPlanningWriterTerminationEvidence(gateState.holder))
+   throw Error('ATOMIC_FORWARD_RECOVERY_WRITER_TERMINATION_EVIDENCE_REQUIRED');
   // Do not settle the global operation while the owning auditor lease is
   // still quarantined; a partial success must not masquerade as readiness.
   if(entry.auditorId){
@@ -58,7 +71,7 @@ export function createPlanningAtomicForwardRecovery20({store,gate,projector,appe
    const rowProof=await projector.inspect(entry.snapshot);
    if(rowProof.state!=='MATCH')throw Error('ATOMIC_FORWARD_RECOVERY_ROW_UNVERIFIED');
    stage='APPLY_NOTIFICATIONS';
-   await appendProjector.apply({operationId,gateToken:holder.token,intents:entry.snapshot.appendIntents});
+   if(entry.snapshot.appendIntents.length)await appendProjector.apply({operationId,gateToken:holder.token,intents:entry.snapshot.appendIntents});
    stage='VERIFY_NOTIFICATIONS';
    const appProof=await appendProjector.inspect(entry.snapshot.appendIntents);
    if(appProof.state!=='MATCH')throw Error('ATOMIC_FORWARD_RECOVERY_APPEND_UNVERIFIED');

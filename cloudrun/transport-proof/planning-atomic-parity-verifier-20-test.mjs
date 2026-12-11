@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {createPlanningAtomicParityVerifier} from './planning-atomic-parity-verifier-20.js';
 import {preparePlanningBackfill} from './planning-atomic-backfill-20.js';
-const headers=['Audit ID','Status','Assigned to','Planning JSON','Last decision timestamp','Status since','Date - Planned'];
-const rows=[headers,['AUD-1','Approved','aud@example.test',JSON.stringify({blocks:[{date:'2027-02-01',start:'09:00',end:'10:00'}]}),'2026-10-29','2026-10-29','2027-02-01'],['AUD-2','Pending Approval','','','','','']];
+const headers=['Audit ID','Status','Assigned to','Planning JSON','Last decision timestamp','Status since','Date - Planned','Auditor_UID'];
+const rows=[headers,['AUD-1','Approved','aud@example.test',JSON.stringify({blocks:[{date:'2027-02-01',start:'09:00',end:'10:00'}]}),'2026-10-29','2026-10-29','2027-02-01','uid-1'],['AUD-2','Pending Approval','','','','','','']];
 const roster=[{role:'auditor',email:'aud@example.test',auditorId:'uid-1'}];
 const prepared=preparePlanningBackfill({rows,roster,asOfDate:'2026-10-29'});
 const docs=new Map(prepared.items.map(item=>[item.auditId,{auditId:item.auditId,revision:0,auditorId:item.auditorId,pendingOperationId:null,snapshot:item.snapshot,blocks:item.blocks}]));

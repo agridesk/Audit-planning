@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {v211ActorCapabilities} from './actor-capabilities-v211.js';
 
 const r4=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
@@ -72,7 +73,7 @@ for(const role of ['', 'Viewer', 'Admin', 'managerx', 'AUDITORX']){
 // Server-side route separation / anti-horizontal-escalation invariants.
 const routeChecks=[
   "if(clean(s.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'})",
-  "role==='auditor'?await auditorOpenRead(clean(s.email).toLowerCase()):await managerOpenRead(clean(s.email).toLowerCase(),undefined,managerGridSnapshotRequested20(req,role))",
+
   "role==='auditor'?await auditorArchivedRead(clean(s.email).toLowerCase()):await managerArchivedRead(clean(s.email).toLowerCase())",
   "if(actorRole==='AUDITOR'&&auditorEmail!==actorEmail)throw new Error('AUDITOR_CANNOT_PLAN_FOR_OTHER_AUDITOR')",
   "if(clean(sess.role).toLowerCase()==='auditor'&&auditorEmail!==clean(sess.email).toLowerCase())return send(res,403,{ok:false,error:'AUDITOR_CANNOT_CHECK_OTHER_AUDITOR'})",
@@ -80,10 +81,24 @@ const routeChecks=[
   "if(statusKey==='PENDING_PLANNING'&&!actor.capabilities.canPlan)throw new Error('AUDITOR_PLANNING_NOT_ELIGIBLE'"
 ];
 for(const needle of routeChecks){assert.ok(r4.includes(needle),needle);cases++;}
+assert.match(r4,/role==='auditor'\?await auditorOpenRead\(email,managerGridSnapshotRequested20\(req,role\)\):\s*await managerOpenRead\(email,undefined,managerGridSnapshotRequested20\(req,role\)\)/);cases++;
+const buttonsStart=ui.indexOf('function renderAuditActions20(');
+const buttonsEnd=ui.indexOf('function renderOpenRow(',buttonsStart);
+assert.ok(buttonsStart>=0&&buttonsEnd>buttonsStart);
+for(const [actorRole,expected] of [
+ ['Auditor',['plan','accept','complete','cancel']],
+ ['Manager',['plan','approve','accept','complete','cancel','reject']]
+]){
+ const render=runInNewContext(ui.slice(buttonsStart,buttonsEnd)+';renderAuditActions20',{
+   actorRole,esc:String,auditGridActionBlock20:()=>'',showReadjustTimeAction20:()=>false,extensionControls:()=>''
+ });
+ const buttons=render({auditId:'AUD_PROOF',allowedActions:['PLAN','APPROVE','ACCEPT','COMPLETE','CANCEL','REJECT']});
+ assert.deepEqual([...buttons.matchAll(/data-action="([^"]+)"/g)].map(match=>match[1]),expected);cases++;
+}
+
 
 // Shared UI must hide Manager-only controls for Auditor and refresh cross-actor changes.
 const uiChecks=[
-  'if(String(actorRole).toLowerCase()==="auditor")raw=raw.filter(function(x){return x==="PLAN"||x==="ACCEPT"||x==="CANCEL"||x==="COMPLETE"})',
   'if(batch)batch.style.display=isAud?"none":batch.style.display',
   'if(concept)concept.style.display=isAud?"none":concept.style.display',
   '!document.getElementById("planningWorkspace")',

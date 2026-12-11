@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {canonicalAuditSlotsFromPlanningRows,canonicalAuditBlocksForAuditor} from './availability-audit-planning-bridge-20.js';
-const headers=['Audit ID','Status','Assigned to','Planning JSON'];
+const headers=['Audit ID','Status','Assigned to','Planning JSON','Auditor_UID'];
 const auditors=[{auditorId:'auditor-d',email:'d@example.com'},{auditorId:'auditor-e',email:'e@example.com'}];
-const row=(id,status,email,blocks)=>[id,status,email,typeof blocks==='string'?blocks:JSON.stringify({blocks})];
+const row=(id,status,email,blocks,uid='auditor-d')=>[id,status,email,typeof blocks==='string'?blocks:JSON.stringify({blocks}),uid];
 const block=(date='2027-01-12',start='09:00',end='12:00')=>({date,start,end});
 const args={auditors,fromDate:'2027-01-01',toDate:'2027-01-31'};
 let count=0;function check(name,fn){fn();count++;console.log('PASS',name);}
@@ -12,13 +12,14 @@ check('pending approval provisional',()=>assert.equal(canonicalAuditSlotsFromPla
 check('Proposed draft is not an occupancy source without canonical provisional ownership',()=>assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('P1','PROPOSED','d@example.com',[block()])]}).length,0));
 check('scope marks mapped to Config_Scopes names',()=>{const hs=[...headers,'SCOPE_01','SCOPE_02'];const data=canonicalAuditSlotsFromPlanningRows({...args,rows:[hs,[...row('A1','APPROVED','d@example.com',[block()]),'x','']],scopeNamesBySlot:{SCOPE_01:'MPS-ABC',SCOPE_02:'MPS-GAP'}});assert.equal(data[0].scopes,'MPS-ABC');});
 check('pending planning excluded',()=>assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','PENDING_PLANNING','d@example.com',[block()]) ]}).length,0));
-check('other auditor isolated',()=>assert.equal(canonicalAuditBlocksForAuditor({...args,rows:[headers,row('A1','APPROVED','e@example.com',[block()])],auditorId:'auditor-d'}).length,0));
+check('other auditor isolated',()=>assert.equal(canonicalAuditBlocksForAuditor({...args,rows:[headers,row('A1','APPROVED','e@example.com',[block()],'auditor-e')],auditorId:'auditor-d'}).length,0));
 check('outside range excluded',()=>assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block('2027-02-02')])]}).length,0));
 check('multiple slots',()=>assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block(),block('2027-01-13')])]}).length,2));
 check('empty committed plan fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A0','APPROVED','d@example.com',[])]}),/COMMITTED_BLOCKS_EMPTY/));
 check('malformed committed plan fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com','{}')]}),/COMMITTED_BLOCKS_INVALID/));
 check('bad json fails',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com','{')] }),/JSON_INVALID/));
-check('unresolved historical auditor fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','unknown@example.com',[block()])] }),/AUDITOR_IDENTITY_UNRESOLVED/));
+check('email cannot identify an auditor when UID is missing',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block()],'')] }),/AUDITOR_UID_REQUIRED/));
+check('manager diagnostics preserve visibility without email fallback',()=>{const warnings=[],slots=canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block()],'')],incompleteAuditDiagnostics:warnings});assert.equal(slots.length,0);assert.equal(warnings[0].code,'AUDIT_PLANNING_AUDITOR_UID_REQUIRED');});
 check('duplicate slot fails',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block(),block()])] }),/DUPLICATE/));
 check('bad interval fails',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block('2027-01-12','13:00','12:00')])] }),/SLOT_INVALID/));
 check('empty canonical planning response fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[]}),/HEADERS_MISSING/));
@@ -30,13 +31,14 @@ check('unknown UID fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPl
 check('UID and current email conflict fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[['Audit ID','Status','Assigned to','Planning JSON','Auditor_UID'],['A1','APPROVED','e@example.com',JSON.stringify({blocks:[block()]}),'auditor-d']]}),/AUDITOR_IDENTITY_CONFLICT/));
 check('UID-only canonical rows require no legacy Assigned to header',()=>{const slots=canonicalAuditSlotsFromPlanningRows({...args,rows:[['Audit ID','Status','Auditor_UID','Planning JSON'],['A1','APPROVED','auditor-d',JSON.stringify({blocks:[block()]})]]});assert.equal(slots[0].auditorId,'auditor-d');});
 check('unresolved draft does not occupy calendar',()=>assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('D1','PENDING_PLANNING','unknown@example.com',[block()])]}).length,0));
-check('missing committed auditor identity fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A2','APPROVED','',[block()])]}),/AUDITOR_IDENTITY_UNRESOLVED/));
+check('missing committed auditor UID fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A2','APPROVED','',[block()],'')]}),/AUDITOR_UID_REQUIRED/));
+check('committed rows require a UID header',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[['Audit ID','Status','Assigned to','Planning JSON'],['A2','APPROVED','d@example.com',JSON.stringify({blocks:[block()]})]]}),/AUDITOR_UID_HEADER_MISSING/));
 check('committed row without audit ID fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('','APPROVED','d@example.com',[block()])]}),/COMMITTED_ID_MISSING/));
 check('committed row without planning payload fails closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,['A1','ACCEPTED','d@example.com','']]}),/COMMITTED_PLAN_MISSING/));
 check('draft row without audit ID remains excluded',()=>assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('','PENDING_PLANNING','d@example.com',[block()])]}).length,0));
 check('duplicate committed audit IDs fail closed',()=>assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows:[headers,row('A1','APPROVED','d@example.com',[block()]),row('A1','ACCEPTED','d@example.com',[block('2027-01-13')])]}),/COMMITTED_ID_DUPLICATE/));
 
-check('AV-001 recovers blank canonical auditor from verified Planning JSON',()=>{const rows=[['Audit ID','Status','Assigned to','Planning JSON','Auditor_UID'],['AV001','PENDING_APPROVAL','',JSON.stringify({auditorEmail:'d@example.com',blocks:[block()]}),'']];assert.equal(canonicalAuditSlotsFromPlanningRows({...args,rows})[0].auditorId,'auditor-d');});
+check('AV-001 does not recover auditor identity from Planning JSON email',()=>{const rows=[headers,['AV001','PENDING_APPROVAL','',JSON.stringify({auditorEmail:'d@example.com',blocks:[block()]}),'']];assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows}),/AUDITOR_UID_REQUIRED/);});
 check('AV-001 refuses disagreement between Assigned to and Planning JSON',()=>{const rows=[headers,row('AV001','APPROVED','d@example.com',JSON.stringify({auditorEmail:'e@example.com',blocks:[block()]}))];assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows}),/IDENTITY_CONFLICT/);});
 check('AV-001 refuses disagreement between canonical UID and Planning JSON',()=>{const rows=[['Audit ID','Status','Assigned to','Planning JSON','Auditor_UID'],['AV001','APPROVED','',JSON.stringify({auditorEmail:'e@example.com',blocks:[block()]}),'auditor-d']];assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows}),/IDENTITY_CONFLICT/);});
 check('AV-001 keeps malformed committed data blocked',()=>{const rows=[headers,row('AV001','PENDING_APPROVAL','','')];assert.throws(()=>canonicalAuditSlotsFromPlanningRows({...args,rows}),/COMMITTED_PLAN_MISSING/);});

@@ -48,12 +48,13 @@ export function createPlanningLifecycleAtomicService({atomicStore,gate,projector
    const status=norm(snapshot.status);
    let auditorId=null,blocks=[];
    if(statuses.has(status)){
-    const email=str(snapshot.assignedTo).toLowerCase();
+    const assignedAuditorId=str(old.auditorId).trim();
     const rosterResult=rosterPrefetch?await rosterPrefetch:{value:await measure('rosterMs',()=>roster())};
     if(rosterResult.error)throw rosterResult.error;
-    const matching=rosterResult.value.filter(x=>x.role==='auditor'&&x.active!==false&&str(x.email).toLowerCase()===email);
-    if(matching.length!==1||!str(matching[0].auditorId))throw Error('LIFECYCLE_ATOMIC_AUDITOR_IDENTITY_UNRESOLVED');
-    auditorId=matching[0].auditorId;
+    const matching=rosterResult.value.filter(x=>x.role==='auditor'&&x.active!==false&&
+     str(x.auditorId).trim()===assignedAuditorId);
+    if(!assignedAuditorId||matching.length!==1)throw Error('LIFECYCLE_ATOMIC_AUDITOR_UID_UNRESOLVED');
+    auditorId=assignedAuditorId;
     const head=snapshot.headers||[],row=snapshot.row||[];
     const jsonIndex=head.findIndex(x=>str(x).toLowerCase().replace(/[^a-z0-9]/g,'')==='planningjson');
     if(jsonIndex<0)throw Error('LIFECYCLE_ATOMIC_PLANNING_JSON_MISSING');
@@ -73,10 +74,6 @@ export function createPlanningLifecycleAtomicService({atomicStore,gate,projector
    const rowArgs={operationId,gateToken:lock.token,plan:snapshot};
    const preparedRow=overlap&&typeof projector.prepareExistingPlanningRows==='function'?
     measure('rowPrepareMs',()=>projector.prepareExistingPlanningRows(rowArgs)).then(value=>({value}),error=>({error})):null;
-   // The queue scan reads a separate tab under the same exclusive gate.
-   // Publish only once the Firestore commit and planning-row readback succeed.
-   const freshQueue=overlap?measure('appendFinalScanMs',()=>appendProjector.inspect(snapshot.appendIntents))
-    .then(value=>({value}),error=>({error})):null;
    attempted=true;
    const receipt=await measure('commitMs',()=>atomicStore.commit({auditId,operationId,actorId:actor.auditorId,action,expectedRevision:old.revision,nextSnapshot:snapshot,auditorId,blocks}));
    committed=true;
@@ -91,9 +88,7 @@ export function createPlanningLifecycleAtomicService({atomicStore,gate,projector
    const rowResult=await measure('rowProjectionMs',()=>projector.apply({...rowArgs,changedPlanningCellsOnly:overlap,existingRowsProof:rowReady?.value,existingRowsOnly:action==='CANCEL'&&actor.role==='manager'}));
    const ready=await prepared;
    if(ready?.error)throw ready.error;
-   const fresh=await freshQueue;
-   if(fresh?.error)throw fresh.error;
-   const appendResult=await measure('appendProjectionMs',()=>appendProjector.apply({...appendArgs,prepared:ready?.value,freshInspection:fresh?.value}));
+   const appendResult=await measure('appendProjectionMs',()=>appendProjector.apply({...appendArgs,prepared:ready?.value}));
    if(appendResult?.timing)Object.assign(timings,appendResult.timing);
    const [rows,appends]=await measure('verifyMs',()=>Promise.all([
     overlap&&rowResult?.verification?rowResult.verification:projector.inspect(snapshot),

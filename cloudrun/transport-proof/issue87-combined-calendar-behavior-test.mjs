@@ -16,6 +16,7 @@ const ctx={
  planningTarget:()=>9,
  plannedHours:()=>ctx.draftBlocks.reduce((sum,b)=>sum+ctx.blockHours(b),0),
  externalConflicts:()=>[],provisionalConflicts:()=>[],
+ criticalPlanningMessage20:()=>'',selectedVisitWindow:()=>({valid:true,from:'2026-01-01',to:'2027-12-31'}),criticalPeriodDayAllowed20:()=>true,isGroupedPlanning20:()=>false,
  setStatus:(text)=>notices.push(text),renderDraft:()=>{},validate:()=>{},renderAvailability:()=>{},effectiveMinPlanningDate20:()=>ctx.model.data.audit.minPlanningDate
 };
 runInNewContext(match[0]+';this.clickDay=toggleCalendarDay;',ctx);
@@ -40,17 +41,17 @@ ctx.clickDay('2027-05-02','yes');
 assert.equal(ctx.draftBlocks.length,before,'Earliest execution date must block earlier calendar picks');
 assert.ok(notices.some(s=>s.includes('Minimum audit interval: planning cannot start before 2027-05-03')));
 assert.ok(source.includes("No planning days available: the planning window ended on "), 'Expired windows must show an explicit calendar explanation');
-assert.ok(source.includes("beforeMinimum?'no':visualState"),'Calendar must render early dates as blocked');
+assert.ok(source.includes("beforeMinimum||outsideCritical?'no':visualState"),'Calendar must render early and out-of-period dates as blocked');
 assert.ok(source.includes('No selectable dates: the earliest permitted execution date ')&&source.includes('minExecutionDate>selectedWindow.to'),'Infeasible window must be explained before showing selectable dates');
 assert.ok(source.includes('blocks:draftBlocks.map(({_autoCombined20,...x})=>({...x}))'),
  'UI-only auto-allocation marker must not be sent to canonical writer');
 
-assert.ok(source.includes("const visitWindow=selectedVisitWindow();if(!visitWindow.valid){visitAuditIds.delete(auditId);el.checked=false"),
+assert.ok(source.includes("const visitWindow=selectedVisitWindow();if(!visitWindow.valid&&!visitWindow.criticalReason){visitAuditIds.delete(auditId);el.checked=false"),
  'incompatible second audit must be rolled back before rerendering the calendar');
 assert.ok(source.includes("Cannot combine these audits: the planning windows do not overlap, or one audit lacks a valid planning window."),
  'incompatible combined visits must explain the missing calendar instead of silently clearing it');
 assert.ok(source.includes("const effectiveWindow=selectedVisitWindow();q('#date').min=effectiveWindow.valid?effectiveWindow.from:''"),
  'calendar must restore the original valid primary planning window after an invalid combination');
-assert.ok(source.includes("earlyWarning=r.isPrimary?'':!canonical?")&&source.includes('Cannot combine: planning windows do not overlap. Plan separately.')&&source.includes('Cannot combine: canonical planning window missing; deadline alone is insufficient. Plan separately.'),'second audit must warn before selection');
+assert.ok(source.includes("earlyWarning=r.isPrimary||r.planningState!=='UNPLANNED'?'':!canonical?")&&source.includes('Cannot combine: planning windows do not overlap. Plan separately.')&&source.includes('Cannot combine: canonical planning window missing; deadline alone is insufficient. Plan separately.'),'unplanned second audit must warn before selection');
 assert.ok(source.includes("earlyWarning?'<input type=")&&source.includes('disabled title='),'incompatible second audit choice must be disabled');
 console.log('Issue #87 combined calendar: 9h in one click, 8+1 across two clicks: PASS');

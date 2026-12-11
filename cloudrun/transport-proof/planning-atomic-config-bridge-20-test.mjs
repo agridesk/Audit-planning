@@ -158,8 +158,43 @@ for(const scenario of [
  assert.deepEqual(events,[]);
 }
 const r15=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
-assert.ok(r15.includes('planningAtomicConfigBridge&&atomicConfigurationRoutes20.includes(u.pathname)'));
-assert.ok(r15.includes('planningAtomicConfigBridge.commit({actor,path:u.pathname,body'));
+const routeStart=r15.indexOf("  if(req.method==='POST'&&(nativeProfile||planningAtomicConfigBridge");
+const routeEnd=r15.indexOf("\n  if(req.method==='GET'&&auditorHistoryFirestore",routeStart);
+assert.ok(routeStart>0&&routeEnd>routeStart);
+const executeConfigurationRoute=new (Object.getPrototypeOf(async()=>{}).constructor)(
+ 'req','res','u','nativeProfile','planningAtomicConfigBridge','atomicConfigurationRoutes20','runtime',
+ 'session','companyProfile','nativeScopeProfile','productionStaffProfile','writeNativeReferenceProfile20','planningCache',
+ r15.slice(routeStart,routeEnd)
+);
+const expectedOrigin='https://ams.example';
+for(const scenario of [
+ {name:'Firestore without legacy bridge',native:true,bridge:false,expected:200,writes:['native','invalidate']},
+ {name:'Firestore takes precedence',native:true,bridge:true,expected:200,writes:['native','invalidate']},
+ {name:'configured legacy bridge',native:false,bridge:true,expected:200,writes:['bridge','invalidate']},
+ {name:'no configured writer',native:false,bridge:false,expected:undefined,writes:[]},
+ {name:'invalid origin',native:true,bridge:true,origin:'https://other.example',expected:403,writes:[]},
+ {name:'auditor on manager route',native:true,bridge:true,role:'auditor',expected:403,writes:[]},
+ {name:'missing session',native:true,bridge:false,role:null,expected:401,writes:[]},
+ {name:'native writer conflict',native:true,bridge:true,writerStatus:409,expected:409,writes:['native']},
+]){
+ const writes=[];
+ const writer=kind=>async input=>{
+  assert.equal(input.path,route);
+  assert.deepEqual(input.body,body);
+  writes.push(kind);
+  return {status:scenario.writerStatus??200,payload:{ok:!scenario.writerStatus}};
+ };
+ let status;
+ const req={method:'POST',headers:{origin:scenario.origin??expectedOrigin,cookie:'sid=abc'},
+  async *[Symbol.asyncIterator](){yield JSON.stringify(body)}};
+ await executeConfigurationRoute(req,{writeHead(code){status=code},end(){}},{pathname:route},
+  scenario.native,scenario.bridge?{commit:writer('bridge')}:null,atomicConfigurationRoutes20,
+  {origin:expectedOrigin},async()=>scenario.role===null?null:{role:scenario.role??'manager'},
+  true,false,false,writer('native'),{invalidate(){writes.push('invalidate')}});
+ assert.equal(status,scenario.expected,scenario.name);
+ assert.deepEqual(writes,scenario.writes,scenario.name);
+}
+assert.match(r15,/const input=\{actor,path:u\.pathname,body,[^\n]+\};\s*const result=await \(nativeProfile\?writeNativeReferenceProfile20\(input\):planningAtomicConfigBridge\.commit\(input\)\)/);
 assert.ok(r15.includes('res.writeHead(result.status,'),'HTTP error status must be preserved');
 // Guard that both additional manager configuration mutations are fenced
 // at the live R15 entrypoint, not just via helper-only tests.

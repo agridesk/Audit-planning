@@ -1,8 +1,7 @@
 /**
  * Audit planning write guard (DEV, golf 2).
- * Firestore is the authority for planning rows; the only legitimate Sheets writers of the guarded tabs are the
- * atomic projectors, which receive `trustedFetch`. Every other in-process Sheets write that touches a guarded tab
- * is attributed to its caller and either logged (observe) or refused before reaching Sheets (enforce).
+ * Recognized in-process Sheets writes to guarded tabs are logged (observe) or refused (enforce).
+ * Fenced projectors receive `trustedFetch`. This wrapper does not cover external writers or every request form.
  */
 import {parseA1Range20} from './reference-tables-gateway-20.js';
 
@@ -15,14 +14,24 @@ function sheetIdsIn(x,out=new Set()){
  return out;
 }
 const lower=s=>String(s??'').trim().toLowerCase();
+function unqualifiedA1Range20(range){
+ return /^(?:[A-Za-z]{1,3}\d+|\d+|[A-Za-z]{1,3})(?::(?:[A-Za-z]{1,3}\d+|\d+|[A-Za-z]{1,3}))?$/.test(String(range??'').trim());
+}
 
 /** Pure: guarded tab titles touched by one Sheets write request. Unparsable values ranges count as touched. */
-export function guardedTabsTouched20({path,body,sheetTitles,tabs=AUDIT_PLANNING_GUARDED_TABS_20}){
+export function guardedTabsTouched20({path,body,sheetTitles,namedRanges=new Map(),tabs=AUDIT_PLANNING_GUARDED_TABS_20}){
  const wanted=new Set(tabs.map(lower)),hit=new Set();
  const range=r=>{
-  const p=parseA1Range20(r);
+  const raw=String(r??'').trim(),named=namedRanges.get(lower(raw));
+  if(named){if(wanted.has(lower(named)))hit.add(tabs.find(t=>lower(t)===lower(named)));return;}
+  if(!raw.includes('!')&&unqualifiedA1Range20(raw)){
+   const firstSheet=sheetTitles?.get(0);
+   if(firstSheet&&wanted.has(lower(firstSheet)))hit.add(tabs.find(t=>lower(t)===lower(firstSheet)));
+   return;
+  }
+  const p=parseA1Range20(raw);
   if(!p){if(tabs.some(t=>lower(r).includes(lower(t))))hit.add('UNPARSABLE_RANGE');return;}
-  if(wanted.has(lower(p.sheet)))hit.add(p.sheet);
+  if(wanted.has(lower(p.sheet)))hit.add(tabs.find(t=>lower(t)===lower(p.sheet)));
  };
  let m;
  if(path==='/values:batchUpdate'||path==='/values:batchClear'){
@@ -38,6 +47,14 @@ export function guardedTabsTouched20({path,body,sheetTitles,tabs=AUDIT_PLANNING_
   }
  }
  return [...hit];
+}
+
+function valueRangesNeedMetadata20(path,body){
+ const single=/^\/values\/([^:/]+)(?::append|:clear)?$/.exec(path);
+ if(single)return !decodeURIComponent(single[1]).includes('!');
+ const ranges=path==='/values:batchUpdate'?(body?.data||[]).map(d=>d?.range)
+  :path==='/values:batchClear'?(body?.ranges||[]):[];
+ return ranges.some(range=>!String(range??'').includes('!'));
 }
 
 /** Up to three stack frames outside the fetch layers ("file.js:line<file.js:line"), incl. V8 async frames. */
@@ -56,13 +73,19 @@ export function createAuditPlanningWriteGuard20({spreadsheetId,fetchImpl,mode='o
  if(!spreadsheetId||typeof fetchImpl!=='function'||!['observe','enforce'].includes(mode))throw Error('AUDIT_PLANNING_GUARD_CONFIG_INVALID');
  const base=ORIGIN+'/v4/spreadsheets/'+encodeURIComponent(spreadsheetId);
  const stats={mode,since:new Date().toISOString(),trusted:0,observed:0,refused:0,unresolved:0,callers:{}};
- let titles=null,titlesAt=0;
- async function sheetTitles(headers){
-  if(titles&&Date.now()-titlesAt<300000)return titles;
-  const r=await fetchImpl(base+'?fields='+encodeURIComponent('sheets.properties(sheetId,title)'),{headers:{authorization:new Headers(headers||{}).get('authorization')||''}});
+ let metadata=null,metadataAt=0;
+ async function spreadsheetMetadata(headers){
+  if(metadata&&Date.now()-metadataAt<300000)return metadata;
+  const r=await fetchImpl(base+'?fields='+encodeURIComponent('sheets.properties(sheetId,title),namedRanges(name,range(sheetId))'),{headers:{authorization:new Headers(headers||{}).get('authorization')||''}});
   if(!r.ok)throw Error('AUDIT_PLANNING_GUARD_METADATA_'+r.status);
-  titles=new Map(((await r.json()).sheets||[]).map(s=>[s.properties?.sheetId,s.properties?.title]));titlesAt=Date.now();
-  return titles;
+  const body=await r.json(),sheetTitles=new Map((body.sheets||[]).map(s=>[s.properties?.sheetId,s.properties?.title]));
+  const namedRanges=new Map();
+  for(const item of body.namedRanges||[]){
+   const title=sheetTitles.get(item.range?.sheetId);
+   if(item.name&&title)namedRanges.set(lower(item.name),title);
+  }
+  metadata={sheetTitles,namedRanges};metadataAt=Date.now();
+  return metadata;
  }
  const refusal=code=>new Response(JSON.stringify({error:{code:409,status:'FAILED_PRECONDITION',message:code}}),{status:409,headers:{'content-type':'application/json'}});
  async function guardedFetch(input,init={}){
@@ -72,13 +95,16 @@ export function createAuditPlanningWriteGuard20({spreadsheetId,fetchImpl,mode='o
   const method=String(init?.method||'GET').toUpperCase();
   if(!m||decodeURIComponent(m[1])!==spreadsheetId||method==='GET')return fetchImpl(input,init);
   const limit=Error.stackTraceLimit;Error.stackTraceLimit=40;const caller=callerOf20(Error().stack);Error.stackTraceLimit=limit;
-  let touched;
+  let touched,stage='REQUEST_BODY';
   try{
    const body=typeof init.body==='string'&&init.body?JSON.parse(init.body):{};
-   touched=guardedTabsTouched20({path:m[2],body,tabs,sheetTitles:m[2]===':batchUpdate'?await sheetTitles(init.headers):null});
-  }catch(e){
+   stage='SHEET_METADATA';
+   const needsMetadata=m[2]===':batchUpdate'||valueRangesNeedMetadata20(m[2],body);
+   const sheetInfo=needsMetadata?await spreadsheetMetadata(init.headers):null;
+   touched=guardedTabsTouched20({path:m[2],body,tabs,sheetTitles:sheetInfo?.sheetTitles,namedRanges:sheetInfo?.namedRanges});
+  }catch{
    stats.unresolved++;
-   log({event:'AUDIT_PLANNING_GUARD_UNRESOLVED',mode,caller,error:String(e?.message||e).slice(0,80)});
+   log({event:'AUDIT_PLANNING_GUARD_UNRESOLVED',mode,caller,error:stage+'_UNRESOLVED'});
    if(mode==='enforce')return refusal('AUDIT_PLANNING_GUARD_UNRESOLVED');
    return fetchImpl(input,init);
   }
@@ -86,11 +112,11 @@ export function createAuditPlanningWriteGuard20({spreadsheetId,fetchImpl,mode='o
   stats.callers[caller]=(stats.callers[caller]||0)+1;
   if(mode==='enforce'){
    stats.refused++;
-   log({event:'AUDIT_PLANNING_UNFENCED_WRITE_REFUSED',caller,tabs:touched,path:m[2].slice(0,60)});
+   log({event:'AUDIT_PLANNING_UNFENCED_WRITE_REFUSED',caller,tabs:touched});
    return refusal('AUDIT_PLANNING_WRITE_NOT_FIRESTORE_FIRST');
   }
   stats.observed++;
-  log({event:'AUDIT_PLANNING_UNFENCED_WRITE',caller,tabs:touched,path:m[2].slice(0,60)});
+  log({event:'AUDIT_PLANNING_UNFENCED_WRITE',caller,tabs:touched});
   return fetchImpl(input,init);
  }
  async function trustedFetch(input,init){stats.trusted++;return fetchImpl(input,init);}

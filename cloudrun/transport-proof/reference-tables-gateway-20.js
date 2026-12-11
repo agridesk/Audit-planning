@@ -18,7 +18,8 @@ import {REFERENCE_TABLES_20,referenceKeyIndex20,referenceKeyValid20,referenceRow
 const ORIGIN='https://sheets.googleapis.com';
 export const REFERENCE_GATEWAY_MAX_COLUMNS_20=52; // A:AZ, the width migrated and verified.
 const MAX_COLS=REFERENCE_GATEWAY_MAX_COLUMNS_20;
-const TABLE_BY_SHEET=new Map(Object.entries(REFERENCE_TABLES_20).map(([table,def])=>[def.sheet,table]));
+const TABLE_BY_SHEET=new Map(Object.entries(REFERENCE_TABLES_20)
+ .filter(([,def])=>def.gateway!==false).map(([table,def])=>[def.sheet,table]));
 const SKIP=Symbol('skip');
 class Refusal extends Error{constructor(code){super(code);this.code=code;}}
 const refuse=code=>{throw new Refusal(code);};

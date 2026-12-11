@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 const outer=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 const inner=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
 const grid=readFileSync(new URL('./manager-portal.js',import.meta.url),'utf8');
-const begin=outer.indexOf('async function proxy(req,res){');
+const begin=outer.indexOf('async function proxy(req,res,bufferedBody){');
 const end=outer.indexOf('enforcePlanningAtomicCutover20(',begin);
 assert(begin>=0&&end>begin);
 const part=outer.slice(begin,end);

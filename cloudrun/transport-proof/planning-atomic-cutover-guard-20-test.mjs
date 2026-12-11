@@ -52,8 +52,8 @@ for(const path of planningAtomicOwnedHttpRoutes20){
 const entrySource=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 for(const path of planningAtomicOwnedHttpRoutes20.filter(path=>!atomicConfigurationRoutes20.includes(path)&&!atomicScopeAdminRoutes20.includes(path)&&!atomicCompanyScopeRoutes20.includes(path)&&!atomicAuditorGovernanceRoutes20.includes(path)&&path!==atomicAuditorIdentityRoute20))
  assert.ok(entrySource.includes("'"+path+"'"),'Atomic route not recognized by R15: '+path);
-assert.ok(entrySource.includes('planningAtomicConfigBridge&&atomicConfigurationRoutes20.includes(u.pathname)'),
- 'R15 must dispatch the six verified metadata routes to their shared-gate bridge');
+assert.ok(entrySource.includes('nativeProfile||planningAtomicConfigBridge&&atomicConfigurationRoutes20.includes(u.pathname)'),
+ 'R15 must dispatch native metadata writes and retain the gated legacy route inventory');
 for(const path of atomicConfigurationRoutes20)
  assert.ok(planningAtomicOwnedHttpRoutes20.includes(path),'Metadata route not in public atomic owner inventory');
 for(const path of atomicScopeAdminRoutes20)
@@ -69,7 +69,7 @@ for(const path of atomicAuditorGovernanceRoutes20)
 assert.ok(entrySource.includes('planningAtomicAuditorGovernance&&atomicAuditorGovernanceRoutes20.includes(u.pathname)'),
  'R15 must dispatch Auditor Governance through shared fence');
 assert.ok(planningAtomicOwnedHttpRoutes20.includes(atomicAuditorIdentityRoute20));
-assert.ok(entrySource.includes('planningAtomicAuditorIdentity&&u.pathname===atomicAuditorIdentityRoute20'));
+assert.ok(entrySource.includes('(planningAtomicAuditorIdentity||runtime.isDev&&runtime.firestoreOnly)&&u.pathname===atomicAuditorIdentityRoute20'));
 
 const handoff=entrySource.indexOf("u.pathname==='/api/v1/planning/commit-handoff'&&planningAtomicCommands");
 const direct=entrySource.indexOf("u.pathname==='/api/v1/planning/direct-commit'&&planningAtomicCommands");
@@ -78,7 +78,9 @@ const handoffSource=entrySource.slice(handoff,direct);
 for(const contract of [
  "planningAtomicCommands.commit({actor:{...actor,cookie:String(req.headers.cookie||'')},body})",
  "PLANNING_MULTI_AUDIT_HANDOFF_ATOMIC_NOT_MIGRATED",
- "ok:true,result,writeOwner:'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING'",
+ "runtime.firestoreOnly?'CLOUD_RUN_PROD_FIRESTORE_ATOMIC_PLANNING':'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING'",
+ "ok:true,result,writeOwner",
+ "ROLE_OR_ORIGIN_FORBIDDEN",
  "newStatus:actor.role==='manager'?'Approved':'Pending Approval'",
  "planningCache.invalidate()"
 ])assert.ok(handoffSource.includes(contract),'Atomic handoff compatibility missing '+contract);
@@ -147,8 +149,8 @@ assert.ok(entrySource.includes('deferredManagementRoutes:planningAtomicDeferredM
 
 const internalHandler=entrySource.indexOf("u.pathname==='/api/v1/internal/auditor/complete-direct'&&planningAtomicInternalComplete");
 assert.ok(internalHandler>0,'Internal auditor COMPLETE must dispatch to atomic multi lifecycle');
-const internalSource=entrySource.slice(internalHandler,internalHandler+2300);
-for(const evidence of ["timingSafeEqual(expected,supplied)","planningAtomicInternalComplete.commit({",
+const internalSource=entrySource.slice(internalHandler,internalHandler+3300);
+for(const evidence of ["timingSafeEqual(expected,supplied)","(nativeComplete??planningAtomicInternalComplete).commit(completeInput)",
  "getRoster()","matches[0].auditorId"])
  assert.ok(internalSource.includes(evidence),'Atomic internal auditor COMPLETION missing '+evidence);
 const r4=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
@@ -172,7 +174,7 @@ assert.throws(()=>validatePlanningAtomicRuntime20({...validated,liveWriterRouteP
 const r15=readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
 const serverEntry=r15.indexOf("http.createServer(async(req,res)=>{");
 const canonicalEntry=r15.indexOf("enforcePlanningAtomicCutover20({enabled:planningAtomicEnabled,method:req.method,path:u.pathname});",serverEntry);
-const proxyEntry=r15.indexOf("async function proxy(req,res)");
-assert.ok(serverEntry>=0&&canonicalEntry>serverEntry&&proxyEntry<serverEntry,
+const proxyEntry=r15.indexOf("async function proxy(req,res,bufferedBody)");
+assert.ok(serverEntry>=0&&canonicalEntry>serverEntry&&proxyEntry>=0&&proxyEntry<serverEntry,
  'Public HTTP entrypoint must fail closed before directly handled or proxied endpoints');
 console.log('Atomic cutover write surface: migration fence and unaffected PROD paths OK');

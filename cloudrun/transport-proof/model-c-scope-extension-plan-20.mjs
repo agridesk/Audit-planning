@@ -2,6 +2,13 @@ const str=x=>String(x??'').trim();
 const iso=x=>{const v=str(x);if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return'';const [y,m,d]=v.split('-').map(Number);if(y<1||m<1||m>12||d<1)return'';const last=new Date(Date.UTC(y,m,0)).getUTCDate();return d<=last?v:'';};
 function addMonths(date,n){const s=iso(date);if(!s||!Number.isInteger(n))throw Error('EXT_DATE_OR_MONTHS_INVALID');const [y,m,d]=s.split('-').map(Number);const z=new Date(Date.UTC(y,m-1+n,1));const end=new Date(Date.UTC(z.getUTCFullYear(),z.getUTCMonth()+1,0)).getUTCDate();z.setUTCDate(Math.min(d,end));return z.toISOString().slice(0,10)}
 const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+function hasClosedLegacyExtension(o){
+ if(o.extensionApplied!==false||o.baseExpiry!==o.effectiveExpiry)return false;
+ try{
+  const metadata=JSON.parse(o.extensionMetadata);
+  return metadata?.undo===true&&metadata.source==='CLOUD_RUN_DIRECT_MANAGER_EXTENSION';
+ }catch{return false;}
+}
 export function planScopeExtension20({auditId,command,targets,obligations,policyByScope,priorTransaction,actorUid,transactionId,lifecycleStatus}){
  if(!str(auditId)||!str(actorUid)||!str(transactionId))throw Error('EXT_IDENTITY_REQUIRED');
  if(!['apply','undo'].includes(command))throw Error('EXT_COMMAND_INVALID');
@@ -12,13 +19,15 @@ export function planScopeExtension20({auditId,command,targets,obligations,policy
  const byId=new Map();for(const o of obligations){if(!str(o.obligationId)||byId.has(str(o.obligationId)))throw Error('EXT_DUPLICATE_OBLIGATION');byId.set(str(o.obligationId),o)}
  const changes=[];
  for(const id of ids){const o=byId.get(id);if(!o||str(o.auditId)!==str(auditId)||str(o.linkState).toUpperCase()!=='ACTIVE'||(str(o.triggerSource).toUpperCase()==='ECAS'||o.expiryManaged===false))throw Error('EXT_TARGET_NOT_ELIGIBLE');
-  const scope=str(o.scopeCode),policy=policyByScope?.[scope];if(command==='apply'&&(!policy||!Number.isInteger(policy.extensionMonths)||policy.extensionMonths<=0||!Number.isInteger(policy.planningFromMonths)||!Number.isInteger(policy.planningToMonths)))throw Error('EXT_SCOPE_POLICY_MISSING');
+  const scope=str(o.scopeCode),policy=policyByScope?.[scope];
+  if(command==='apply'&&scope.toUpperCase()==='MPS-ABC')throw Error('EXT_SCOPE_NOT_EXTENDABLE');
+  if(command==='apply'&&(!policy||!Number.isInteger(policy.extensionMonths)||policy.extensionMonths<=0||!Number.isInteger(policy.planningFromMonths)||!Number.isInteger(policy.planningToMonths)))throw Error('EXT_SCOPE_POLICY_MISSING');
   const fields=['baseExpiry','effectiveExpiry','windowFrom','windowTo','extensionApplied','extensionMetadata'];
   if(fields.some(f=>!own(o,f)))throw Error('EXT_SNAPSHOT_INCOMPLETE');
   const before=Object.fromEntries(fields.map(f=>[f,o[f]]));let after;
   if(!iso(before.baseExpiry)||!iso(before.effectiveExpiry)||!iso(before.windowFrom)||!iso(before.windowTo)||before.windowFrom>before.windowTo)throw Error('EXT_SNAPSHOT_DATE_INVALID');
   if(command==='apply'){
-   if(o.extensionApplied===true||str(o.extensionMetadata))throw Error('EXT_ALREADY_APPLIED');
+   if(o.extensionApplied===true||(str(o.extensionMetadata)&&!hasClosedLegacyExtension(o)))throw Error('EXT_ALREADY_APPLIED');
    const expiry=iso(o.effectiveExpiry);if(!expiry)throw Error('EXT_EXPIRY_INVALID');
    const next=addMonths(expiry,policy.extensionMonths);
    const from=addMonths(next,policy.planningFromMonths),to=addMonths(next,policy.planningToMonths);

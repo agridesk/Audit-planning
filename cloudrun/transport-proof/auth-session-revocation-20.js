@@ -1,8 +1,10 @@
 import {createHash} from 'node:crypto';
-// DEV-only persistent logout denylist shared by all Cloud Run instances.
+// Persistent logout denylist shared by Cloud Run instances in each environment.
 export function createSessionRevocationStore({projectId,getAccessToken,fetchImpl=fetch}={}){
-  if(projectId!=='audit-management-system-dev'||typeof getAccessToken!=='function')throw Error('AUTH_REVOCATION_DEV_CONFIGURATION_REQUIRED');
-  const base='https://firestore.googleapis.com/v1/projects/'+projectId+'/databases/(default)/documents/ams_auth_revocations_dev';
+  const production=projectId==='audit-management-system-2-prod';
+  if((!production&&projectId!=='audit-management-system-dev')||typeof getAccessToken!=='function')throw Error('AUTH_REVOCATION_CONFIGURATION_REQUIRED');
+  const collection=production?'ams_auth_revocations_prod':'ams_auth_revocations_dev';
+  const base='https://firestore.googleapis.com/v1/projects/'+projectId+'/databases/(default)/documents/'+collection;
   function id(raw){return createHash('sha256').update(String(raw||'')).digest('hex');}
   async function call(url,options={}){
     const token=await getAccessToken();if(!token)throw Error('AUTH_REVOCATION_TOKEN_MISSING');

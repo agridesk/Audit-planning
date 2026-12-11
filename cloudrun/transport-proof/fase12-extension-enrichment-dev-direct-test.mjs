@@ -27,7 +27,9 @@ for(const guard of ["AMS_RUNTIME_ENV!=='DEV'","K_SERVICE!=='ams-fase12-dev'","x-
 const sourceFunction=r4.slice(r4.indexOf('async function managerEnrichmentSource20('),r4.indexOf('function actorAllowedActions('));
 let sourceReads=0,incomplete=false;
 const planningRows=Array.from({length:600},(_,i)=>['row-'+i]);
-const sourceReader=vm.runInNewContext('('+sourceFunction.trim()+')',{sheetsBatchGet:async ranges=>{
+const sourceReader=vm.runInNewContext('('+sourceFunction.trim()+')',{
+ firestoreGridAuditSource20:()=>null,firestoreGridObligationSource20:()=>null,
+ sheetsBatchGet:async ranges=>{
  sourceReads++;assert.equal(ranges.length,6);
  const results=[planningRows,[['scope']],[['company']],[['auditor']],[['obligation']],[['link']]].map(values=>({values}));
  return incomplete?results.slice(0,5):results;

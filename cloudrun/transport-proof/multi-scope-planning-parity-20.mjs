@@ -1,9 +1,9 @@
 /** Issue #87 — pure multi-scope draft allocation for the existing Planning 2.0 editor.
  * No authority granted here: the canonical R4/Firestore preflight remains mandatory.
  */
-export function multiScopePlanningParity20({scopes,blocks,allocations=null}={}){
+export function multiScopePlanningParity20({scopes,blocks,allocations=null,allowSingleScope=false}={}){
  const fail=reason=>({ok:false,reason,scopes:[],blocks:[],allocations:[]});
- if(!Array.isArray(scopes)||scopes.length<2||!Array.isArray(blocks))
+ if(!Array.isArray(scopes)||scopes.length<(allowSingleScope?1:2)||!Array.isArray(blocks))
   return fail('COMPOSITION_DRAFT_INPUT_INVALID');
  const obligations=new Map();
  for(const o of scopes){

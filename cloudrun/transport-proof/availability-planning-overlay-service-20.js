@@ -40,9 +40,15 @@ function validateReadRange(fromDate,toDate){
  const parse=s=>{if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||new Date(s+'T00:00:00Z').toISOString().slice(0,10)!==s)throw Error('INVALID_DATE');return Date.parse(s+'T00:00:00Z')/86400000;};
  const from=parse(fromDate),to=parse(toDate);if(to<from||to-from>92)throw Error('QUERY_RANGE_OUT_OF_BOUNDS');
 }
-export function createPlanningOverlayService({service,readPlanningRows,listCanonicalAuditors,readScopeNames,readCanonicalSwaps,readInactiveSwapEvidence}={}){
+export function createPlanningOverlayService({service,readPlanningRows,listCanonicalAuditors,readScopeNames,readCanonicalSwaps,readInactiveSwapEvidence,readCanonicalSlots}={}){
  if(!service||typeof service.read!=='function'||typeof service.mutate!=='function'||typeof readPlanningRows!=='function'||typeof listCanonicalAuditors!=='function')throw Error('INVALID_OVERLAY_CONFIGURATION');
  async function slotsFor(fromDate,toDate,{fresh=false,incompleteAuditDiagnostics,canonicalAuditors}={}){
+  if(readCanonicalSlots){
+   const [slots,auditors]=await Promise.all([readCanonicalSlots({fromDate,toDate,incompleteAuditDiagnostics}),
+    canonicalAuditors===undefined?listCanonicalAuditors({fresh}):canonicalAuditors]);
+   if(!Array.isArray(slots)||!Array.isArray(auditors))throw Error('CANONICAL_PLANNING_UNAVAILABLE');
+   return {slots,auditors};
+  }
   if(canonicalAuditors!==undefined&&!Array.isArray(canonicalAuditors))throw Error('CANONICAL_PLANNING_UNAVAILABLE');
   const [rows,auditors,scopeNamesBySlot]=await Promise.all([readPlanningRows({fresh}),canonicalAuditors===undefined?listCanonicalAuditors({fresh}):canonicalAuditors,readScopeNames?readScopeNames():{}]);
   if(!Array.isArray(rows)||!Array.isArray(auditors))throw Error('CANONICAL_PLANNING_UNAVAILABLE');
@@ -100,15 +106,25 @@ export function createPlanningOverlayService({service,readPlanningRows,listCanon
   }
   return {incompleteAuditDiagnostics:current,outsidePeriodAuditDiagnostics:historical,uncertainAuditorIds:[...uncertain],unknownReservationOwner:unknownOwner};
  }
- async function period({actor,auditorId,fromDate,toDate,canonicalAuditors}){
+ function resolvedDocument(doc,auditorId,slots,roster){
+  const merged=withCommittedOverlay(doc,committedBlocksFromCanonicalSlots({auditorId,slots}));
+  const profileBlockedWeekdays=roster.find(a=>a.auditorId===auditorId)?.blockedWeekdays;
+  if(typeof profileBlockedWeekdays!=='string')return merged;
+  const dayCodes=['mo','tu','we','th','fr','sa','su'];
+  const weekdays=new Set(profileBlockedWeekdays.toLowerCase().split(/[,;\s]+/).map(code=>dayCodes.indexOf(code)).filter(day=>day>=0));
+  return {...merged,recurring:[
+   ...merged.recurring.filter(rule=>rule.weekday>=5&&!weekdays.has(rule.weekday)),
+   ...[...weekdays].map(weekday=>({weekday,start:'00:00',end:'24:00'}))
+  ]};
+ }
+ async function period({actor,auditorId,fromDate,toDate,canonicalAuditors,useProfileWeekdays=false}){
   validateReadRange(fromDate,toDate);
   const doc=await service.read(actor,auditorId);
   const incompleteAuditDiagnostics=[];
   const {slots,auditors:roster}=await slotsFor(fromDate,toDate,{incompleteAuditDiagnostics,...(clean(actor?.role).toLowerCase()==='manager'&&canonicalAuditors!==undefined?{canonicalAuditors}:{})});
   const review=reviewDiagnostics(incompleteAuditDiagnostics,[auditorId],fromDate,toDate,{manager:clean(actor?.role).toLowerCase()==='manager',roster});
-  const blocks=committedBlocksFromCanonicalSlots({auditorId,slots});
-  const merged=withCommittedOverlay(doc,blocks);
-  const auditDetails={};for(const slot of slots){if(slot.auditorId!==auditorId)continue;const id='audit:'+slot.auditId+'|'+slot.date+'|'+slot.start+'|'+slot.end;auditDetails[id]={auditId:slot.auditId,company:slot.company||'',scopes:slot.scopes||'',location:slot.location||'',date:slot.date,start:slot.start,end:slot.end,state:slot.state};}
+  const merged=resolvedDocument(doc,auditorId,slots,useProfileWeekdays||clean(actor?.role).toLowerCase()==='manager'?roster:[]);
+  const auditDetails={};for(const slot of slots){if(slot.auditorId!==auditorId)continue;const id='audit:'+slot.auditId+'|'+slot.date+'|'+slot.start+'|'+slot.end;auditDetails[id]={auditId:slot.auditId,company:slot.company||'',scopes:slot.scopes||'',location:slot.location||'',date:slot.date,start:slot.start,end:slot.end,state:slot.state,...(slot.combinedVisitId?{combinedVisitId:slot.combinedVisitId}:{})};}
   return {auditorId,version:doc.version,days:resolveAvailabilityPeriod({...merged,fromDate,toDate}),auditDetails,...review,metadata:{...structuredClone(doc.metadata),baselineIds:(doc.baselineExceptions||[]).map(x=>x.id),baselineExceptions:structuredClone(doc.baselineExceptions||[]),recurring:structuredClone(doc.recurring||[])}};
  }
  async function managerOverview({actor,auditorIds,fromDate,toDate,displayNames={},canonicalAuditors}){
@@ -119,8 +135,7 @@ export function createPlanningOverlayService({service,readPlanningRows,listCanon
   const {slots,auditors:roster}=await slotsFor(fromDate,toDate,{incompleteAuditDiagnostics,...(canonicalAuditors!==undefined?{canonicalAuditors}:{})});
   const auditors=await Promise.all(auditorIds.map(async auditorId=>{
    const doc=await service.read(actor,auditorId);
-   const blocks=committedBlocksFromCanonicalSlots({auditorId,slots});
-   return {auditorId,displayName:displayNames[auditorId]||auditorId,availability:withCommittedOverlay(doc,blocks),metadata:{...doc.metadata,availabilityVersion:doc.version}};
+   return {auditorId,displayName:displayNames[auditorId]||auditorId,availability:resolvedDocument(doc,auditorId,slots,roster),metadata:{...doc.metadata,availabilityVersion:doc.version}};
   }));
   const overview=buildManagerAvailabilityOverview({fromDate,toDate,auditors});
   const auditDetailsByAuditor={};for(const slot of slots){if(!auditorIds.includes(slot.auditorId))continue;(auditDetailsByAuditor[slot.auditorId]??=[]).push({auditId:slot.auditId,date:slot.date,start:slot.start,end:slot.end,state:slot.state,company:slot.company||'',scopes:slot.scopes||'',location:slot.location||''});}

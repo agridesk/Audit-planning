@@ -90,7 +90,7 @@ function payload(){
   }
   var auditor=roster.find(x=>x.email===email);
   return {auditId:id,composition:'TOGETHER',sourceRevision:source.sourceRevisionAtomic,
-   auditorEmail:email,auditorName:auditor?.name||email,blocks,scopeAllocations:allocations};
+   auditorUid:auditor?.auditorId,auditorEmail:email,auditorName:auditor?.name||email,blocks,scopeAllocations:allocations};
  }
  if(!source.separateAllowed||source.requiredTogetherPairs?.length)throw Error('Canonical Model C forbids separate planning.');
  var visits=Array.from(document.querySelectorAll('.scope')).map(function(n){
@@ -110,7 +110,7 @@ el('save').onclick=async function(){
   var route=mode==='TOGETHER'?'/api/v1/planning/direct-commit':'/api/v1/planning/visit-composition-atomic';
   var r=await fetch(route,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   var j=await r.json().catch(()=>null);if(!r.ok||j?.success!==true)throw Error('Save not confirmed (HTTP '+r.status+'): '+(j?.error||'Server returned no success receipt')+'. Do not retry until the previous operation has been checked.');
-  el('result').className='success';el('result').textContent='Saved and verified: '+(j.auditIds||[j.auditId||id]).join(', ')+'. Firestore and Sheets projection confirmed.';
+  el('result').className='success';el('result').textContent='Saved and verified: '+(j.auditIds||j.successorAuditIds||[j.auditId||id]).join(', ')+'.';
   el('save').disabled=true;
   // Confirmed projection only: refresh the originating grid, then dismiss popup;
   // a regular browser tab returns to the Manager portal instead.

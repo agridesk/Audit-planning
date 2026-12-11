@@ -1,3 +1,4 @@
+import {persistNativeModelCPublication20} from './planning-model-c-native-publication-20.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -37,15 +38,19 @@ const previous={auditId:'audit-1',revision:6,pendingOperationId:null,
  sourceRevision:'old-rev',headers:ph,row:before,managerCommentLast:'KEEP'}};
 const actor={role:'manager',auditorId:'manager-1'};
 const body={auditId:'audit-1',companyUid:'company-1',obligationId:'ob-1',command:'apply',requestId:'request-1'};
-function setup({preflight=proof,inspection='MATCH',appendInspection='MATCH',outbox=null,old=previous,hooks={}}={}){
+function setup({preflight=proof,inspection='MATCH',appendInspection='MATCH',outbox=null,old=previous,hooks={},deferNotification=false}={}){
  const events=[];
  const instance=createAtomicExtensionService20({
+  deferNotification,
   store:{
    readAudit:async()=>{events.push('readAudit');if(hooks.audit)await hooks.audit();return old},
    readOutbox:async()=>outbox,
    commit:async args=>{events.push('commit');assert.equal(args.action,'EXT_APPLY');
     assert.equal(args.nextSnapshot.managerCommentLast,'KEEP');
-    assert.equal(args.nextSnapshot.appendIntents[0].range,'CB_Extension_Outbox!A:P');
+    if(deferNotification){
+     assert.deepEqual(args.nextSnapshot.appendIntents,[]);
+     assert.deepEqual(args.deferredNotificationIntents,proof.appendIntents);
+    }else assert.equal(args.nextSnapshot.appendIntents[0].range,'CB_Extension_Outbox!A:P');
     return {revision:7}},
    markProjected:async()=>events.push('marked'),
    markUncertain:async()=>events.push('uncertainStore')
@@ -220,4 +225,36 @@ for(const preflight of [proof,pairedProof]){
  await assert.rejects(instance.commit({actor,body}),/SOURCE_HEADERS/);
  assert.ok(!events.includes('commit'));
  assert.ok(events.includes('gateRelease'));
+}
+
+{
+ const {instance,events}=setup({deferNotification:true,hooks:{appendInspect:()=>{},appendApply:()=>{throw Error('append service down');}}});
+ const result=await instance.commit({actor,body});
+ assert.equal(result.projection,'PROJECTED');
+ assert.equal(events.includes('appendOutbox'),false);
+ assert.equal(events.at(-1),'gateRelease');
+}
+
+// A reversal within the buffer cancels only the corresponding obligation.
+{
+ const docs=new Map();
+ const tx={get:async(type,id)=>docs.get(type+':'+id),set:(type,id,value)=>docs.set(type+':'+id,{value})};
+ const start=Date.parse('2026-12-04T15:00:00Z');
+ const post=(operationId,action,changes,afterMs)=>persistNativeModelCPublication20(tx,{
+  operationId,auditId:'test-buffer',action,now:new Date(start+afterMs).toISOString(),
+  nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload:{operationId}},
+   {kind:'MODEL_C_CERTIFICATION_NOTIFICATION',payload:{changes}}]
+ });
+ const change=(obligationId,before,after)=>({obligationId,before,after});
+ const event=id=>docs.get('nativeModelCEvent:'+id).value;
+ await post('apply','EXT_APPLY',[change('a','2027-01-01','2027-02-01'),change('b','2027-01-01','2027-02-01')],0);
+ await post('undo-a','EXT_UNDO',[change('a','2027-02-01','2027-01-01')],120_000);
+ assert.equal(event('apply').nextAttemptAt,start+600_000);
+ assert.deepEqual(event('apply').suppressedEvents,[1]);
+ assert.equal(event('apply').events[2].payload.changes[0].obligationId,'b');
+ assert.deepEqual(event('undo-a').suppressedEvents,[1]);
+ await post('apply-again','EXT_APPLY',[change('a','2027-01-01','2027-02-01')],180_000);
+ assert.deepEqual(event('apply-again').suppressedEvents,[]);
+ await post('undo-b-late','EXT_UNDO',[change('b','2027-02-01','2027-01-01')],610_000);
+ assert.deepEqual(event('undo-b-late').suppressedEvents,[]);
 }

@@ -6,6 +6,7 @@ COPY auditor-scope-qualifications-*.js ./
 COPY company-scope-hours-snapshot-20.js ./
 COPY model-c-new-obligation-provenance-20.js ./
 COPY model-c-scope-extension-*.mjs ./
+COPY planning-model-c-lifecycle-commit-20.js ./
 COPY model-c-extension-dev-direct-20.mjs ./
 COPY dev-ext-readonly-preview-20.mjs ./
 COPY manager-approve-recipient-20.mjs ./
@@ -21,6 +22,11 @@ COPY company-scope-hours-migration-20.js ./
 COPY company-scope-hours-backfill-20.js ./
 COPY company-scope-hours-resolver-20.js ./
 COPY company-management-readmodel-20.js ./
+COPY company-scope-firestore-20.js ./
+COPY company-scope-audit-destination-20.js ./
+COPY audit-rejection-reasons-20.js ./
+COPY scope-constraint-management-20.js ./
+COPY auditor-history-firestore-20.js ./
 COPY company-auditor-permissions-20.js ./
 COPY auditor-identity-versions.js ./
 COPY auditor-uid-backfill-preview.js ./
@@ -66,16 +72,24 @@ COPY server-r10.js ./
 COPY server-r11.js ./
 COPY server-r12.js ./
 COPY notification-overview-20.mjs ./
+COPY notification-template-preview-20.js ./
+COPY notification-ecas-approval-firestore-20.js ./
+COPY notification-weekly-*.js ./
+COPY notification-renderers/ ./notification-renderers/
 COPY notification-manager-20.html ./
 COPY runtime-environment-20.mjs ./
 COPY prod-runtime-identity-20.mjs ./
 COPY runtime-bundle-proof-20.mjs ./
 COPY swap-*.mjs ./
+COPY planning-swap-routes-20.mjs ./
+COPY planning-grouped-visit-source-20.mjs ./
 COPY server-r15.js ./
 COPY availability-*.js ./
+COPY operational-firestore-boundary-20.js ./
 COPY planning-firestore-authority-20.js ./
-COPY planning-*.js ./
 COPY planning-gas-bridge-20.mjs ./
+COPY planning-scheduler-oidc-20.mjs ./
+COPY planning-*.js ./
 COPY reference-tables-firestore-20.js ./
 COPY reference-tables-gateway-20.js ./
 COPY audit-planning-write-guard-20.js ./
@@ -87,6 +101,17 @@ COPY availability-my-calendar-20.html ./
 COPY scheduling-delta-test.mjs ./
 COPY manager-portal.html ./
 COPY manager-portal.js ./
+COPY audit-day-policy-20.mjs ./
+COPY company-map-data-20.mjs ./
+COPY company-map.html ./
+COPY company-map.js ./
+COPY firestore-only-acceptance-20.mjs ./
+COPY observer-audit-grid-20.js ./
+COPY portal-chrome-20.mjs ./
+COPY portal-dialogs-20.html ./
+COPY prod-portal-origin-alias-20.mjs ./
+COPY sheet-import-audits-20.mjs ./
+COPY staff-observer-store-20.js ./
 ENV NODE_ENV=production
 EXPOSE 8080
 CMD ["npm","start"]

@@ -17,9 +17,10 @@ const sheetsFetch=async(url,opts={})=>{
  const u=new URL(url),path=decodeURIComponent(u.pathname),method=opts.method||'GET';
  if(method==='GET'&&path.endsWith('/values:batchGet')){
   const data=u.searchParams.getAll('ranges').map(range=>{
-   const match=/^([^!]+)![A-Z]+(\d+):[A-Z]+\d+$/.exec(range);
-   if(Number(match[2])===1&&range.endsWith('5000')){
-    const values=[...(tabRows.get(match[1])?.entries()||[])].sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+   const match=/^([^!]+)![A-Z]+(\d+):[A-Z]+(\d+)$/.exec(range);
+   if(Number(match[2])!==Number(match[3])){
+    const values=Array.from({length:Number(match[3])-Number(match[2])+1},
+     (_,i)=>tabRows.get(match[1])?.get(Number(match[2])+i)||[]);
     return {range,values};
    }
    const row=tabRows.get(match[1])?.get(Number(match[2]))||[];
@@ -131,6 +132,10 @@ assert.equal((await projector.inspect(plan)).state,'MATCH');
 assert.equal((await appendProjector.inspect(plan.appendIntents)).state,'MATCH');
 const writesBeforeRecovery=rowWrites,appendsBeforeRecovery=appendWrites;
 const recovery=createPlanningAtomicRecovery({store,projector,appendProjector,gate});
+assert.equal((await recovery.scan()).recovered,0,'Recovery must wait for verified writer termination');
+assert.equal(holder.state,'UNCERTAIN');
+holder.reason='MANUALLY_VERIFIED_TERMINATED_WRITER';
+holder.operatorAttestation={actorId:'manager',evidenceRef:'Simulator confirms terminated writer',at:new Date().toISOString()};
 const scanned=await recovery.scan();
 assert.equal(scanned.recovered,1);
 assert.equal(holder,null);

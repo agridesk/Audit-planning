@@ -9,7 +9,7 @@ import {canonicalPlanningRowMatches20} from './planning-canonical-row-parity-20.
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const str=x=>String(x??'').trim();
 const norm=x=>str(x).toUpperCase().replace(/[\s-]+/g,'_');
-export function createPlanningMultiLifecycleService({atomicStore,gate,projector,appendProjector,preflight}={}){
+export function createPlanningMultiLifecycleService({atomicStore,gate,projector,appendProjector,preflight,modelCLifecycleEnabled=false}={}){
  if(typeof atomicStore?.commitMulti!=='function'||typeof atomicStore?.readAudit!=='function'||typeof atomicStore?.readOutbox!=='function'||typeof atomicStore?.markProjected!=='function'||typeof gate?.acquire!=='function'||typeof gate?.release!=='function'||typeof gate?.uncertain!=='function'||typeof projector?.apply!=='function'||typeof projector?.inspect!=='function'||typeof appendProjector?.apply!=='function'||typeof appendProjector?.inspect!=='function'||typeof preflight!=='function')throw Error('PLANNING_MULTI_SERVICE_CONFIG_INVALID');
  async function commit({actor,body,action,onCommitted}){
   action=norm(action);
@@ -23,7 +23,7 @@ export function createPlanningMultiLifecycleService({atomicStore,gate,projector,
    if(prior.state==='PROJECTED')return {success:true,replayed:true,action,auditId,operationId};
    throw Error('PLANNING_MULTI_RECOVERY_REQUIRED');
   }
-  let lock=null,attempted=false,committed=false,verified=false;
+  let lock=null,attempted=false,committed=false,verified=false,definitelyRejected=false;
   try{
    lock=await measure('gateMs',()=>gate.acquire({operationId,actorId:actor.auditorId,kind:'ATOMIC_MULTI_'+action}));
    const [preview,parent]=await Promise.all([
@@ -47,8 +47,12 @@ export function createPlanningMultiLifecycleService({atomicStore,gate,projector,
     {auditId,expectedRevision:parent.revision,remove:true,auditorId:null,blocks:[],nextSnapshot:plan},
     ...snapshots.map(x=>({auditId:x.auditId,expectedRevision:null,remove:false,auditorId:null,blocks:[],nextSnapshot:x}))
    ];
+   if(modelCLifecycleEnabled&&!preview.modelCLifecycle)throw Error('PLANNING_MULTI_MODEL_C_EVIDENCE_REQUIRED');
    attempted=true;
-   const accepted=await measure('commitMs',()=>atomicStore.commitMulti({operationId,actorId:actor.auditorId,action,entities,projectionPlan:plan}));
+   const accepted=await measure('commitMs',()=>atomicStore.commitMulti({operationId,actorId:actor.auditorId,action,entities,projectionPlan:plan,
+    ...(modelCLifecycleEnabled?{modelCLifecycle:preview.modelCLifecycle}:{})})).catch(error=>{
+     definitelyRejected=error?.writeOutcome==='NOT_COMMITTED';throw error;
+    });
    committed=true;
    if(accepted.replayed)throw Error('PLANNING_MULTI_UNEXPECTED_REPLAY');
    // The receipt is observational. A lost client connection cannot interrupt projection.
@@ -73,7 +77,7 @@ export function createPlanningMultiLifecycleService({atomicStore,gate,projector,
   }finally{
    console.info('[PLANNING_MULTI_TIMING]',JSON.stringify({action,...timings,totalMs:Date.now()-started,verified}));
    if(lock){
-    if(!attempted)await gate.release({token:lock.token,verified:true,proof:'MULTI_PREFLIGHT_FAILED_BEFORE_WRITE'});
+    if(!attempted||definitelyRejected)await gate.release({token:lock.token,verified:true,proof:'MULTI_PREFLIGHT_FAILED_BEFORE_WRITE'});
     else if(verified)await gate.release({token:lock.token,verified:true,proof:'MULTI_PROJECTED_RELEASE_FAILED'});
     else{
      if(committed)await atomicStore.markUncertain({auditId,operationId,reason:'MULTI_PROJECTION_OUTCOME_UNKNOWN'}).catch(()=>{});

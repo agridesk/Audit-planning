@@ -10,12 +10,12 @@ assert.ok(routeStart >= 0 && routeEnd > routeStart);
 const route = server.slice(routeStart, routeEnd);
 const origin = 'https://ams-fase12-dev-zwtcar7xpa-ew.a.run.app';
 const items = ['A', 'B', 'C'].map(auditId => ({
-  auditId, sourceRevision: 'abcdef0123456789abcdef01', auditorEmail: 'auditor@example.test',
+  auditId, sourceRevision: 'abcdef0123456789abcdef01', auditorUid: 'aud-1', auditorEmail: 'auditor@example.test',
   blocks: [{ date: '2027-02-10', start: '09:00', end: '13:00' }]
 }));
 
-async function execute({ input = items, role = 'manager', requestOrigin = origin, failOn, isDev = true } = {}) {
-  const calls = [];
+async function execute({ input = items, role = 'manager', requestOrigin = origin, failOn, pendingOn, isDev = true } = {}) {
+  const calls = [],dispatchIds=[];
   let result, status;
   const req = {
     method: 'POST', headers: { origin: requestOrigin },
@@ -27,23 +27,33 @@ async function execute({ input = items, role = 'manager', requestOrigin = origin
     planningAtomicCommands: { async commit({ body }) {
       calls.push(JSON.parse(JSON.stringify(body)));
       if (body.auditId === failOn) throw new Error('PLANNING_ATOMIC_SOURCE_REVISION_CONFLICT');
+      if(body.auditId===pendingOn)return {commitStatus:'COMMITTED',status:'PROJECTION_PENDING',
+        projection:'PROJECTION_PENDING',projectionStatus:'PROJECTION_PENDING',operationId:body.auditId+'-operation'};
       return { projection: 'PROJECTED', operationId: body.auditId + '-operation' };
     } },
+    dispatchAtomicOutbox(operationId){dispatchIds.push(operationId);return new Promise(()=>{});},
+    planningAtomicRecovery:{async dispatchPending(){throw new Error('Save route must not dispatch the global pending queue');}},
     planningCache: { invalidate() {} }, console: { error() {} },
     res: { writeHead(code) { status = code; }, end(body) { result = JSON.parse(body); } }
   });
-  return { calls, result, status };
+  return { calls, dispatchIds, result, status };
 }
 
 const complete = await execute();
 assert.deepEqual(complete.calls, items);
 assert.deepEqual(complete.result.outcomes.map(item => item.state), ['PROJECTED', 'PROJECTED', 'PROJECTED']);
 
+const pending=await execute({pendingOn:'A'});
+assert.deepEqual(pending.result.outcomes.map(item=>item.state),['PROJECTION_PENDING','NOT_ATTEMPTED','NOT_ATTEMPTED']);
+assert.deepEqual(pending.dispatchIds,['A-operation'],
+  'the batch Save must dispatch only the operation returned by its Firestore commit');
+
 const stale = await execute({ failOn: 'B' });
 assert.deepEqual(stale.calls.map(item => item.auditId), ['A', 'B']);
 assert.deepEqual(stale.result.outcomes.map(item => item.state), ['PROJECTED', 'STOPPED', 'NOT_ATTEMPTED']);
 
 await assert.rejects(execute({ input: [items[0], { ...items[1], sourceRevision: 'PRT1-old' }] }), /PLANNING_BATCH_ITEMS_INVALID/);
+await assert.rejects(execute({ input: [items[0], { ...items[1], auditorUid: '' }] }), /PLANNING_BATCH_ITEMS_INVALID/);
 await assert.rejects(execute({ input: [items[0], items[0]] }), /PLANNING_BATCH_ITEMS_INVALID/);
 assert.equal((await execute({ role: 'auditor' })).status, 403);
 assert.equal((await execute({ requestOrigin: 'https://elsewhere.example' })).status, 403);

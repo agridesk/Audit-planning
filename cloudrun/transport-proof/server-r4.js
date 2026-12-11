@@ -1,6 +1,14 @@
+import {staffReady20,observerReady20,createStaffObserverStore20} from './staff-observer-store-20.js';
+import {createVersionedReferenceTableReader20 as staffReferenceReader20} from './reference-tables-firestore-20.js';
+import {operationalFirestoreOnly20} from './runtime-environment-20.mjs';
+import {ecasProvisionedScopes20,hasVerifiedProductionEcasOrder20} from './ecas-lifecycle-notification-intent-20.mjs';
+import {createReferenceTablesFirestoreStore20,referenceMatrix20} from './reference-tables-firestore-20.js';
+import {firestoreOtpEnabled} from './auth-fast-otp-20.mjs';
+import {modelCLifecycleEvidence20} from './planning-model-c-lifecycle-commit-20.js';
 import {requiredTogetherScopePairs20} from './scope-dependency-policy-20.mjs';
-import {firestoreGridAuditSource20,firestoreGridReferenceSource20,setManagerGridBuilder20} from './planning-grid-source-registry-20.js';
+import {nativeSinglePlanSource20,setNativeSinglePlanPreflight20,readFirestoreScopeDependencies20,firestoreGridAuditSource20,firestoreGridReferenceSource20,firestoreToolkitBaseSource20,setFirestoreToolkitRotationBuilder20,setManagerGridBuilder20,setArchivedGridBuilder20} from './planning-grid-source-registry-20.js';
 import {buildPlanningValuesFromAudits20} from './planning-firestore-grid-projection-20.js';
+import {firestoreGridObligationSource20} from './planning-grid-source-registry-20.js';
 import http from 'node:http';
 import {validateTogetherCompositionPreflight20} from './visit-composition-together-r4-preflight-20.mjs';
 import {managerApprovalBlocks20,resolveManagerApprovalRecipient20} from './manager-approve-recipient-20.mjs';
@@ -28,7 +36,7 @@ import {createConceptReservationSheetsProjector20} from './concept-reservation-s
 import {withQualificationMigrationFirestoreLock20} from './auditor-scope-qualifications-firestore-lock-20.js';
 import {compareAuditorQualificationParity20} from './auditor-scope-qualifications-parity-20.js';
 import {previewAuditorQualificationMigration20} from './auditor-scope-qualifications-migration-20.js';
-import {qualificationOpenAuditImpact20} from './auditor-scope-qualifications-20.js';
+import {qualificationOpenAuditImpact20,resolveAuditorScopeQualifications20} from './auditor-scope-qualifications-20.js';
 import {assertAuditorQualificationFirestoreRoster20,createAuditorScopeQualificationsFirestore20,prepareAuditorQualificationFirestoreMigration20} from './auditor-scope-qualifications-firestore-20.js';
 const lifecyclePreviewContext20=new AsyncLocalStorage();
 const scopeExtensionProjectionWrites20=new AsyncLocalStorage();
@@ -53,7 +61,7 @@ import {companyHoursStorage20} from './company-scope-hours-storage-20.js';
 import {previewCompanyHoursMigration20} from './company-scope-hours-migration-20.js';
 import {backfillCompanyHours20} from './company-scope-hours-backfill-20.js';
 import {resolveCompanyScopeHours20} from './company-scope-hours-resolver-20.js';
-import {buildCompanyManagementReadModel20} from './company-management-readmodel-20.js';
+import {buildCompanyManagementReadModel20,companyAuditScopes20} from './company-management-readmodel-20.js';
 import {validateAuditorCompanyChanges} from './company-auditor-permissions-20.js';
 import {buildAuditorIdentityIndex,resolveAuditorUid,auditAuditorIdentityReadiness,currentAuditorLoginUid,planAuditorEmailTransition} from './auditor-identity-versions.js';
 import {previewSheet} from './auditor-uid-backfill-preview.js';
@@ -191,17 +199,17 @@ async function sheetsBatchGetOnce(ranges,serialDates=false){
   return values;
 }
 async function sheetsValuesBatchUpdate(data){
-  assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:data});
   const preview=lifecyclePreviewContext20.getStore();
   if(preview){preview.writes.push(...structuredClone(data));return {totalUpdatedCells:0,authorityPreflight:true};}
+  assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:data});
   const token=await accessToken(),u='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values:batchUpdate';
   const r=await fetch(u,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({valueInputOption:'USER_ENTERED',data})}),body=await r.json();
   if(!r.ok)throw new Error('SHEETS_BATCH_UPDATE_'+r.status+': '+JSON.stringify(body));return body;
 }
 async function sheetsValuesAppend(range,values){
-  assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:[{range,values}],operation:'append'});
   const preview=lifecyclePreviewContext20.getStore();
   if(preview){preview.appends.push({range,values:structuredClone(values)});return {updates:{updatedRows:values.length},authorityPreflight:true};}
+  assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:[{range,values}],operation:'append'});
   const token=await accessToken(),u='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values/'+encodeURIComponent(range)+':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS';
   const r=await fetch(u,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({values})}),body=await r.json();
   if(!r.ok)throw new Error('SHEETS_APPEND_'+r.status+': '+JSON.stringify(body));return body;
@@ -276,8 +284,7 @@ function isolatedExtAtomicPreflight20(){
   process.env.K_SERVICE==='ams-fase12-dev'&&
   process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true'&&
   process.env.AMS_DEV_LEGACY_WRITERS_FROZEN_VERIFIED==='true'&&
-  process.env.AMS_GAS_LIFECYCLE_WRITER_RETIRED_VERIFIED==='true'&&
-  process.env.AMS_SCOPE_EXTENSION_AUTHORITY!=='FIRESTORE';
+  process.env.AMS_GAS_LIFECYCLE_WRITER_RETIRED_VERIFIED==='true';
 }
 async function readCanonicalPlanningRowsForAtomic20(valueRenderOption='FORMATTED_VALUE'){
  // Use the canonical source boundary and the snapshot's original value rendering.
@@ -330,13 +337,14 @@ async function readIsolatedDevModelCExt20(valueRenderOption='FORMATTED_VALUE'){
  if(!(isolatedExtDirect20()||isolatedExtAtomicPreflight20())||SID!=='1NhgaGxCU3BsEPMlKk14Iiz2XbPedS3e9sXI7OzeOJRs')throw Error('EXT_DEV_DIRECT_ISOLATION_REQUIRED');
  const atomicPreflight=isolatedExtAtomicPreflight20();
  // Independent read-only checks overlap; identity still must pass before any write.
- const [project,r,canonicalPlanningRows]=await Promise.all([
+ const [project,r,canonicalPlanningRows,dependencyRows]=await Promise.all([
   verifiedAuditorLockDevProject(),
-  sheetsBatchGet(['Audit_Obligations!A1:AA2500','Audit_Visit_Obligations!A1:F2500','Audit planning!A1:CN2500','Config_Scopes!A1:Z128','System_Config!A1:C100','Config_Scope_Dependencies!A1:G1000','CB_Extension_Outbox!A1:P2500']),
-  atomicPreflight?readCanonicalPlanningRowsForAtomic20(valueRenderOption):null
+  sheetsBatchGet(['Audit_Obligations!A1:AA2500','Audit_Visit_Obligations!A1:F2500','Audit planning!A1:CN2500','Config_Scopes!A1:Z128','System_Config!A1:C100','CB_Extension_Outbox!A1:P2500']),
+  atomicPreflight?readCanonicalPlanningRowsForAtomic20(valueRenderOption):null,
+  readFirestoreScopeDependencies20()
  ]);
  if(project!=='audit-management-system-dev')throw Error('EXT_DEV_DIRECT_ISOLATION_REQUIRED');
- if(r.length!==7||(r[5]?.values?.length??0)>=1000)throw Error('EXT_DEV_DIRECT_SOURCE_RANGES_UNAVAILABLE');
+ if(r.length!==6)throw Error('EXT_DEV_DIRECT_SOURCE_RANGES_UNAVAILABLE');
  const rows=r[4]?.values||[];
  if(rows[0]?.[0]!=='KEY'||rows[0]?.[1]!=='DEV'||rows[0]?.[2]!=='PROD')throw Error('EXT_DEV_DIRECT_CONFIG_SCHEMA_CHANGED');
  const cfg=new Map(rows.slice(1).filter(x=>clean(x[0])).map(x=>[clean(x[0]),clean(x[1])]));
@@ -352,8 +360,8 @@ async function readIsolatedDevModelCExt20(valueRenderOption='FORMATTED_VALUE'){
  const scopeRows=r[3]?.values||[],scopeIndex=scopeRows[0]?.indexOf('ScopeCode')??-1;
  if(scopeIndex<0)throw Error('EXT_DEV_SCOPE_CODE_COLUMN_MISSING');
  const scopeCodes=[...new Set(scopeRows.slice(1).map(row=>clean(row[scopeIndex])).filter(Boolean))];
- const sharedExpiryPairs=requiredTogetherScopePairs20({dependencies:r[5]?.values,scopeCodes});
- return {obligationRows:dates.obligations,linkRows:r[1]?.values||[],planningRows,scopeRows,sharedExpiryPairs,cbOutboxRows:r[6]?.values};
+ const sharedExpiryPairs=requiredTogetherScopePairs20({dependencies:dependencyRows,scopeCodes});
+ return {obligationRows:dates.obligations,linkRows:r[1]?.values||[],planningRows,scopeRows,sharedExpiryPairs,cbOutboxRows:r[5]?.values};
 }
 function isolatedExtPilot20(){
  return process.env.AMS_RUNTIME_ENV==='DEV'
@@ -578,9 +586,9 @@ async function sheetsAtomicAuditorEmailTransition({auditorRow,auditorEmailCol,ol
   });
 }
 async function sheetsDeleteRow(sheetTitle,rowNumber){
-  assertScopeExtensionLegacyDeleteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,sheetTitle});
   const preview=lifecyclePreviewContext20.getStore();
   if(preview){preview.deletes.push({sheetTitle,rowNumber});return {authorityPreflight:true};}
+  assertScopeExtensionLegacyDeleteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,sheetTitle});
   const token=await accessToken(),metaUrl='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'?fields=sheets.properties';
   const mr=await fetch(metaUrl,{headers:{authorization:'Bearer '+token}}),meta=await mr.json();
   if(!mr.ok)throw new Error('SHEETS_META_'+mr.status+': '+JSON.stringify(meta));
@@ -618,14 +626,60 @@ function sessionFromRequest(req){return verifySession(cookieMap(req)[SESSION_COO
 let authRevocationAccess={token:'',expires:0};
 async function authRevocationAccessToken(){if(authRevocationAccess.token&&Date.now()<authRevocationAccess.expires-60000)return authRevocationAccess.token;const r=await fetch('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',{headers:{'Metadata-Flavor':'Google'}});if(!r.ok)throw Error('AUTH_REVOCATION_IAM_'+r.status);const json=await r.json();authRevocationAccess={token:json.access_token||'',expires:Date.now()+(Number(json.expires_in)||300)*1000};return authRevocationAccess.token;}
 function authRevocationStore(){const projectId=process.env.AMS_GCP_PROJECT||process.env.GOOGLE_CLOUD_PROJECT||process.env.GCP_PROJECT;if(!projectId)throw Error('AUTH_REVOCATION_PROJECT_REQUIRED');return createSessionRevocationStore({projectId,getAccessToken:authRevocationAccessToken});}
-async function sessionFromRequestValidated(req){if(process.env.AMS_AUDITOR_EMAIL_CHANGE_WRITE_ENABLED==='true'&&process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true')throw Error('AUDITOR_EMAIL_CHANGE_REQUIRES_UID_LOGIN');const session=sessionFromRequest(req);if(!session)return null;if(session.deviceHash&&!safeEq(session.deviceHash,createHash('sha256').update(clean(cookieMap(req).ams_auth_device)).digest('hex'))){console.warn('AMS_AUTH_SESSION_REJECT',JSON.stringify({reason:'DEVICE_BINDING',hasDeviceCookie:!!cookieMap(req).ams_auth_device}));return null;}if(process.env.AMS_AUTH_LOGOUT_REVOCATION_ENABLED==='true'){const store=authRevocationStore();if(await store.isRevoked(cookieMap(req)[SESSION_COOKIE]))return null;}if(clean(session.role).toLowerCase()!=='auditor'||process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true')return session;const check=await validateVersionedAuditorLogin(clean(session.email).toLowerCase());if(!check.ok||session.auditorUid!==check.uid){console.warn('AMS_AUTH_SESSION_REJECT',JSON.stringify({reason:'AUDITOR_UID',currentIdentityOk:!!check.ok}));return null;}return session;}
+async function sessionFromRequestValidated(req){if(process.env.AMS_AUDITOR_EMAIL_CHANGE_WRITE_ENABLED==='true'&&process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true')throw Error('AUDITOR_EMAIL_CHANGE_REQUIRES_UID_LOGIN');const session=sessionFromRequest(req);if(!session)return null;if(session.deviceHash&&!safeEq(session.deviceHash,createHash('sha256').update(clean(cookieMap(req).ams_auth_device)).digest('hex'))){console.warn('AMS_AUTH_SESSION_REJECT',JSON.stringify({reason:'DEVICE_BINDING',hasDeviceCookie:!!cookieMap(req).ams_auth_device}));return null;}if(process.env.AMS_AUTH_LOGOUT_REVOCATION_ENABLED==='true'){const store=authRevocationStore();if(await store.isRevoked(cookieMap(req)[SESSION_COOKIE]))return null;}if(staffReady20(process.env)&&clean(session.role).toLowerCase()==='manager'&&!(await isCurrentStaffManager20(session)))return null;if(clean(session.role).toLowerCase()==='observer')return req.method==='GET'&&new URL(req.url,'http://localhost').pathname==='/api/v1/session'?session:null;if(clean(session.role).toLowerCase()!=='auditor'||(process.env.AMS_RUNTIME_ENV!=='PROD'&&process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true'))return session;const check=await validateVersionedAuditorLogin(clean(session.email).toLowerCase());if(!check.ok||session.auditorUid!==check.uid){console.warn('AMS_AUTH_SESSION_REJECT',JSON.stringify({reason:'AUDITOR_UID',currentIdentityOk:!!check.ok}));return null;}return session;}
 function sessionCookie(token,persistent=true){const session=verifySession(token);if(!session)throw new Error('SESSION_INVALID_OR_EXPIRED');return SESSION_COOKIE+'='+token+(persistent?'; Max-Age='+Math.max(0,session.exp-Math.floor(Date.now()/1000)):'')+'; Path=/; HttpOnly; Secure; SameSite=Lax';}
 function html(res,status,body,headers={}){res.writeHead(status,{'content-type':'text/html; charset=utf-8','cache-control':'no-store',...headers});res.end(body);}
 function esc(v){return clean(v).replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[ch]));}
 function sha256Hex(v){return createHash('sha256').update(clean(v)).digest('hex');}
 function revoked(v){return v===true||['YES','TRUE'].includes(clean(v).toUpperCase());}
 function sheetSerialMs(v){if(typeof v==='number'&&Number.isFinite(v))return Math.round((v-25569)*86400000);const n=Number(v);if(Number.isFinite(n)&&clean(v)!=='')return Math.round((n-25569)*86400000);const t=Date.parse(clean(v));return Number.isFinite(t)?t:NaN;}
-async function validateLegacyIdentity(rawToken,role,deviceId){rawToken=clean(rawToken);role=clean(role);deviceId=clean(deviceId);if(!rawToken)return{ok:false,error:'NO_TOKEN'};if(!deviceId)return{ok:false,error:'MISSING_DEVICE_ID'};if(!role)return{ok:false,error:'MISSING_ROLE'};const tokenHash=sha256Hex(rawToken),deviceHash=sha256Hex(deviceId),vr=await sheetsBatchGet(['Auditor_Tokens!A1:Z1024'],true),rows=vr[0]?.values||[];if(rows.length<2)return{ok:false,error:'TOKEN_NOT_FOUND'};const h=rows[0],ce=col(h,['Email']),cr=col(h,['Role']),ct=col(h,['Token_Hash']),cd=col(h,['Device_Fingerprint','Device_Fingerprin','Device_Fingerprint_Hash']),cx=col(h,['Expires_At']),cv=col(h,['Revoked']);if([ce,cr,ct,cd,cx,cv].some(x=>x<0))throw new Error('AUDITOR_TOKENS_HEADER_MISSING');for(let i=1;i<rows.length;i++){const row=rows[i];if(clean(row[cr]).toLowerCase()!==role.toLowerCase()||clean(row[ct])!==tokenHash)continue;if(revoked(row[cv]))return{ok:false,error:'TOKEN_REVOKED'};const exp=sheetSerialMs(row[cx]);if(!Number.isFinite(exp)||exp<Date.now())return{ok:false,error:'TOKEN_EXPIRED'};const stored=clean(row[cd]);if(!stored||stored!==deviceHash)return{ok:false,error:'DEVICE_MISMATCH'};const email=clean(row[ce]).toLowerCase();if(!email)return{ok:false,error:'TOKEN_EMAIL_EMPTY'};if(role.toLowerCase()==='auditor'){const valid=await validateVersionedAuditorLogin(email);if(!valid.ok)return valid;return{ok:true,email,role,auditorUid:valid.uid||'',legacyTokenExpiresAt:exp};}return{ok:true,email,role,legacyTokenExpiresAt:exp};}return{ok:false,error:'TOKEN_NOT_FOUND'};}
+async function readLegacyLoginToken20(role,tokenHash){
+  if(process.env.K_SERVICE==='ams-fase12-dev'&&process.env.AMS_DEV_FIRESTORE_LEGACY_TOKEN_READ_ENABLED==='true'){
+    const key=role+'_'+tokenHash;
+    const url='https://firestore.googleapis.com/v1/projects/audit-management-system-dev/databases/(default)/documents/ams_legacy_login_tokens_20_dev/'+encodeURIComponent(key);
+    const response=await fetch(url,{headers:{authorization:'Bearer '+await accessToken()},cache:'no-store'});
+    if(response.status===404)return null;
+    if(!response.ok)throw Error('LEGACY_TOKEN_FIRESTORE_READ_FAILED');
+    const {fields}=await response.json();
+    const auditorUid=fields?.auditorUid?.stringValue,expiresAt=fields?.expiresAt?.timestampValue;
+    const email=fields?.email?.stringValue,device=fields?.deviceHash?.stringValue;
+    const isRevoked=fields?.revoked?.booleanValue;
+    if(!email||typeof isRevoked!=='boolean'||(!isRevoked&&(!device||!expiresAt||role==='auditor'&&!auditorUid)))
+      throw Error('LEGACY_TOKEN_FIRESTORE_RECORD_INVALID');
+    return {email,device,expiry:Date.parse(expiresAt),revoked:isRevoked,auditorUid,native:true};
+  }
+  const [values]=await sheetsBatchGet(['Auditor_Tokens!A1:Z1024'],true);
+  const [h,...rows]=values?.values||[];
+  if(!rows.length)return null;
+  const ce=col(h,['Email']),cr=col(h,['Role']),ct=col(h,['Token_Hash']),
+    cd=col(h,['Device_Fingerprint','Device_Fingerprin','Device_Fingerprint_Hash']),
+    cx=col(h,['Expires_At']),cv=col(h,['Revoked']);
+  if([ce,cr,ct,cd,cx,cv].some(i=>i<0))throw Error('AUDITOR_TOKENS_HEADER_MISSING');
+  const row=rows.find(value=>val(value,cr).toLowerCase()===role&&val(value,ct)===tokenHash);
+  return row?{email:val(row,ce),device:val(row,cd),expiry:sheetSerialMs(row[cx]),revoked:revoked(row[cv])}:null;
+}
+async function validateLegacyIdentity(rawToken,role,deviceId){
+  rawToken=clean(rawToken);role=clean(role);deviceId=clean(deviceId);
+  if(!rawToken)return {ok:false,error:'NO_TOKEN'};
+  if(!deviceId)return {ok:false,error:'MISSING_DEVICE_ID'};
+  if(!role)return {ok:false,error:'MISSING_ROLE'};
+  const normalizedRole=role.toLowerCase();
+  if(!['auditor','manager'].includes(normalizedRole))return {ok:false,error:'TOKEN_NOT_FOUND'};
+  const token=await readLegacyLoginToken20(normalizedRole,sha256Hex(rawToken));
+  if(!token)return {ok:false,error:'TOKEN_NOT_FOUND'};
+  if(token.revoked)return {ok:false,error:'TOKEN_REVOKED'};
+  if(!Number.isFinite(token.expiry)||token.expiry<Date.now())return {ok:false,error:'TOKEN_EXPIRED'};
+  if(token.device!==sha256Hex(deviceId))return {ok:false,error:'DEVICE_MISMATCH'};
+  const email=clean(token.email).toLowerCase();
+  if(!email)return {ok:false,error:'TOKEN_EMAIL_EMPTY'};
+  if(normalizedRole==='auditor'){
+    const valid=await validateVersionedAuditorLogin(email);
+    if(!valid.ok)return valid;
+    if(token.native&&token.auditorUid!==valid.uid)return {ok:false,error:'TOKEN_IDENTITY_CHANGED'};
+    return {ok:true,email,role,auditorUid:valid.uid||'',legacyTokenExpiresAt:token.expiry};
+  }
+  return {ok:true,email,role,legacyTokenExpiresAt:token.expiry};
+}
 async function auditorUidBackfillPreviewRead(){
  const vr=await sheetsBatchGet(['Auditors!A1:AZ1000'],true);
  return {ok:true,...previewSheet(vr[0]?.values||[])};
@@ -648,15 +702,34 @@ async function auditorIdentityReadinessRead(){
   return{ok:true,backfill:{total:backfill.total,existing:backfill.existing,missing:0},...readiness,ready:readiness.ready&&!historicalUnresolved&&!historicalConflicts&&!planningConflicts,historical:{checked:historicalChecked,unresolved:historicalUnresolved,conflicts:historicalConflicts},planning:{checked:planningChecked,conflicts:planningConflicts}};
 }
 async function validateVersionedAuditorLogin(email){
+  const production=process.env.AMS_RUNTIME_ENV==='PROD';
   if(process.env.AMS_AUDITOR_EMAIL_CHANGE_WRITE_ENABLED==='true'&&process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true')throw Error('AUDITOR_EMAIL_CHANGE_REQUIRES_UID_LOGIN');
-  if(process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true')return{ok:true};
-  const vr=await sheetsBatchGet(['Auditors!A1:AZ1000','Auditor_Identity_Versions!A1:P2000'],true);
+  if(!production&&!operationalFirestoreOnly20(process.env)&&process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true')return{ok:true};
+  let vr;
+  if(production||operationalFirestoreOnly20(process.env)||process.env.AMS_DEV_FIRESTORE_AUDITOR_IDENTITY_READ_ENABLED==='true'){
+    if(!production&&!nativeReferenceProfileWrites20)throw Error('AUDITOR_FIRESTORE_IDENTITY_SOURCE_UNAVAILABLE');
+    const store=production?createReferenceTablesFirestoreStore20({
+      projectId:process.env.AMS_GCP_PROJECT,getToken:authRevocationAccessToken,productionReadOnly:true
+    }):referenceProfileStore20();
+    const tables=await Promise.all(['auditors','auditor_identity_versions'].map(table=>referenceProfileTable20(store,table)));
+    vr=tables.map(table=>({values:referenceMatrix20(table)}));
+  }else{
+    vr=await sheetsBatchGet(['Auditors!A1:AZ1000','Auditor_Identity_Versions!A1:P2000'],true);
+  }
   const av=vr[0]?.values||[],h=av[0]||[],uidCol=col(h,['Auditor_UID','Auditor UID']),emailCol=col(h,['Email','E-mail']);
-  if(uidCol<0||emailCol<0)throw Error('AUDITOR_UID_LOGIN_SCHEMA_MISSING');
-  const auditors=av.slice(1).filter(x=>val(x,emailCol)).map(x=>({uid:val(x,uidCol),email:val(x,emailCol)}));
+  const activeCol=col(h,['Active']),roleCol=col(h,['Role']);
+  if(uidCol<0||emailCol<0||(production&&(activeCol<0||roleCol<0)))throw Error('AUDITOR_UID_LOGIN_SCHEMA_MISSING');
+  const rows=av.slice(1);
+  const auditors=rows.filter(row=>val(row,emailCol)&&(!production||val(row,uidCol)||val(row,roleCol)==='Auditor'))
+    .map(row=>({uid:val(row,uidCol),email:val(row,emailCol)}));
   const index=buildAuditorIdentityIndex(auditors,rotationIdentityVersions(vr[1]?.values||[])||[]);
   const uid=currentAuditorLoginUid(index,email,new Date().toISOString());
   if(!uid)return{ok:false,error:'AUDITOR_EMAIL_NOT_CURRENT'};
+  if(production){
+    const matches=rows.filter(row=>val(row,emailCol).toLowerCase()===email);
+    if(matches.length!==1||val(matches[0],uidCol)!==uid||val(matches[0],activeCol).toUpperCase()!=='YES'||
+       val(matches[0],roleCol)!=='Auditor')return{ok:false,error:'AUDITOR_EMAIL_NOT_CURRENT'};
+  }
   return{ok:true,uid};
 }
 function key(v){return clean(v).toLowerCase().replace(/\s+/g,'_');}
@@ -723,13 +796,13 @@ function obligationPlanningForAudit(auditId,catalog,obValues,linkValues){
 }
 
 function executionConstraint(auditId,catalog,obValues,linkValues){
-  const out={cycleKey:'',mustCompleteBy:'',source:'',scopeCodes:[]};if(!obValues?.length||!linkValues?.length)return out;
+  const out={cycleKey:'',mustCompleteBy:'',source:'',scopeCodes:[],deadlineByScope:{}};if(!obValues?.length||!linkValues?.length)return out;
   const cfg=new Map();for(const s of catalog||[])cfg.set(clean(s.scopeCode),s);
   const oh=obValues[0],oi=col(oh,['Obligation_ID','Obligation ID']),oc=col(oh,['ScopeCode','Scope Code']),ock=col(oh,['Cycle_Key','Cycle Key']),os=col(oh,['Obligation_State','Obligation State']),obById=new Map();
   for(const r of obValues.slice(1)){const id=val(r,oi);if(id)obById.set(id,r);}
   const lh=linkValues[0],la=col(lh,['Audit_ID','Audit ID']),lo=col(lh,['Obligation_ID','Obligation ID']),ls=col(lh,['Link_State','Link State']),deadlines=[];
   for(const lr of linkValues.slice(1)){if(val(lr,la)!==auditId||val(lr,ls).toUpperCase()!=='ACTIVE')continue;const ob=obById.get(val(lr,lo));if(!ob||['COMPLETED','CANCELLED','REJECTED'].includes(val(ob,os).toUpperCase()))continue;const code=val(ob,oc),def=cfg.get(code),cycle=val(ob,ock);if(!def||def.recurring!==false||def.obligationCycle!=='ANNUAL'||!/^[0-9]{4}$/.test(cycle)||!/^([0-9]{2})-([0-9]{2})$/.test(def.completeBy))continue;const deadline=cycle+'-'+def.completeBy;if(!/^20[0-9]{2}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])$/.test(deadline))continue;deadlines.push({deadline,cycle,code});}
-  if(!deadlines.length)return out;deadlines.sort((a,b)=>a.deadline.localeCompare(b.deadline));out.cycleKey=deadlines[0].cycle;out.mustCompleteBy=deadlines[0].deadline;out.source='CONFIG_SCOPES_NON_RECURRING_CYCLE';out.scopeCodes=[...new Set(deadlines.map(x=>x.code))];return out;
+  if(!deadlines.length)return out;deadlines.sort((a,b)=>a.deadline.localeCompare(b.deadline));out.cycleKey=deadlines[0].cycle;out.mustCompleteBy=deadlines[0].deadline;out.source='CONFIG_SCOPES_NON_RECURRING_CYCLE';out.scopeCodes=[...new Set(deadlines.map(x=>x.code))];out.deadlineByScope=Object.fromEntries(out.scopeCodes.map(code=>[code,deadlines.find(item=>item.code===code).deadline]));return out;
 }
 
 function companyAuditorExclusions(values,companyUid,companyName){
@@ -744,9 +817,9 @@ function companyAuditorExclusions(values,companyUid,companyName){
 }
 function activeRoleEmails(values,role){if(!values.length)return[];const h=values[0],e=col(h,['E-mail','Email','E-mail address','Mail']),r=col(h,['Role','Function']),a=col(h,['Active','Is active']);const wanted=clean(role).toLowerCase(),out=[];for(const row of values.slice(1)){if(clean(row[r]).toLowerCase()!==wanted)continue;if(a>=0&&!yes(row[a]))continue;const email=val(row,e).toLowerCase();if(email&&!out.includes(email))out.push(email);}return out;}
 function canonicalManagerRecipient(values){const emails=activeRoleEmails(values,'Manager');if(emails.length)return emails[0];throw new Error('MANAGER_APPROVAL_RECIPIENT_MISSING');}
-function candidates(audValues,catalog,required,pre){
+function candidates(audValues,catalog,required,pre,qualification){
   if(!audValues.length)return[];
-  const h=audValues[0],n=col(h,['Name','Auditor','Auditor name']),e=col(h,['E-mail','Email','E-mail address','Mail']),a=col(h,['Active','Is active']),r=col(h,['Role','Function']),bw=col(h,['Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays']),uid=col(h,['Auditor_UID','Auditor UID','AuditorUID']);
+  const h=audValues[0],n=col(h,['Name','Auditor','Auditor name']),e=col(h,['E-mail','Email','E-mail address','Mail']),a=col(h,['Active','Is active']),r=col(h,['Role','Function']),bw=col(h,['Blocked weekdays','Blocked days','Default unavailable','Default unavailable weekdays']);
   const aliases=new Map();
   for(const s of catalog){
     const canonical=key(s.displayName||s.scopeCode||s.slotKey);
@@ -754,15 +827,20 @@ function candidates(audValues,catalog,required,pre){
   }
   return audValues.slice(1)
     .filter(row=>yes(row[a])&&clean(row[r]).toLowerCase()==='auditor')
-    .filter(row=>required.every(sc=>{
-      const canon=aliases.get(key(sc))||key(sc);
-      for(let i=0;i<h.length;i++){
-        const headerCanon=aliases.get(key(h[i]))||key(h[i]);
-        if(headerCanon===canon)return yes(row[i]);
+    .filter(row=>{
+      if(qualification){
+        const grant=resolveAuditorScopeQualifications20({auditors:audValues,catalog:qualification.catalog,
+          relations:qualification.relations,auditorEmail:val(row,e)});
+        const eligible=new Set(grant.qualifiedScopeCodes.map(code=>aliases.get(key(code))||key(code)));
+        return required.every(scope=>eligible.has(aliases.get(key(scope))||key(scope)));
       }
-      return false;
-    }))
-    .map(row=>({auditorUid:val(row,uid),email:val(row,e).toLowerCase(),name:val(row,n),blockedWeekdays:val(row,bw),isPreassigned:[val(row,e).toLowerCase(),val(row,n).toLowerCase()].includes(clean(pre).toLowerCase()),rotationState:'DEFERRED',rotationWarning:null,performedCount:null,maxAllowed:null}))
+      return required.every(sc=>{
+        const canon=aliases.get(key(sc))||key(sc);
+        const index=h.findIndex(header=>(aliases.get(key(header))||key(header))===canon);
+        return index>=0&&yes(row[index]);
+      });
+    })
+    .map(row=>({email:val(row,e).toLowerCase(),name:val(row,n),blockedWeekdays:val(row,bw),isPreassigned:[val(row,e).toLowerCase(),val(row,n).toLowerCase()].includes(clean(pre).toLowerCase()),rotationState:'DEFERRED',rotationWarning:null,performedCount:null,maxAllowed:null}))
     .filter(x=>x.email)
     .sort((x,y)=>{if(x.isPreassigned!==y.isPreassigned)return x.isPreassigned?-1:1;return clean(x.name||x.email).localeCompare(clean(y.name||y.email));});
 }
@@ -788,8 +866,8 @@ function companyPlanningContext(values,companyUid,companyName){
   if(!out.locations.length)add({code:'HQ',name:fallback||'HQ',gps},0);return out;
 }
 
-function project(f,catalog,audValues){
-  const g=n=>val(f.row,col(f.h,n)),pre=g(['Preassigned Auditor','Preassigned auditor']),scopes=scopesForAudit(f,catalog);
+function project(f,catalog,audValues,qualification){
+  const g=n=>val(f.row,col(f.h,n)),pre=planningPreassignedEmail20(f.h,f.row,audValues,g(['Preassigned Auditor','Preassigned auditor'])),scopes=scopesForAudit(f,catalog);
   return{
     auditId:g(['Audit ID','Audit_ID','AuditId','Audit Id']),
     company:g(['Company']),
@@ -801,7 +879,7 @@ function project(f,catalog,audValues){
     region:g(['Region']),
     assignedTo:g(['Assigned to','Assigned auditor','Auditor']),
     assignedToUid:g(['Auditor_UID','Assigned_Auditor_UID']),
-    assignedToDisplayName:directAuditorDisplayName(audValues,g(['Assigned to','Assigned auditor','Auditor'])),
+    assignedToDisplayName:directAuditorDisplayName(audValues,g(['Assigned to','Assigned auditor','Auditor']),g(['Auditor_UID','Assigned_Auditor_UID','Auditor UID'])),
     preassignedAuditor:pre,
     preassignedAuditorDisplayName:directAuditorDisplayName(audValues,pre),
     allowSelfPlanning:yes(g(['Allow self planning','Allow Self Planning','Self planning','Self Planning'])),
@@ -814,7 +892,7 @@ function project(f,catalog,audValues){
     maxOffsiteHours:maxOffsiteHoursForScopes(catalog,scopes),
     offsitePolicy:offsitePolicyForScopes(catalog,scopes),
     scopes,
-    candidateAuditors:candidates(audValues,catalog,scopes,pre),
+    candidateAuditors:candidates(audValues,catalog,scopes,pre,qualification),
     sourceRow:f.sourceRow
   };
 }
@@ -933,7 +1011,8 @@ function managerOpen(apValues,email,scopeValues,companyValues,audValues){
        assignedUid:val(row,idx(['Auditor_UID','Auditor UID','Assigned_Auditor_UID'])),auditorValues:audValues});
      }catch{actions.splice(actions.indexOf('APPROVE'),1);}
     }
-    rows.push({auditId:id,source:'Audit planning',company,companyLocation:location,location,locs:activeLocations,locationsToPlan:activeLocations,locationCount:activeLocations,gps:hqGps,gpsData:hqGps,region,companyRegion:region,scopes,scopesText:scopes.join(', '),status:raw,statusKey,planningWindow:pw,planningWindowText:pw,planningWindowFrom:from,planningWindowTo:to,planningDisplay:statusKey==='PENDING_PLANNING'?pw:dateOnly(row[cd]),plannedHours:hoursPlanned,hoursPlanned,requiredHours:Number.isFinite(required)?required:0,formalHours:Number.isFinite(required)?required:0,maxOffsiteHours:maxOffsiteHoursForScopes(catalog,scopes),offsitePolicy:offsitePolicyForScopes(catalog,scopes),toBePlanned:Number.isFinite(required)?required:0,auditor:val(row,ca),assignedTo:val(row,ca),assignedToEmail:val(row,ca),assignedToUid:val(row,col(h,['Auditor_UID','Assigned_Auditor_UID'])),assignedToDisplayName:directAuditorDisplayName(audValues,val(row,ca)),preassignedAuditor:val(row,cp),preassignedAuditorDisplayName:directAuditorDisplayName(audValues,val(row,cp)),allowSelfPlanning:yes(val(row,cself)),datePlanned:dateOnly(row[cd]),planningJson:val(row,cpj),expirationDate:expiry,extensionApplied:yes(ext),companyUid:uid,managerEmail:rowMgr,sourceRevision:createHash('sha256').update([id,raw,val(row,ca),val(row,cpj),val(row,cldt),val(row,css)].join('|')+(val(row,col(h,['Auditor_UID','Assigned_Auditor_UID']))?'|'+val(row,col(h,['Auditor_UID','Assigned_Auditor_UID'])):'')).digest('hex').slice(0,24),latestComment:val(row,ccomment),latestCommentActor:'Manager',latestCommentAction:val(row,cdecision),latestCommentTimestamp:val(row,cldt),sourceRow:apValues.indexOf(row)+1,allowedActions:actions,readOnly:false,needsEnrichment:false});
+    const readyAdjustment=JSON.parse(val(row,col(h,['Firestore Ready Adjustment']))||'null');
+    rows.push({auditId:id,readyAdjustment,ecasRejectAvailable:statusKey==='PENDING_PLANNING'&&ecasProvisionedScopes20(scopeValues[0]||[],scopeValues.slice(1),catalog.filter(def=>scopes.some(name=>[def.scopeCode,def.displayName,def.slotKey].some(alias=>key(alias)===key(name)))).map(def=>def.scopeCode)).length>0,source:'Audit planning',company,companyLocation:location,location,locs:activeLocations,locationsToPlan:activeLocations,locationCount:activeLocations,gps:hqGps,gpsData:hqGps,region,companyRegion:region,scopes,scopesText:scopes.join(', '),status:raw,statusKey,planningWindow:pw,planningWindowText:pw,planningWindowFrom:from,planningWindowTo:to,planningDisplay:statusKey==='PENDING_PLANNING'?pw:dateOnly(row[cd]),plannedHours:hoursPlanned,hoursPlanned,requiredHours:Number.isFinite(required)?required:0,formalHours:Number.isFinite(required)?required:0,maxOffsiteHours:maxOffsiteHoursForScopes(catalog,scopes),offsitePolicy:offsitePolicyForScopes(catalog,scopes),toBePlanned:Number.isFinite(required)?required:0,auditor:val(row,ca),assignedTo:val(row,ca),assignedToEmail:val(row,ca),assignedToUid:val(row,col(h,['Auditor_UID','Assigned_Auditor_UID'])),assignedToDisplayName:directAuditorDisplayName(audValues,val(row,ca),val(row,col(h,['Auditor_UID','Assigned_Auditor_UID','Auditor UID']))),preassignedAuditor:planningPreassignedEmail20(h,row,audValues,val(row,cp)),preassignedAuditorDisplayName:directAuditorDisplayName(audValues,planningPreassignedEmail20(h,row,audValues,val(row,cp))),allowSelfPlanning:yes(val(row,cself)),datePlanned:dateOnly(row[cd]),planningJson:val(row,cpj),expirationDate:expiry,extensionApplied:yes(ext),companyUid:uid,managerEmail:rowMgr,sourceRevision:createHash('sha256').update([id,raw,val(row,ca),val(row,cpj),val(row,cldt),val(row,css)].join('|')+(val(row,col(h,['Auditor_UID','Assigned_Auditor_UID']))?'|'+val(row,col(h,['Auditor_UID','Assigned_Auditor_UID'])):'')).digest('hex').slice(0,24),latestComment:val(row,ccomment),latestCommentActor:'Manager',latestCommentAction:val(row,cdecision),latestCommentTimestamp:val(row,cldt),sourceRow:apValues.indexOf(row)+1,allowedActions:actions,readOnly:false,needsEnrichment:false});
   }
   const order={PENDING_PLANNING:0,PENDING_APPROVAL:1,APPROVED:2,ACCEPTED:3};rows.sort((a,b)=>(order[a.statusKey]-order[b.statusKey])||a.planningWindow.localeCompare(b.planningWindow)||a.company.localeCompare(b.company)||a.auditId.localeCompare(b.auditId));
   const count=k=>rows.filter(x=>x.statusKey===k).length;
@@ -967,61 +1046,164 @@ function managerR9PlanningSnapshot20(values){
   id<0?'':row[id]??'',planning<0?'':row[planning]??''
  ])];
 }
+function prodFirestoreOnly20(){return operationalFirestoreOnly20(process.env);}
 function managerGridSnapshotRequested20(req,role){
- return process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev'&&
-  role==='manager'&&sessionConfigured()&&clean(req.headers['x-ams-r9-grid-snapshot'])==='1'&&
+ return (prodFirestoreOnly20()||process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev')&&
+  (role==='manager'||prodFirestoreOnly20()&&role==='auditor')&&sessionConfigured()&&clean(req.headers['x-ams-r9-grid-snapshot'])==='1'&&
   safeEq(clean(req.headers['x-ams-internal-secret']),SESSION_SECRET);
 }
-// Grid rows come from Firestore only when r15 registered a source (DEV flag); any failure falls back to Sheets.
+// Grid rows come from Firestore only when r15 registered a source (DEV flag).
+// Once active, a read failure must not silently present an older Sheets projection.
 async function managerGridSources20(loaded){
  const source=loaded?null:firestoreGridAuditSource20();
  if(source){
   try{
    const t0=Date.now(),timed=p=>p.then(v=>[v,Date.now()-t0]);
    const referenceSource=firestoreGridReferenceSource20(),[[rest,sheetsMs],[records,firestoreMs]]=await Promise.all([timed(referenceSource?referenceSource():sheetsBatchGet(['Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256'])),timed(source())]);
-   const t1=Date.now(),planning=buildPlanningValuesFromAudits20(records);
+   const t1=Date.now(),planning=buildPlanningValuesFromAudits20(records,{includePreassignment:true});
    if(!Array.isArray(rest)||rest.length!==3)throw Error('GRID_REFERENCE_SOURCE_INCOMPLETE');
-   return {vr:[{values:planning},...rest],gridSource:'FIRESTORE',gridTimings:{sheetsMs,firestoreMs,projectMs:Date.now()-t1,records:records.length,referenceSource:referenceSource?'FIRESTORE':'SHEETS'}};
-  }catch(e){console.warn('[AMS_GRID_FIRESTORE_FALLBACK]',clean(e?.message||'').slice(0,80));}
+   return {vr:[{values:planning},...rest],records,gridSource:'FIRESTORE',gridTimings:{sheetsMs,firestoreMs,projectMs:Date.now()-t1,records:records.length,referenceSource:referenceSource?'FIRESTORE':'SHEETS'}};
+  }catch(e){
+   console.error('[AMS_GRID_FIRESTORE_READ_FAILED]',clean(e?.message||'').slice(0,100));
+   throw Error('GRID_FIRESTORE_SOURCE_UNAVAILABLE');
+  }
  }
  const t0=Date.now();
  return {vr:loaded||await sheetsBatchGet(['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256']),gridSource:source?'SHEETS_FALLBACK':'SHEETS',gridTimings:loaded?null:{sheetsMs:Date.now()-t0}};
 }
-async function managerOpenRead(email,loaded,includePlanningSnapshot=false){const t=Date.now(),actorEmail=clean(email).toLowerCase(),{vr,gridSource,gridTimings}=await managerGridSources20(loaded),aud=vr[3]?.values||[],catalog=scopeCatalog(vr[1]?.values||[]);const out=managerOpen(vr[0]?.values||[],actorEmail,vr[1]?.values||[],vr[2]?.values||[],aud);const styles=gridScopeStyles20(vr[1]?.values||[]);for(const row of out.rows||[]){row.scopeStyles=styles;const months=extensionMonthsForScopes(catalog,row.scopes||[]);row.extensionMonths=months;row.extMonths=months;row.eligibleExtensionScopes=(row.scopes||[]).filter(name=>catalog.some(def=>[def.displayName,def.scopeCode,def.slotKey].some(k=>key(k)===key(name))&&Number(def.extensionMonths||0)>0));row.canExtend=null;}out.fastFirstPaint=true;out.gridSource=gridSource;out.gridTimings=gridTimings||null;out.actorDisplayName=directAuditorDisplayName(aud,actorEmail);out.build=BUILD;if(includePlanningSnapshot)out._r9PlanningRows20=managerR9PlanningSnapshot20(vr[0]?.values??[]);out.serverMs=Date.now()-t;return out;}
+async function managerOpenRead(email,loaded,includePlanningSnapshot=false,loadedRecords){
+ const t=Date.now(),actorEmail=clean(email).toLowerCase();
+ const {vr,records,gridSource,gridTimings}=await managerGridSources20(loaded);
+ const aud=vr[3]?.values||[],scopeValues=vr[1]?.values||[],companies=vr[2]?.values||[];
+ const out=managerOpen(vr[0]?.values||[],actorEmail,scopeValues,companies,aud);
+ const catalog=scopeCatalog(scopeValues),styles=gridScopeStyles20(scopeValues);
+ if(prodFirestoreOnly20()){
+  const [headers=[],...companyRows]=companies;
+  const uid=col(headers,['Company_UID']),number=col(headers,['Number']);
+  const companiesWithNumber=new Set(companyRows.filter(row=>val(row,number)).map(row=>val(row,uid)));
+  const ecasAudits=new Map((loadedRecords??records??[]).filter(record=>!record.removed&&
+   hasVerifiedProductionEcasOrder20(record.snapshot)).map(record=>[record.auditId,record]));
+  for(const row of out.rows||[]){
+   const audit=ecasAudits.get(row.auditId);
+   row.ecasRejectAvailable=row.statusKey==='PENDING_PLANNING'&&Boolean(audit)&&
+    !audit.blocks?.length&&companiesWithNumber.has(row.companyUid);
+   row.ecasCancelAvailable=row.statusKey==='ACCEPTED'&&Boolean(audit);
+  }
+ }
+ for(const row of out.rows||[]){
+  row.scopeStyles=styles;
+  const months=extensionMonthsForScopes(catalog,row.scopes||[]);
+  row.extensionMonths=months;row.extMonths=months;
+  row.eligibleExtensionScopes=(row.scopes||[]).filter(name=>catalog.some(def=>[def.displayName,def.scopeCode,def.slotKey]
+   .some(k=>key(k)===key(name))&&Number(def.extensionMonths||0)>0));
+  row.canExtend=null;
+ }
+ out.fastFirstPaint=true;out.gridSource=gridSource;out.gridTimings=gridTimings||null;
+ out.actorDisplayName=directAuditorDisplayName(aud,actorEmail);out.build=BUILD;
+ if(includePlanningSnapshot)out._r9PlanningRows20=managerR9PlanningSnapshot20(vr[0]?.values??[]);
+ out.serverMs=Date.now()-t;return out;
+}
 async function managerEnrichmentSource20(email){
- const ranges=['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024'];
+ const firestoreSource=firestoreGridAuditSource20();
+ const obligationSource=firestoreGridObligationSource20();
+ if(firestoreSource&&obligationSource){
+  const referenceSource=firestoreGridReferenceSource20();
+  if(!referenceSource)throw Error('MANAGER_ENRICHMENT_FIRESTORE_REFERENCES_UNAVAILABLE');
+  const [records,references]=await Promise.all([firestoreSource(),referenceSource()]);
+  const planning=buildPlanningValuesFromAudits20(records,{includePreassignment:true});
+  const obligations=await obligationSource(records.filter(record=>!record.removed).map(record=>record.auditId));
+  const base=await managerOpenRead(email,[{values:planning},...references],false,records);
+  base.gridSource='FIRESTORE';
+  base.gridTimings={...(base.gridTimings||{}),referenceSource:'FIRESTORE'};
+  return {base,datasets:[planning,references[0].values,references[2].values,obligations[0].values,obligations[1].values]};
+ }
+ const ranges=firestoreSource
+  ?['Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024']
+  :['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256','Audit_Obligations!A1:Z1024','Audit_Visit_Obligations!A1:Z1024'];
  const result=await sheetsBatchGet(ranges);
  if(!Array.isArray(result)||result.length!==ranges.length)throw Error('MANAGER_ENRICHMENT_SOURCE_INCOMPLETE');
- return {base:await managerOpenRead(email,result),datasets:[(result[0]?.values||[]).slice(0,483),result[1]?.values||[],result[3]?.values||[],result[4]?.values||[],result[5]?.values||[]]};
+ const combined=firestoreSource?[{values:buildPlanningValuesFromAudits20(await firestoreSource(),{includePreassignment:true})},...result]:result;
+ const base=await managerOpenRead(email,combined);
+ if(firestoreSource){base.gridSource='FIRESTORE';base.gridTimings={...(base.gridTimings||{}),referenceSource:'SHEETS'};}
+ return {base,datasets:[(combined[0]?.values||[]).slice(0,483),combined[1]?.values||[],combined[3]?.values||[],combined[4]?.values||[],combined[5]?.values||[]]};
 }
 
 function actorAllowedActions(c){
   const out=[];if(c?.canPlan)out.push('PLAN');if(c?.canApprove)out.push('APPROVE');if(c?.canAccept||c?.canAcceptOnBehalf)out.push('ACCEPT');if(c?.canComplete)out.push('COMPLETE');if(c?.canCancel)out.push('CANCEL');return out;
 }
-async function auditorOpenRead(email){
+async function auditorOpenRead(email,includePlanningSnapshot=false){
   const t=Date.now(),actorEmail=clean(email).toLowerCase();
   const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled();
-  const versioned=process.env.AMS_AUDITOR_UID_ROTATION_READ_ENABLED==='true',ranges=['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:AZ256','Log realized audits!A1:AZ2048'];
+  const firestoreSource=firestoreGridAuditSource20();
+  const versioned=process.env.AMS_AUDITOR_UID_ROTATION_READ_ENABLED==='true',
+   ranges=firestoreSource
+    ?['Config_Scopes!A1:Z128','Companies!A1:AZ1024',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:AZ256','Log realized audits!A1:AZ2048']
+    :['Audit planning!A1:BW2000','Config_Scopes!A1:Z128','Companies!A1:AZ1024',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:AZ256','Log realized audits!A1:AZ2048'];
   if(versioned)ranges.push('Auditor_Identity_Versions!A1:P2000');
-  const canonicalQualificationRead=scope20CanonicalQualificationReadEnabled();
+  const prodFirestoreOnly=prodFirestoreOnly20();
+  const canonicalQualificationRead=prodFirestoreOnly||scope20CanonicalQualificationReadEnabled();
   if(canonicalQualificationRead&&!firestoreQualificationRead)ranges.push('Auditor_Scope_Qualifications!A1:C5000');
-  const vr=await sheetsBatchGet(ranges);
+  let vr;
+  let nativeQualificationRelations;
+  if(firestoreSource&&(process.env.AMS_RUNTIME_ENV==='DEV'||prodFirestoreOnly)){
+   const readBase=firestoreToolkitBaseSource20();
+   if(!readBase||!prodFirestoreOnly&&canonicalQualificationRead&&!firestoreQualificationRead)throw Error('AUDITOR_GRID_FIRESTORE_SOURCE_UNAVAILABLE');
+   const [base,identities,qualifications]=await Promise.all([
+    readBase({includePreassignment:true,auditorGrid:prodFirestoreOnly,includeIdentityVersions:versioned}),
+    versioned&&!prodFirestoreOnly?referenceProfileTable20(referenceProfileStore20(),'auditor_identity_versions'):null,
+    canonicalQualificationRead&&!prodFirestoreOnly?createAuditorScopeQualificationsFirestore20({projectId:'audit-management-system-dev',getToken:accessToken}).readSnapshot():null
+   ]);
+   const [planning,auditors,scopes,companies,history,workspace]=base;
+   if(prodFirestoreOnly)nativeQualificationRelations=workspace?.qualificationRelations;
+   if(qualifications){
+    assertAuditorQualificationFirestoreRoster20(auditors,qualifications);
+    if(!Array.isArray(qualifications.relations)||!qualifications.relations.length)throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
+    nativeQualificationRelations=qualifications.relations;
+   }
+   const identitySnapshot=workspace?.identityVersions??identities;
+   vr=[planning,scopes,companies,auditors,history,...(identitySnapshot?[referenceMatrix20(identitySnapshot)]:[])].map(values=>({values}));
+  }else{
+   const referenceSource=firestoreSource&&firestoreGridReferenceSource20();
+   const [sheetValues,references]=await Promise.all([
+    sheetsBatchGet(referenceSource?ranges.slice(3):ranges),referenceSource?referenceSource():null
+   ]);
+   if(referenceSource&&(!Array.isArray(references)||references.length!==3))throw Error('GRID_REFERENCE_SOURCE_INCOMPLETE');
+   const inputs=references?[...references,...sheetValues]:sheetValues;
+   vr=firestoreSource?[{values:buildPlanningValuesFromAudits20(await firestoreSource(),{includePreassignment:true})},...inputs]:inputs;
+  }
+  const planningValues=vr[0]?.values||[];
   const auditorValues=vr[3]?.values||[];
   const qualificationRelations=canonicalQualificationRead
-   ?await scope20QualificationRelations20(auditorValues,vr[versioned?6:5]?.values):undefined;
+   ?prodFirestoreOnly?nativeQualificationRelations:
+    nativeQualificationRelations??await scope20QualificationRelations20(auditorValues,vr[versioned?6:5]?.values):undefined;
   if(canonicalQualificationRead&&(!Array.isArray(qualificationRelations)||!qualificationRelations.length))throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
-  const ap=vr[0]?.values||[],scv=vr[1]?.values||[],scopeStyles=gridScopeStyles20(scv),companies=vr[2]?.values||[],aud=auditorValues,log=vr[4]?.values||[],catalog=scopeCatalog(scv),versions=versioned?rotationIdentityVersions(vr[5]?.values||[]):null,identityMap=versioned?rotationAuditorMap(aud,versions):null,actorUid=identityMap?rotationResolveAuditor(identityMap,actorEmail):null;
-  const uidAuthEnabled=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_AUDITOR_UID_AUTHORIZATION_ENABLED==='true';
+  const ap=planningValues,scv=vr[1]?.values||[],scopeStyles=gridScopeStyles20(scv),companies=vr[2]?.values||[],aud=auditorValues,log=vr[4]?.values||[],catalog=scopeCatalog(scv),versions=versioned?rotationIdentityVersions(vr[5]?.values||[]):null,identityMap=versioned?rotationAuditorMap(aud,versions):null,actorUid=identityMap?rotationResolveAuditor(identityMap,actorEmail):null;
+  const uidAuthEnabled=Boolean(firestoreSource)||process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_AUDITOR_UID_AUTHORIZATION_ENABLED==='true';
   const canonicalActorUid=currentAuditorUid20(aud,actorEmail,{required:uidAuthEnabled});
   const auditUidIndex=col(ap[0]||[],['Auditor_UID','Assigned_Auditor_UID']);
   const auditUidById=new Map(ap.slice(1).map(r=>[val(r,col(ap[0]||[],['Audit ID','Audit_ID','AuditId'])),r]));
+  const rosterUid=col(aud[0]||[],['Auditor_UID','Auditor UID']),rosterEmail=col(aud[0]||[],['E-mail','Email']);
+  const currentEmailByUid=new Map(aud.slice(1).map(row=>[val(row,rosterUid),val(row,rosterEmail).toLowerCase()]));
   const base=managerOpen(ap,'',scv,companies,aud),rows=[];
   for(const row of base.rows||[]){
     const resolveAssignment=raw=>{if(!identityMap)return directResolveAuditorEmail(aud,raw);if(!clean(raw))return'';const uid=rotationResolveAuditor(identityMap,raw);const current=identityMap.byUid.get(uid)?.email;if(!current)throw Error('AUDITOR_ASSIGNMENT_IDENTITY_UNRESOLVED');return current;};
-    const assigned=resolveAssignment(row.assignedTo),preassigned=resolveAssignment(row.preassignedAuditor);
+    const auditRow=auditUidById.get(row.auditId)||[];
+    let assigned='',preassigned='';
     let hardEligible=false,eligibilityConflictReason='';
-    const assignedCanonicalUid=assignedUid20(ap[0]||[],auditUidById.get(row.auditId)||[],{required:uidAuthEnabled,assignedEmail:assigned});
-    const pending=row.statusKey==='PENDING_PLANNING',selfPlanningAllowed=yes(row.allowSelfPlanning),ownAssigned=uidAuthEnabled?(!!assignedCanonicalUid&&assignedCanonicalUid===canonicalActorUid):!!assigned&&assigned===actorEmail,ownPreassigned=!!preassigned&&preassigned===actorEmail,selfPoolCandidate=pending&&selfPlanningAllowed&&!assigned&&!preassigned;
+    let assignedCanonicalUid='',preassignedUid='';
+    try{
+      assignedCanonicalUid=assignedUid20(ap[0]||[],auditRow,{required:uidAuthEnabled,assignedEmail:row.assignedTo});
+      if(uidAuthEnabled&&row.statusKey==='PENDING_PLANNING')
+        preassignedUid=planningPreassignedAuditorUid20(ap[0]||[],auditRow,aud,row.preassignedAuditor);
+      assigned=assignedCanonicalUid?currentEmailByUid.get(assignedCanonicalUid)||'':resolveAssignment(row.assignedTo);
+      preassigned=preassignedUid?currentEmailByUid.get(preassignedUid)||'':resolveAssignment(row.preassignedAuditor);
+    }catch(error){
+      // Legacy row ownership can fail independently of the signed-in actor's UID.
+      if(['ACTOR_UID_AMBIGUOUS_OR_MISSING','ACTOR_UID_INACTIVE','ACTOR_UID_ROLE_INVALID',
+          'ACTOR_UID_DUPLICATE','ASSIGNMENT_UID_MISSING','ASSIGNMENT_UID_ALIASES_CONFLICT'].includes(error.message))continue;
+      throw error;
+    }
+    const pending=row.statusKey==='PENDING_PLANNING',selfPlanningAllowed=yes(row.allowSelfPlanning),ownAssigned=uidAuthEnabled?(!!assignedCanonicalUid&&assignedCanonicalUid===canonicalActorUid):!!assigned&&assigned===actorEmail,ownPreassigned=uidAuthEnabled?!!preassignedUid&&preassignedUid===canonicalActorUid:!!preassigned&&preassigned===actorEmail,selfPoolCandidate=pending&&selfPlanningAllowed&&!assigned&&!preassigned&&!assignedCanonicalUid&&!preassignedUid;
     if(pending&&selfPlanningAllowed&&(ownAssigned||ownPreassigned||selfPoolCandidate)){
       const hard=v211AssignmentHardCheck({auditorEmail:actorEmail,auditorValues:aud,catalog,scopeCodes:row.scopes||[],companyValues:companies,companyUid:row.companyUid,companyName:row.company,logValues:log,requestedDates:[],qualificationRelations,requireCanonicalQualifications:canonicalQualificationRead});
       const minDate=hard.minInterval?.minPlanningDate||'',windowTo=dateOnly(row.planningWindowTo);
@@ -1033,12 +1215,13 @@ async function auditorOpenRead(email){
         if(!rotation.ok)eligibilityConflictReason=(rotation.reasons||[]).join('; ')||'ROTATION_BLOCKED';
       }
     }
-    const actor=v211ActorCapabilities({actorRole:'Auditor',actorEmail,actorUid:canonicalActorUid,assignedToUid:assignedCanonicalUid,status:row.status,assignedToEmail:assigned,preassignedToEmail:preassigned,allowSelfPlanning:yes(row.allowSelfPlanning),hardEligible});
+    const actor=v211ActorCapabilities({actorRole:'Auditor',actorEmail,actorUid:canonicalActorUid,assignedToUid:assignedCanonicalUid,preassignedToUid:preassignedUid,status:row.status,assignedToEmail:assigned,preassignedToEmail:preassigned,allowSelfPlanning:yes(row.allowSelfPlanning),hardEligible});
     if(!actor.visible)continue;
     rows.push({...row,scopeStyles,actorMode:'AUDITOR',selfPlanningPool:actor.selfPlanningPool,preassignmentConflict:actor.preassignmentConflict,eligibilityConflictReason:actor.preassignmentConflict?eligibilityConflictReason:'',capabilities:actor.capabilities,allowedActions:actorAllowedActions(actor.capabilities),assignedToEmail:assigned||'',preassignedToEmail:preassigned||''});
   }
   const count=k=>rows.filter(x=>x.statusKey===k).length;
-  return{success:true,view:'open',actorRole:'Auditor',actorEmail,actorDisplayName:directAuditorDisplayName(aud,actorEmail),rows,counts:{total:rows.length,pendingPlanning:count('PENDING_PLANNING'),pendingApproval:count('PENDING_APPROVAL'),approved:count('APPROVED'),accepted:count('ACCEPTED')},build:BUILD,serverMs:Date.now()-t};
+  return{success:true,view:'open',actorRole:'Auditor',actorEmail,actorDisplayName:directAuditorDisplayName(aud,actorEmail),rows,counts:{total:rows.length,pendingPlanning:count('PENDING_PLANNING'),pendingApproval:count('PENDING_APPROVAL'),approved:count('APPROVED'),accepted:count('ACCEPTED')},gridSource:firestoreSource?'FIRESTORE':'SHEETS',build:BUILD,serverMs:Date.now()-t,
+    ...(includePlanningSnapshot?{_r9PlanningRows20:managerR9PlanningSnapshot20([ap[0]??[],...rows.map(row=>auditUidById.get(row.auditId)).filter(Boolean)])}:{})};
 }
 
 
@@ -1046,10 +1229,18 @@ function managerArchived(logValues,email,scopeValues,companyValues,audValues){
   const rows=[];if(!logValues.length)return{success:true,view:'archived',rows};
   const h=logValues[0],ci=col(h,['Audit ID','Audit_ID','AuditId']),cs=col(h,['Status']),cc=col(h,['Company']),cl=col(h,['Location']),ca=col(h,['Auditor','Auditor Email','Email']),cd=col(h,['Date planned']),chp=col(h,['Hours planned']),chd=col(h,['Hours dedicated']),ccd=col(h,['Date completed']),cm=col(h,['Manager email']),cu=col(h,['Company UID']),csl=col(h,['Scopes list','Scopes','Scope']),scopeCat=scopeCatalog(scopeValues||[]),companyIndex=new Map();
   if(companyValues?.length){const hh=companyValues[0],uid=col(hh,['Company_UID','Company UID','CompanyUid']),cn=col(hh,['Company']),loc=col(hh,['Location']),reg=col(hh,['Region']);for(const r of companyValues.slice(1)){const region=val(r,reg);if(!region)continue;for(const k of [val(r,uid),val(r,cn)+'|'+val(r,loc),val(r,cn)])if(k&&!companyIndex.has(key(k)))companyIndex.set(key(k),region);}}
-  for(let n=1;n<logValues.length;n++){const r=logValues[n],status=(val(r,cs)||'Completed'),sn=status.toUpperCase().replace(/[\s-]+/g,'_');if(sn!=='COMPLETED')continue;const mgr=val(r,cm).toLowerCase();const company=val(r,cc);if(!company&&!val(r,ci))continue;const location=val(r,cl),uid=val(r,cu);let scopes=scopesForAudit({h,row:r},scopeCat);if(!scopes.length&&csl>=0){scopes=val(r,csl).split(/[,;|]/).map(clean).filter(Boolean);}rows.push({auditId:val(r,ci)||('LOGROW_'+(n+1)),source:'Log realized audits',company,location,region:companyIndex.get(key(uid))||companyIndex.get(key(company+'|'+location))||companyIndex.get(key(company))||'',scopes,scopesText:scopes.join(', '),executedOn:dateOnly(r[cd]),auditor:val(r,ca),auditorDisplayName:directAuditorDisplayName(audValues,val(r,ca)),hoursPlanned:Number(r[chp])||0,hoursDedicated:Number(r[chd])||0,completedDate:dateOnly(r[ccd]),status:'Completed',statusKey:'COMPLETED',managerEmail:mgr,companyUid:uid,readOnly:true});}
+  for(let n=1;n<logValues.length;n++){const r=logValues[n],status=(val(r,cs)||'Completed'),sn=status.toUpperCase().replace(/[\s-]+/g,'_');if(sn!=='COMPLETED')continue;const mgr=val(r,cm).toLowerCase();const company=val(r,cc);if(!company&&!val(r,ci))continue;const location=val(r,cl),uid=val(r,cu);let scopes=scopesForAudit({h,row:r},scopeCat);if(!scopes.length&&csl>=0){scopes=val(r,csl).split(/[,;|]/).map(clean).filter(Boolean);}rows.push({auditId:val(r,ci)||('LOGROW_'+(n+1)),source:'Log realized audits',company,location,region:companyIndex.get(key(uid))||companyIndex.get(key(company+'|'+location))||companyIndex.get(key(company))||'',scopes,scopesText:scopes.join(', '),executedOn:dateOnly(r[cd]),auditor:val(r,ca),auditorDisplayName:directAuditorDisplayName(audValues,val(r,ca)),hoursPlanned:val(r,chp)===''?'':Number(r[chp])||0,hoursDedicated:Number(r[chd])||0,completedDate:dateOnly(r[ccd]),status:'Completed',statusKey:'COMPLETED',managerEmail:mgr,companyUid:uid,readOnly:true});}
   rows.sort((a,b)=>(b.completedDate||b.executedOn||'').localeCompare(a.completedDate||a.executedOn||'')||a.company.localeCompare(b.company)||a.auditId.localeCompare(b.auditId));return{success:true,view:'archived',rows};
 }
-async function managerArchivedRead(email){const t=Date.now(),vr=await sheetsBatchGet(['Log realized audits!A1:AZ2048','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:Z256']);const out=managerArchived(vr[0]?.values||[],clean(email).toLowerCase(),vr[1]?.values||[],vr[2]?.values||[],vr[3]?.values||[]);const scopeStyles=gridScopeStyles20(vr[1]?.values||[]);out.rows=(out.rows||[]).map(row=>({...row,scopeStyles}));out.build=BUILD;out.serverMs=Date.now()-t;return out;}
+setArchivedGridBuilder20(({logRows,scopeRows,companyRows,auditorRows,actor})=>{
+ const out=managerArchived(logRows,actor.email,scopeRows,companyRows,auditorRows);
+ const scopeStyles=gridScopeStyles20(scopeRows);
+ out.rows=out.rows.map(row=>({...row,source:'Firestore',scopeStyles,
+  ...(actor.role==='auditor'?{actorMode:'AUDITOR'}:{})}));
+ if(actor.role==='auditor'){out.actorRole='Auditor';out.actorEmail=actor.email;}
+ return {...out,build:BUILD};
+});
+async function managerArchivedRead(email){const t=Date.now(),vr=await sheetsBatchGet(['Log realized audits!A1:AZ2048','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:AZ256']);const out=managerArchived(vr[0]?.values||[],clean(email).toLowerCase(),vr[1]?.values||[],vr[2]?.values||[],vr[3]?.values||[]);const scopeStyles=gridScopeStyles20(vr[1]?.values||[]);out.rows=(out.rows||[]).map(row=>({...row,scopeStyles}));out.build=BUILD;out.serverMs=Date.now()-t;return out;}
 
 async function auditorArchivedRead(email){
   const t=Date.now(),actorEmail=clean(email).toLowerCase(),versioned=process.env.AMS_AUDITOR_UID_ROTATION_READ_ENABLED==='true',ranges=['Log realized audits!A1:AZ2048','Config_Scopes!A1:Z128','Companies!A1:AZ1024','Auditors!A1:AZ256'];
@@ -1112,14 +1303,21 @@ function rotationIdentityVersions(values){
 function rotationScopeCols(headers,meta){let da=-1,hp=-1;headers.forEach((x,i)=>{const k=key(x);if(k==='date_approved'||k==='date approved')da=i;if(k==='hours_planned'||k==='hours planned')hp=i});const out=[];if(da>=0&&hp>da+1){for(let i=da+1;i<hp;i++){const sc=rotationCanonical(meta,headers[i]);if(sc)out.push({i,scope:sc})}if(out.length)return out}for(let i=0;i<headers.length;i++){const raw=clean(headers[i]);if(/^SCOPE_\d+$/i.test(raw)){const sc=rotationCanonical(meta,raw);if(sc)out.push({i,scope:sc})}}if(out.length)return out;const one=col(headers,['Scope','Scopes','SCOPE','STANDARD','Standards']);return one>=0?[{i:one,single:true}]:[]}
 function rotationYear(v){if(v instanceof Date&&!Number.isNaN(v.getTime()))return v.getFullYear();const m=clean(v).match(/^(\d{4})[-\/]/);return m?Number(m[1]):null}
 function rotationConsecutive(ownersByYear,auditor,maxYearExclusive){const years=Object.keys(ownersByYear).map(Number).filter(y=>Number.isFinite(y)&&(!maxYearExclusive||y<maxYearExclusive)).sort((a,b)=>b-a);let count=0;for(const y of years){const owners=ownersByYear[y]||{};if(!owners[auditor])break;count++;if(Object.keys(owners).some(x=>x!==auditor))return count}return count}
-function rotationReadFromLoaded(auditId,auditorEmail,ap,aud,scv,log,identityVersions=null,scopeCodesOverride=null){
+function rotationReadFromLoaded(auditId,auditorEmail,ap,aud,scv,log,identityVersions=null,scopeCodesOverride=null,targetUid=null){
   const t=Date.now(),f=findAudit(ap,auditId);
   if(!f)return{success:false,error:'AUDIT_NOT_FOUND'};
-  const meta=rotationAliasMeta(scv),catalog=scopeCatalog(scv),required=[...new Set((scopeCodesOverride||scopesForAudit(f,catalog)).map(x=>rotationCanonical(meta,x)).filter(Boolean))],uid=val(f.row,col(f.h,['Company_UID','Company UID','CompanyUid'])),company=val(f.row,col(f.h,['Company'])),yearRaw=val(f.row,col(f.h,['Year','YEAR'])),currentYear=parseInt(yearRaw,10)||new Date().getFullYear(),audMap=rotationAuditorMap(aud,identityVersions),target=rotationResolveAuditor(audMap,auditorEmail),targetAud=audMap.byUid.get(target)||audMap.byEmail.get(clean(auditorEmail).toLowerCase())||audMap.byName.get(clean(auditorEmail).toLowerCase())||{email:clean(auditorEmail).toLowerCase(),name:clean(auditorEmail)},ownersByScope={};
-  if(log.length){const h=log[0],cu=col(h,['Company_UID','Company UID','CompanyUID','COMPANY_UID']),cc=col(h,['Company','Customer','Bedrijf','COMPANY']),ca=col(h,['Auditor','AUDITOR','Auditor email','AuditorEmail','Auditor_Email','E-mail','Email']),cy=col(h,['Year','YEAR']),cd=col(h,['Date','Audit date','Audit_Date','Completed date','Completion date','Execution date','Executed on']),cs=col(h,['Status','STATUS']),auditorUidCol=col(h,['Auditor_UID','Auditor UID']),scopeCols=rotationScopeCols(h,meta);for(const r of log.slice(1)){const st=val(r,cs).toLowerCase();if(st&&(st.includes('cancel')||st.includes('reject')||st.includes('deny')||(!st.includes('complete')&&!st.includes('realized'))))continue;const ru=val(r,cu),rn=val(r,cc);if(uid){if(ru!==uid&&key(rn)!==key(company))continue}else if(key(rn)!==key(company))continue;const loggedUid=val(r,auditorUidCol),rawOwner=val(r,ca),resolvedOwner=rawOwner?rotationResolveAuditor(audMap,rawOwner):'';if(loggedUid&&!audMap.byUid.has(loggedUid))throw Error('ROTATION_UNKNOWN_AUDITOR_UID');if(loggedUid&&resolvedOwner!==loggedUid&&audMap.identityIndex&&rawOwner)throw Error('ROTATION_AUDITOR_UID_EMAIL_CONFLICT');if(loggedUid&&audMap.byEmail.has(val(r,ca).toLowerCase())&&resolvedOwner!==loggedUid)throw Error('ROTATION_AUDITOR_UID_EMAIL_CONFLICT');if(audMap.identityIndex&&!loggedUid&&!resolvedOwner)throw Error('ROTATION_HISTORICAL_AUDITOR_IDENTITY_MISSING');const owner=loggedUid||resolvedOwner,yr=parseInt(val(r,cy),10)||rotationYear(r[cd]);if(!owner||!yr)continue;let scopes=[];if(scopeCols.length===1&&scopeCols[0].single)scopes=val(r,scopeCols[0].i).split(',').map(x=>rotationCanonical(meta,x)).filter(Boolean);else scopes=scopeCols.filter(x=>yes(r[x.i])).map(x=>x.scope);for(const sc of scopes){if(!required.includes(sc))continue;(ownersByScope[sc]??={});(ownersByScope[sc][yr]??={})[owner]=true}}}
+  const meta=rotationAliasMeta(scv),catalog=scopeCatalog(scv),required=[...new Set((scopeCodesOverride||scopesForAudit(f,catalog)).map(x=>rotationCanonical(meta,x)).filter(Boolean))],uid=val(f.row,col(f.h,['Company_UID','Company UID','CompanyUid'])),company=val(f.row,col(f.h,['Company'])),yearRaw=val(f.row,col(f.h,['Year','YEAR'])),currentYear=parseInt(yearRaw,10)||new Date().getFullYear(),audMap=rotationAuditorMap(aud,identityVersions),target=targetUid||rotationResolveAuditor(audMap,auditorEmail),targetAud=audMap.byUid.get(target)||audMap.byEmail.get(clean(auditorEmail).toLowerCase())||audMap.byName.get(clean(auditorEmail).toLowerCase())||{email:clean(auditorEmail).toLowerCase(),name:clean(auditorEmail)},ownersByScope={};
+  if(targetUid&&(!uid||!audMap.byUid.has(targetUid)))throw Error('ROTATION_FIRESTORE_IDENTITY_UNVERIFIED');
+  if(log.length){const h=log[0],cu=col(h,['Company_UID','Company UID','CompanyUID','COMPANY_UID']),cc=col(h,['Company','Customer','Bedrijf','COMPANY']),ca=col(h,['Auditor','AUDITOR','Auditor email','AuditorEmail','Auditor_Email','E-mail','Email']),cy=col(h,['Year','YEAR']),cd=col(h,['Date','Audit date','Audit_Date','Completed date','Completion date','Execution date','Executed on']),cs=col(h,['Status','STATUS']),auditorUidCol=col(h,['Auditor_UID','Auditor UID']),scopeCols=rotationScopeCols(h,meta);for(const r of log.slice(1)){const st=val(r,cs).toLowerCase();if(st&&(st.includes('cancel')||st.includes('reject')||st.includes('deny')||(!st.includes('complete')&&!st.includes('realized'))))continue;const ru=val(r,cu),rn=val(r,cc);if(targetUid){if(ru!==uid)continue}else if(uid){if(ru!==uid&&key(rn)!==key(company))continue}else if(key(rn)!==key(company))continue;const loggedUid=val(r,auditorUidCol),rawOwner=val(r,ca),resolvedOwner=rawOwner?rotationResolveAuditor(audMap,rawOwner):'';if(!targetUid&&loggedUid&&!audMap.byUid.has(loggedUid))throw Error('ROTATION_UNKNOWN_AUDITOR_UID');if(loggedUid&&resolvedOwner!==loggedUid&&audMap.identityIndex&&rawOwner)throw Error('ROTATION_AUDITOR_UID_EMAIL_CONFLICT');if(loggedUid&&audMap.byEmail.has(val(r,ca).toLowerCase())&&resolvedOwner!==loggedUid)throw Error('ROTATION_AUDITOR_UID_EMAIL_CONFLICT');if(audMap.identityIndex&&!loggedUid&&!resolvedOwner)throw Error('ROTATION_HISTORICAL_AUDITOR_IDENTITY_MISSING');const owner=loggedUid||resolvedOwner,yr=parseInt(val(r,cy),10)||rotationYear(r[cd]);if(!owner||!yr)continue;let scopes=[];if(scopeCols.length===1&&scopeCols[0].single)scopes=val(r,scopeCols[0].i).split(',').map(x=>rotationCanonical(meta,x)).filter(Boolean);else scopes=scopeCols.filter(x=>yes(r[x.i])).map(x=>x.scope);for(const sc of scopes){if(!required.includes(sc))continue;(ownersByScope[sc]??={});(ownersByScope[sc][yr]??={})[owner]=true}}}
   const rotationByScope={},performedByScope={};let performedCount=0,strictestMax=null,soft=false,near=false;for(const sc of required){const pc=rotationConsecutive(ownersByScope[sc]||{},target,currentYear),mx=meta.maxByScope.has(sc)?meta.maxByScope.get(sc):null,at=mx!=null&&mx>0&&pc>=mx,nr=mx!=null&&mx>0&&pc===mx-1;performedByScope[sc]=pc;performedCount=Math.max(performedCount,pc);if(mx!=null)strictestMax=strictestMax==null?mx:Math.min(strictestMax,mx);soft ||= at;near ||= nr;rotationByScope[sc]={performedCount:pc,maxAllowed:mx,atLimit:at,nearLimit:nr}}
-  return{success:true,auditId,auditor:{name:targetAud.name||target,email:targetAud.email||target,softBlockRotation:soft,nearRotationLimit:near,hardBlockQualification:false,ineligible:false,performedByScope,rotationByScope,performedCount,maxAllowed:strictestMax,eligibilityOwner:'CloudRun_DirectRotationRead_V211_HARD'},auditorEligibilityMeta:{requiredScopes:required,currentYear,rotationMode:'V211_HARD_ROTATION_MAX'},__serverMs:Date.now()-t,__rotationReadOwner:'CLOUD_RUN_DIRECT_SHEETS'};
+  return{success:true,auditId,auditor:{name:targetAud.name||target,email:targetAud.email||target,softBlockRotation:soft,nearRotationLimit:near,hardBlockQualification:false,ineligible:false,performedByScope,rotationByScope,performedCount,maxAllowed:strictestMax,eligibilityOwner:'CloudRun_DirectRotationRead_V211_HARD'},auditorEligibilityMeta:{requiredScopes:required,currentYear,rotationMode:'V211_HARD_ROTATION_MAX'},__serverMs:Date.now()-t,__rotationReadOwner:targetUid?'DEV_FIRESTORE':'CLOUD_RUN_DIRECT_SHEETS'};
 }
+setFirestoreToolkitRotationBuilder20(async(auditId,auditorUid)=>{
+  const read=firestoreToolkitBaseSource20();
+  if(!read)throw Error('ROTATION_FIRESTORE_SOURCE_UNAVAILABLE');
+  const [planning,auditors,scopes,,history]=await read();
+  return rotationReadFromLoaded(auditId,'',planning,auditors,scopes,history,null,null,auditorUid);
+});
 async function directRotationRead(auditId,auditorEmail,scopeCodesOverride=null){
   const versioned=process.env.AMS_AUDITOR_UID_ROTATION_READ_ENABLED==='true';
   const ranges=['Audit planning!A1:BW2000','Auditors!A1:AZ256','Config_Scopes!A1:Z128','Log realized audits!A1:AZ2048'];
@@ -1131,9 +1329,9 @@ async function directRotationRead(auditId,auditorEmail,scopeCodesOverride=null){
 function extAddMonths(iso,n){const raw=clean(iso);let m=raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);if(!m){const dmy=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);if(!dmy)return'';m=[raw,dmy[3],dmy[2],dmy[1]];}const yr=Number(m[1]),month=Number(m[2]),day=Number(m[3]),offset=Number(n||0);if(yr<1900||yr>9999||month<1||month>12||day<1||day>new Date(Date.UTC(yr,month,0)).getUTCDate()||!Number.isInteger(offset))return'';let t=yr*12+month-1+offset,y=Math.floor(t/12),mo=t-y*12+1,d=Math.min(day,new Date(Date.UTC(y,mo,0)).getUTCDate());if(y<1900||y>9999)return'';return String(y).padStart(4,'0')+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');}
 function extScopes(found,catalog){return(catalog||[]).filter(s=>[s.slotKey,s.scopeCode,s.displayName].some(a=>{const i=col(found.h,[a]);return i>=0&&yes(found.row[i]);}));}
 function extWindow(expiry,scopes){let from='',to='';for(const s of scopes){let x=extAddMonths(expiry,s.planningFrom),y=extAddMonths(expiry,s.planningTo);if(!x||!y)continue;if(x>y)[x,y]=[y,x];if(!from||x>from)from=x;if(!to||y<to)to=y;}if(!from||!to||from>to)throw new Error('EXTENSION_PLANNING_WINDOW_INVALID');return{from,to};}
-async function sheetsValuesBatchUpdateRaw(data){assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:data,projectionRanges:scopeExtensionProjectionWrites20.getStore()?.ranges||null,operation:'raw-projection'});const preview=lifecyclePreviewContext20.getStore();if(preview){preview.writes.push(...structuredClone(data));return {totalUpdatedCells:0,authorityPreflight:true};}const token=await accessToken(),u='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values:batchUpdate',r=await fetch(u,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({valueInputOption:'RAW',data})}),body=await r.json();if(!r.ok)throw new Error('SHEETS_BATCH_UPDATE_RAW_'+r.status);return body;}
+async function sheetsValuesBatchUpdateRaw(data){const preview=lifecyclePreviewContext20.getStore();if(preview){preview.writes.push(...structuredClone(data));return {totalUpdatedCells:0,authorityPreflight:true};}assertScopeExtensionLegacyWriteFenced20({authority:process.env.AMS_SCOPE_EXTENSION_AUTHORITY,writes:data,projectionRanges:scopeExtensionProjectionWrites20.getStore()?.ranges||null,operation:'raw-projection'});const token=await accessToken(),u='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'/values:batchUpdate',r=await fetch(u,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({valueInputOption:'RAW',data})}),body=await r.json();if(!r.ok)throw new Error('SHEETS_BATCH_UPDATE_RAW_'+r.status);return body;}
 
-async function saveScopeCosmetic20(body){
+async function saveScopeCosmetic20(body,{sheetsBatchGet:readScopes=sheetsBatchGet,commitReference}={}){
   const field=clean(body?.field),code=clean(body?.scopeCode),value=clean(body?.value);
   if(!['DisplayName','Color','TextColor','SortOrder'].includes(field)||!code)throw Error('FIELD_NOT_ALLOWED');
   if(field==='DisplayName'&&(!value||value.length>100))throw Error('INVALID_NAME');
@@ -1141,7 +1339,7 @@ async function saveScopeCosmetic20(body){
   if(field==='Color'||field==='TextColor'){
     const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4));
     const lum=h=>{const c=rgb(h);return c[0]*0.2126+c[1]*0.7152+c[2]*0.0722};
-    const values=await sheetsBatchGet(['Config_Scopes!A1:Z128']),rows=values[0]?.values||[],head=(rows[0]||[]).map(clean),ci=head.indexOf('ScopeCode'),colorI=head.indexOf('Color'),textI=head.indexOf('TextColor');
+    const values=await readScopes(['Config_Scopes!A1:Z128']),rows=values[0]?.values||[],head=(rows[0]||[]).map(clean),ci=head.indexOf('ScopeCode'),colorI=head.indexOf('Color'),textI=head.indexOf('TextColor');
     const matches=rows.slice(1).filter(r=>clean(r[ci])===code);
     if(matches.length!==1||colorI<0||textI<0)throw Error('COLOR_SCHEMA_INVALID');
     const row=matches[0],background=field==='Color'?value:clean(row[colorI]),foreground=field==='TextColor'?value:clean(row[textI]);
@@ -1151,7 +1349,7 @@ async function saveScopeCosmetic20(body){
     }
   }
   if(field==='SortOrder'&&(!/^[0-9]{1,4}$/.test(value)||Number(value)>9999))throw Error('INVALID_SORT_ORDER');
-  const vr=await sheetsBatchGet(['Config_Scopes!A1:Z128']),rows=vr[0]?.values||[],head=(rows[0]||[]).map(clean),ci=head.indexOf('ScopeCode'),fi=head.indexOf(field);
+  const vr=await readScopes(['Config_Scopes!A1:Z128']),rows=vr[0]?.values||[],head=(rows[0]||[]).map(clean),ci=head.indexOf('ScopeCode'),fi=head.indexOf(field);
   if(ci<0||fi<0)throw Error('SCOPE_SCHEMA_MISSING');
   const matches=rows.map((r,i)=>({r,i})).filter(x=>x.i>0&&clean(x.r[ci])===code);
   if(matches.length!==1)throw Error('SCOPE_IDENTITY_AMBIGUOUS');
@@ -1159,6 +1357,10 @@ async function saveScopeCosmetic20(body){
   if(old!==String(body.expected??''))throw Error('STALE_SCOPE_VALUE');
   if(field==='DisplayName'&&rows.some((r,i)=>i>0&&i!==item.i&&clean(r[fi]).toLowerCase()===value.toLowerCase()))throw Error('DUPLICATE_SCOPE_NAME');
   if(old===value)return{ok:true,unchanged:true};
+  if(commitReference){
+   await commitReference({action:'SCOPE_COSMETIC_CHANGE',scopeCode:code,updates:{[field]:field==='SortOrder'?Number(value):value}});
+   return{ok:true,scopeCode:code,field,value,previous:old};
+  }
   const letter=String.fromCharCode(65+fi);
   await sheetsValuesBatchUpdateRaw([{range:'Config_Scopes!'+letter+(item.i+1),values:[[field==='SortOrder'?Number(value):value]]}]);
   return{ok:true,scopeCode:code,field,value,previous:old};
@@ -1347,6 +1549,7 @@ async function lifecycleAuthorityPreflight20(identity,body,action,writer){
     sourceRevision:directRowRevision(h,row)},
    projectionWrites:capture.writes,projectionPreconditions:preconditions,appendIntents:capture.appends,
    realizedAudit:capture.realizedAudit||null,
+   ...(capture.modelCLifecycle?{modelCLifecycle:capture.modelCLifecycle}:{}),
    projectionEnsureRows:capture.ensureRows,
    removedSourceRows:capture.deletes,
    successorSnapshots:capture.writes.filter(w=>/^Audit planning!A(\d+):/.test(w.range)&&Number(/^Audit planning!A(\d+):/.exec(w.range)[1])>planning.length).map(w=>{
@@ -1360,6 +1563,8 @@ async function lifecycleAuthorityPreflight20(identity,body,action,writer){
 async function canonicalManagerAction(identity,body){
   const auditId=clean(body?.auditId),managerAction=clean(body?.action).toLowerCase();
   if(!auditId||!['approve','accept','cancel','reject','complete'].includes(managerAction))throw new Error('INVALID_MANAGER_ACTION_REQUEST');
+  if(process.env.AMS_RUNTIME_ENV==='PROD'&&['approve','cancel'].includes(managerAction))
+    throw new Error('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED');
   const options=body?.options&&typeof body.options==='object'?body.options:{};
   if((managerAction==='cancel'||managerAction==='reject')&&!clean(options.reason||options.comment))throw new Error('ACTION_REASON_REQUIRED');
   const canonicalResult=await managerCanonicalWriteBridge20({enabled:process.env.AMS_AUDITOR_DIRECT_ACCEPT_ENABLED!=='true'&&process.env.AMS_MANAGER_CANONICAL_GAS_WRITE_ENABLED==='true'&&['approve','cancel','reject'].includes(managerAction),mode:process.env.AMS_RUNTIME_ENV||'',gasWriteUrl:GAS_WRITE_URL,bridgeKey:WRITE_KEY,auditId,action:managerAction,actorEmail:clean(identity.email).toLowerCase(),options});
@@ -1442,10 +1647,14 @@ function directResolveAuditorEmail(audValues,assigned){
   }
   return'';
 }
-function directAuditorDisplayName(audValues,raw){
-  const v=clean(raw);if(!v)return'';
+function directAuditorDisplayName(audValues,raw,auditorUid){
+  const v=clean(raw),uid=clean(auditorUid);
   if(!audValues?.length)return v;
   const h=audValues[0],ce=col(h,['Email','E-mail','Auditor Email','Auditor email']),cn=col(h,['Name','Auditor','Auditor Name','Display name']);
+  const uidColumn=col(h,['Auditor_UID','Auditor UID','Assigned_Auditor_UID']);
+  const uidMatches=uid&&uidColumn>=0?audValues.slice(1).filter(row=>val(row,uidColumn)===uid):[];
+  if(uidMatches.length===1&&val(uidMatches[0],cn))return val(uidMatches[0],cn);
+  if(!v)return '';
   const target=v.toLowerCase();
   for(const r of audValues.slice(1)){
     const em=ce>=0?val(r,ce).toLowerCase():'',name=cn>=0?val(r,cn):'';
@@ -1477,20 +1686,6 @@ async function directManagerApprove(identity,body){
     const plannedDate=dateOnly(val(row,col(h,['Date - Planned','Date – Planned','Date planned','Date Planned'])));
     const planningBlocks=managerApprovalBlocks20(planningRaw);
     if(!plannedDate||!planningBlocks.length)throw Error('APPROVE_SAVED_PLANNING_REQUIRED');
-    const parsedPlanning=JSON.parse(planningRaw);
-    const savedHours=val(row,col(h,['Hours planned','Planned hours','Hours Planned']));
-    let plannedHours;
-    for(const value of [savedHours,parsedPlanning?.totalPlannedHours,parsedPlanning?.totalHours]){
-      if(value===undefined||value===null||value==='')continue;
-      if(!['number','string'].includes(typeof value)||clean(value)===''||!Number.isFinite(Number(value))||Number(value)<0)throw Error('APPROVE_PLANNED_HOURS_INVALID');
-      if(Number(value)>0){plannedHours=Number(value);break;}
-    }
-    if(plannedHours===undefined){
-      const blockHours=planningBlocks.map(b=>b.hours);
-      if(blockHours.some(v=>!['number','string'].includes(typeof v)||clean(v)===''||!Number.isFinite(Number(v))||Number(v)<0))throw Error('APPROVE_PLANNED_HOURS_INVALID');
-      plannedHours=blockHours.reduce((sum,v)=>sum+Number(v),0);
-    }
-    if(!Number.isFinite(plannedHours)||plannedHours<=0)throw Error('APPROVE_PLANNED_HOURS_INVALID');
     const company=val(row,col(h,['Company'])),companyUid=val(row,col(h,['Company_UID','Company UID','CompanyUid'])),now=isoLocalStamp(),minuteStamp=now.slice(0,16),actorEmail=clean(identity?.email).toLowerCase();
     const set=(names,value)=>{const i=col(h,names);if(i>=0)row[i]=value;};
     set(['Status'],'Accepted');
@@ -1500,6 +1695,8 @@ async function directManagerApprove(identity,body){
     set(['Date accepted','Date - Accepted','Date Accepted'],now.slice(0,10));
     set(['Last decision timestamp'],now);
     set(['Manager comment (last)'],clean(options.reason||options.comment));
+
+    const writeStarted=Date.now();await sheetsValuesBatchUpdate([{range:'Audit planning!A'+found.sourceRow+':'+a1col(h.length)+found.sourceRow,values:[row]}]);const writeMs=Date.now()-writeStarted;
 
     const trailPayload={type:'LIFECYCLE_STATUS_CHANGED',auditId,company,companyUid,actorEmail,actorRole:'MANAGER',beforeStatus,afterStatus:'Accepted',reason:clean(options.reason||options.comment),source:'CLOUD_RUN_DIRECT_MANAGER_APPROVE',timestamp:now,action:'APPROVE',roadmapRule:'AUDITOR_SELF_PLAN_MANAGER_APPROVE_DIRECT_ACCEPTED'};
     const trailBody=JSON.stringify(trailPayload),trailHash=createHash('md5').update('LIFECYCLE_STATUS_CHANGED|'+auditId+'|'+now+'|Accepted').digest('hex');
@@ -1514,7 +1711,6 @@ async function directManagerApprove(identity,body){
       [minuteStamp,'PENDING','AUDIT_APPROVED',recipientEmail,auditId,company,'Audit approved – '+company+' – '+auditId,bodyText,0,'',notifyHash,'',JSON.stringify({payload:approvePayload})],
       [minuteStamp,'PENDING','ECAS_AUDIT_APPROVAL_DIGEST',actorEmail,auditId,company,'ECAS audit approval – '+company+' – '+auditId,bodyText,0,'',ecasHash,'',JSON.stringify({payload:ecasPayload})]
     ];
-    const writeStarted=Date.now();await sheetsValuesBatchUpdate([{range:'Audit planning!A'+found.sourceRow+':'+a1col(h.length)+found.sourceRow,values:[row]}]);const writeMs=Date.now()-writeStarted;
     let sideEffectQueue={success:true};const sideStarted=Date.now();try{await sheetsValuesAppend('Notification Queue!A:M',queueRows);}catch(e){sideEffectQueue={success:false,error:clean(e?.message||e)}}const sideEffectMs=Date.now()-sideStarted;
     return{success:true,auditId,action:'APPROVE',beforeStatus,newStatus:'Accepted',afterStatus:'ACCEPTED',afterStatusDisplay:'Accepted',assignedTo:assigned,sourceRevision:directRowRevision(h,row),directCommit:true,owner:'CLOUD_RUN_DIRECT_MANAGER_APPROVE',readMs,writeMs,sideEffectMs,sideEffectQueue,totalMs:Date.now()-started};
   });
@@ -1782,7 +1978,9 @@ async function directComplete(identity,body,actorRole){
   if(process.env.AMS_RUNTIME_ENV==='PROD')throw new Error('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED');
   const uidCompleteAuthEnabled=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_AUDITOR_UID_AUTHORIZATION_ENABLED==='true';
   const newObligationSnapshotEnabled=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_DEV_MODEL_C_NEW_HOURS_SNAPSHOT_ENABLED==='true';
-  if(process.env.AMS_SCOPE_EXTENSION_AUTHORITY==='FIRESTORE')throw new Error('LEGACY_OBLIGATION_LIFECYCLE_WRITER_FENCED');
+  if(process.env.AMS_SCOPE_EXTENSION_AUTHORITY==='FIRESTORE'&&
+     !(process.env.AMS_DEV_MODEL_C_LIFECYCLE_WRITE_ENABLED==='true'&&lifecyclePreviewContext20.getStore()))
+   throw new Error('LEGACY_OBLIGATION_LIFECYCLE_WRITER_FENCED');
   actorRole=clean(actorRole).toUpperCase();
   if(actorRole!=='MANAGER'&&actorRole!=='AUDITOR')throw new Error('COMPLETE_ACTOR_ROLE_INVALID');
   const started=Date.now(),auditId=clean(body?.auditId),options=body?.options&&typeof body.options==='object'?body.options:{},hoursDedicated=Number(options.hoursDedicated),expectedRevision=clean(options.expectedRevision||body?.expectedRevision);
@@ -2005,6 +2203,10 @@ async function directComplete(identity,body,actorRole){
       };
     }
     const logRow=directCompletedLogRow(logH,found,hoursDedicated,managerEmailForLog,now,completedFormalHours,completedAuditorUid);
+    const modelCPreview=lifecyclePreviewContext20.getStore();
+    if(modelCPreview&&process.env.AMS_DEV_MODEL_C_LIFECYCLE_WRITE_ENABLED==='true')
+      modelCPreview.modelCLifecycle=modelCLifecycleEvidence20({companyUid,obligationHeaders:oh,
+        closedRows:obligationWrites.map(item=>item.values[0]),newRows:newObRows,linkHeaders:lh,newLinks:newLinkRows});
     const writeStarted=Date.now(),allWrites=[...(typeof legacyCompanyScopeWrites==='undefined'?[]:legacyCompanyScopeWrites),...obligationWrites,...linkWrites,...availabilityWrites];
     if(!existingLogRow)allWrites.push({range:'Log realized audits!A'+(log.length+1)+':'+a1col(logH.length)+(log.length+1),values:[logRow]});
     for(let i=0;i<newPlanningRows.length;i++)allWrites.push({range:'Audit planning!A'+(ap.length+i+1)+':'+a1col(apH.length)+(ap.length+i+1),values:[newPlanningRows[i]]});
@@ -2156,7 +2358,9 @@ async function directManagerCancel(identity,body,auditorMode=false){
 
 async function directManagerReject(identity,body){
   if(process.env.AMS_RUNTIME_ENV==='PROD')throw new Error('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED');
-  if(process.env.AMS_SCOPE_EXTENSION_AUTHORITY==='FIRESTORE')throw new Error('LEGACY_OBLIGATION_LIFECYCLE_WRITER_FENCED');
+  if(process.env.AMS_SCOPE_EXTENSION_AUTHORITY==='FIRESTORE'&&
+     !(process.env.AMS_DEV_MODEL_C_LIFECYCLE_WRITE_ENABLED==='true'&&lifecyclePreviewContext20.getStore()))
+   throw new Error('LEGACY_OBLIGATION_LIFECYCLE_WRITER_FENCED');
   const started=Date.now(),auditId=clean(body?.auditId),options=body?.options&&typeof body.options==='object'?body.options:{},reason=clean(options.reason||options.comment),expectedRevision=clean(options.expectedRevision||body?.expectedRevision);
   if(!auditId)throw new Error('AUDIT_ID_REQUIRED');
   if(!reason)throw new Error('ACTION_REASON_REQUIRED');
@@ -2273,6 +2477,10 @@ async function directManagerReject(identity,body){
     }
     const archiveMs=Date.now()-archiveStarted;
 
+    const modelCPreview=lifecyclePreviewContext20.getStore();
+    if(modelCPreview&&process.env.AMS_DEV_MODEL_C_LIFECYCLE_WRITE_ENABLED==='true')
+      modelCPreview.modelCLifecycle=modelCLifecycleEvidence20({companyUid,obligationHeaders:oh,
+        closedRows:obligationWrites.map(item=>item.values[0]),linkHeaders:lh});
     const writeData=[...obligationWrites,...linkWrites,...companyScopeWrites,...availabilityWrites];if(companyWrite)writeData.push(companyWrite);
     const writeStarted=Date.now();if(writeData.length)await sheetsValuesBatchUpdate(writeData);const writeMs=Date.now()-writeStarted;
 
@@ -2315,13 +2523,21 @@ async function visitCompositionPlan(targetAuditId,memberAuditIds,obValues,linkVa
   const members=new Set((memberAuditIds||[]).map(clean).filter(Boolean)),out={targetAuditId:clean(targetAuditId),moves:[],sourceAuditIds:[],obligationIds:[]};if(!out.targetAuditId||!members.size)return out;if(!obValues?.length||!linkValues?.length)return out;const oh=obValues[0],oi=col(oh,['Obligation_ID','Obligation ID']),ou=col(oh,['Company_UID','Company UID']),os=col(oh,['Obligation_State','Obligation State']),obById=new Map();for(const r of obValues.slice(1)){const id=val(r,oi);if(id)obById.set(id,r);}const lh=linkValues[0],la=col(lh,['Audit_ID','Audit ID']),lo=col(lh,['Obligation_ID','Obligation ID']),ls=col(lh,['Link_State','Link State']),activeByOb=new Map();for(let i=1;i<linkValues.length;i++){const r=linkValues[i],obId=val(r,lo);if(val(r,ls).toUpperCase()!=='ACTIVE'||!obId)continue;if(activeByOb.has(obId))throw new Error('VISIT_OBLIGATION_MULTIPLE_ACTIVE_LINKS');activeByOb.set(obId,{row:r,rowIndex:i+1,auditId:val(r,la),obligationId:obId});}let companyUid='';for(const x of activeByOb.values()){if(!members.has(x.auditId))continue;const ob=obById.get(x.obligationId);if(!ob||['COMPLETED','CANCELLED','REJECTED'].includes(val(ob,os).toUpperCase()))continue;const uid=val(ob,ou);if(companyUid&&uid&&uid!==companyUid)throw new Error('VISIT_COMPOSITION_COMPANY_MISMATCH');if(uid)companyUid=uid;out.obligationIds.push(x.obligationId);if(x.auditId!==out.targetAuditId)out.moves.push({sourceAuditId:x.auditId,obligationId:x.obligationId,oldLinkRow:x.rowIndex});}out.sourceAuditIds=[...new Set(out.moves.map(x=>x.sourceAuditId))];for(const sourceAuditId of out.sourceAuditIds){const active=[...activeByOb.values()].filter(x=>x.auditId===sourceAuditId&&!['COMPLETED','CANCELLED','REJECTED'].includes(val(obById.get(x.obligationId)||[],os).toUpperCase())),moving=new Set(out.moves.filter(x=>x.sourceAuditId===sourceAuditId).map(x=>x.obligationId));if(active.some(x=>!moving.has(x.obligationId)))throw new Error('VISIT_COMPOSITION_SOURCE_VISIT_NOT_EMPTY');}if(!out.obligationIds.length)throw new Error('VISIT_COMPOSITION_NO_ACTIVE_OBLIGATIONS');return out;
 }
 
-function directPlanningCommit(identity,body){
-  if(process.env.AMS_RUNTIME_ENV==='PROD')throw new Error('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED');
+function directPlanningCommit(identity,body,{nativeSingle=false,groupedNativeSource=null,readjust=false,transferFromUid}={}){
+  const prodNative=prodFirestoreOnly20()&&nativeSingle;
+  if(process.env.AMS_RUNTIME_ENV==='PROD'&&!prodNative)throw new Error('PROD_LIFECYCLE_CANONICAL_WRITER_REQUIRED');
   const actorRole=clean(identity?.role).toUpperCase(),actorEmail=clean(identity?.email).toLowerCase(),started=Date.now(),auditId=clean(body?.auditId),auditorEmail=clean(body?.auditorEmail).toLowerCase(),auditorName=clean(body?.auditorName),sourceRevision=clean(body?.sourceRevision);
-  const authorityPreflight=process.env.AMS_RUNTIME_ENV==='DEV'&&(process.env.AMS_DEV_FIRESTORE_PLANNING_AUTHORITY_ENABLED==='true'||process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true')&&body?.authorityPreflight===true;
+  const authorityPreflight=(prodNative||process.env.AMS_RUNTIME_ENV==='DEV'&&(process.env.AMS_DEV_FIRESTORE_PLANNING_AUTHORITY_ENABLED==='true'||process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true'))&&body?.authorityPreflight===true;
   const compositionMode=clean(body?.composition||'SINGLE').toUpperCase();
+  const nativeTogether=nativeSingle&&compositionMode==='TOGETHER'&&actorRole==='MANAGER';
+  if(readjust&&(!nativeSingle||!authorityPreflight||actorRole!=='MANAGER'||compositionMode!=='SINGLE'||!sourceRevision))
+   throw Error('READJUST_PREFLIGHT_NOT_AUTHORIZED');
+  if(nativeSingle&&(!authorityPreflight||(compositionMode!=='SINGLE'&&!nativeTogether)))
+   throw Error('MODEL_C_NATIVE_PLAN_REQUIREMENTS_UNVERIFIED');
+  const firestoreAvailability=authorityPreflight&&(actorRole==='MANAGER'||nativeSingle)&&(compositionMode==='SINGLE'||nativeTogether)&&(prodNative||process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true');
   if(compositionMode==='SEPARATELY')throw Error('VISIT_COMPOSITION_SPLIT_ATOMIC_ROUTE_REQUIRED');
-  if(compositionMode==='TOGETHER'&&(!authorityPreflight||actorRole!=='MANAGER'||process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED!=='true'))
+  if(compositionMode==='TOGETHER'&&(!authorityPreflight||actorRole!=='MANAGER'||
+    (!prodNative&&process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED!=='true')))
    throw Error('VISIT_COMPOSITION_TOGETHER_ATOMIC_AUTHORITY_REQUIRED');
   if(!['SINGLE','TOGETHER'].includes(compositionMode))throw Error('VISIT_COMPOSITION_MODE_INVALID');
   if(actorRole!=='MANAGER'&&actorRole!=='AUDITOR')throw new Error('PLANNING_ACTOR_ROLE_INVALID');
@@ -2330,8 +2546,29 @@ function directPlanningCommit(identity,body){
   const requested=directPlanNormBlocks(body?.blocks);if(!requested.length)throw new Error('PLANNING_REQUIRED_FIELDS_MISSING');if(new Set(requested.map(b=>b.date)).size>5)throw new Error('PLANNING_MAX_5_DAYS');for(let i=0;i<requested.length;i++)for(let j=i+1;j<requested.length;j++)if(requested[i].date===requested[j].date&&overlaps(requested[i],requested[j]))throw new Error('PLANNING_BLOCKS_OVERLAP');
   return withDirectPlanLock(auditId,async()=>{
     const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled();
-    const readStarted=Date.now(),vr=await sheetsBatchGet(['Audit planning!A1:BW2000',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:Z256','Auditor Availability!A:P',conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256','Config_Scopes!A1:Z128','Companies!A1:AJ686','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048']),readMs=Date.now()-readStarted;
-    if(conceptReservationsFirestoreEnabled)vr[3]={values:[]};
+    const readStarted=Date.now(),readNativeBase=firestoreAvailability?firestoreToolkitBaseSource20():null;
+    let vr,native;
+    if(nativeSingle){
+      native=groupedNativeSource??await nativeSinglePlanSource20({auditId,readjust});
+      const {planning,auditors,scopes,companies,history,obligations,links}=native;
+      vr=[{values:planning},{values:auditors},{values:[]},{values:[]},{values:scopes},{values:companies},
+       {values:obligations},{values:links},{values:history}];
+    }else if(firestoreAvailability){
+      if(!readNativeBase)throw Error('PLANNING_FIRESTORE_BASE_UNAVAILABLE');
+      const ranges=['Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000'];
+      if(!conceptReservationsFirestoreEnabled)ranges.push('Concept Reservations!A1:P256');
+      const [[planning,auditors,scopes,companies,history],[obligations,links,reservations]]=await Promise.all([
+        readNativeBase(),sheetsBatchGet(ranges)
+      ]);
+      if((obligations?.values?.length??0)>=1000||(links?.values?.length??0)>=1000)
+        throw Error('PLANNING_MODEL_C_SOURCE_TRUNCATED');
+      vr=[{values:planning},{values:auditors},{values:[]},reservations??{values:[]},{values:scopes},
+        {values:companies},obligations,links,{values:history}];
+    }else{
+      vr=await sheetsBatchGet(['Audit planning!A1:BW2000',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:Z256','Auditor Availability!A:P',conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256','Config_Scopes!A1:Z128','Companies!A1:AJ686','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048']);
+      if(conceptReservationsFirestoreEnabled)vr[3]={values:[]};
+    }
+    const readMs=Date.now()-readStarted;
     const releaseFirestoreReservation=async()=>{
       if(!conceptReservationsFirestoreEnabled)return {success:true,repairRequired:false,reason:'CUTOVER_DISABLED'};
       try{
@@ -2343,39 +2580,79 @@ function directPlanningCommit(identity,body){
         return {success:false,repairRequired:true,reason:'CONCEPT_RESERVATION_RELEASE_FAILED'};
       }
     };
-    const ap=vr[0]?.values||[];if(!ap.length||ap.length>=2000)throw Error('CANONICAL_PLANNING_INCOMPLETE');const found=findAudit(ap,auditId);if(!found)throw new Error('AUDIT_NOT_FOUND');
+    const ap=vr[0]?.values||[];if(!ap.length||(!readNativeBase&&ap.length>=2000))throw Error('CANONICAL_PLANNING_INCOMPLETE');const found=findAudit(ap,auditId);if(!found)throw new Error('AUDIT_NOT_FOUND');
     const priorComposition=clean(found.row[col(found.h,['Planning JSON','PlanningJSON','Planning'])]);
     if(priorComposition){
       let parsed=null;try{parsed=JSON.parse(priorComposition);}catch{}
-      if(parsed?.partialScopePlanning===true)
+      if(parsed?.partialScopePlanning===true&&!(nativeSingle&&authorityPreflight&&(groupedNativeSource||nativeTogether)))
         throw Error('PARTIAL_COMPOSITION_CANONICAL_ATOMIC_ROUTE_REQUIRED');
     }
     const catalog=scopeCatalog(vr[4]?.values||[]),audit=project(found,catalog,vr[1]?.values||[]),companyCtx=companyPlanningContext(vr[5]?.values||[],audit.companyUid,audit.company),allowedExecLocs=new Set((companyCtx.locations||[]).map(x=>clean(x.code||x.name)).filter(Boolean));if(requested.some(b=>b.executionType==='ONSITE'&&!allowedExecLocs.has(clean(b.execLoc))))throw new Error('PLANNING_EXECUTION_LOCATION_INVALID');
     const currentStatus=clean(audit.status).toUpperCase().replace(/[\s-]+/g,'_'),currentPlanning=blocks(found.row[col(found.h,['Planning JSON','PlanningJSON','Planning'])]),sameBlocks=currentPlanning.length===requested.length&&currentPlanning.every((b,i)=>dateOnly(b?.date)===requested[i].date&&clean(b?.start)===requested[i].start&&clean(b?.end)===requested[i].end&&clean(b?.executionType||b?.workType||'ONSITE').toUpperCase()===requested[i].executionType&&clean(b?.execLoc||b?.executionLocation||b?.location||'HQ')===clean(requested[i].execLoc||'HQ')&&clean(b?.slotComment||b?.comment)===clean(requested[i].slotComment)),currentAssigned=clean(found.row[col(found.h,['Assigned to','Assigned To','Assigned auditor','Assigned Auditor','Assigned'])]).toLowerCase();
-    if(actorRole==='AUDITOR'){const assignedCanonical=directResolveAuditorEmail(vr[1]?.values||[],audit.assignedTo),preassignedCanonical=directResolveAuditorEmail(vr[1]?.values||[],audit.preassignedAuditor),owned=(assignedCanonical&&assignedCanonical===actorEmail)||(preassignedCanonical&&preassignedCanonical===actorEmail),freeSelfPlan=currentStatus==='PENDING_PLANNING'&&!assignedCanonical&&!preassignedCanonical;if(!audit.allowSelfPlanning||(!owned&&!freeSelfPlan))throw new Error('AUDITOR_SELF_PLANNING_NOT_AUTHORIZED');}
+    if(actorRole==='AUDITOR'){const assignedCanonical=directResolveAuditorEmail(vr[1]?.values||[],audit.assignedTo),preassignedCanonical=directResolveAuditorEmail(vr[1]?.values||[],audit.preassignedAuditor),actorUid=nativeSingle?currentAuditorUid20(vr[1]?.values||[],actorEmail,{required:true}):'',assignedUid=nativeSingle?assignedUid20(found.h,found.row,{required:true,assignedEmail:assignedCanonical}):'',preassignedUid=nativeSingle?(native.preassignment?.auditorUid??planningPreassignedAuditorUid20(found.h,found.row,vr[1]?.values||[],preassignedCanonical)):'',owned=nativeSingle?(!!actorUid&&(actorUid===assignedUid||actorUid===preassignedUid)):(assignedCanonical&&assignedCanonical===actorEmail)||(preassignedCanonical&&preassignedCanonical===actorEmail),freeSelfPlan=currentStatus==='PENDING_PLANNING'&&!assignedCanonical&&!(nativeSingle&&native.preassignment?preassignedUid:preassignedCanonical)&&!assignedUid&&!preassignedUid;if(!audit.allowSelfPlanning||(!owned&&!freeSelfPlan))throw new Error('AUDITOR_SELF_PLANNING_NOT_AUTHORIZED');}
     if(!authorityPreflight&&((actorRole==='MANAGER'&&currentStatus==='APPROVED')||(actorRole==='AUDITOR'&&currentStatus==='PENDING_APPROVAL'))&&currentAssigned===auditorEmail&&sameBlocks){
       const conceptReservationRelease=await releaseFirestoreReservation();
       return{success:true,idempotent:true,auditId,newStatus:actorRole==='MANAGER'?'Approved':'Pending Approval',assignedTo:auditorEmail,planningJson:clean(found.row[col(found.h,['Planning JSON','PlanningJSON','Planning'])]),totalMs:Date.now()-started,readMs,writeMs:0,sideEffectMs:0,sideEffectQueue:{success:true,skipped:true,reason:'IDEMPOTENT_REPLAY'},conceptReservationRelease,owner:actorRole==='MANAGER'?'CLOUD_RUN_DIRECT_SHEETS_MANAGER_PLAN':'CLOUD_RUN_DIRECT_SHEETS_AUDITOR_SELF_PLAN'};
     }
     if(sourceRevision&&sourceRevision!==clean(audit.sourceRevision))throw new Error('PLANNING_SOURCE_REVISION_CONFLICT');
-    if(currentStatus!=='PENDING_PLANNING')throw new Error('STATUS_TRANSITION_BLOCKED');
+    if(readjust){
+      if(!['PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(currentStatus)||
+         assignedUid20(found.h,found.row,{required:true,assignedEmail:currentAssigned})!==clean(transferFromUid??body.auditorUid))
+        throw Error('READJUST_BOOKING_CHANGED');
+    }else if(currentStatus!=='PENDING_PLANNING')throw new Error('STATUS_TRANSITION_BLOCKED');
     // Model C scope membership and windows must be validated before
     // qualification checks; legacy audit scopes are not authoritative.
     const together=compositionMode==='TOGETHER'?validateTogetherCompositionPreflight20({
       auditId,companyUid:audit.companyUid,obligations:vr[6]?.values||[],
       links:vr[7]?.values||[],blocks:requested,allocations:body?.scopeAllocations,
       scopeCatalog:catalog,
+      visitDates:native?.combinedVisitBlocks?.map(block=>block.date),
       formalTargetMinutes:requested.reduce((minutes,block)=>minutes+Math.round(block.hours*60),0)
     }):null;
-    const requireCanonicalQualifications=compositionMode==='TOGETHER'||scope20CanonicalQualificationReadEnabled();
-    const qualificationRelations=requireCanonicalQualifications
+    const visitValidationBlocks=native?.combinedVisitBlocks??requested;
+    if(nativeSingle){
+      if(audit.companyUid!==native.modelCPlan.companyUid)throw Error('MODEL_C_NATIVE_PLAN_COMPANY_MISMATCH');
+      if(readjust){
+        const canonicalScope=scope=>catalog.find(entry=>[entry.scopeCode,entry.displayName,entry.slotKey].some(name=>key(name)===key(scope)))?.scopeCode;
+        const rowScopes=audit.scopes.map(canonicalScope),obligationScopes=native.obligations.slice(1).map(row=>canonicalScope(row[1]));
+        if(rowScopes.some(scope=>!scope)||obligationScopes.some(scope=>!scope)||
+           JSON.stringify([...new Set(rowScopes)].sort())!==JSON.stringify([...new Set(obligationScopes)].sort()))
+          throw Error('READJUST_SCOPE_MEMBERSHIP_UNVERIFIED');
+        audit.scopes=[...new Set(obligationScopes)];
+      }
+      audit.formalHours=native.modelCPlan.formalHours;
+      audit.requiredHours=native.modelCPlan.formalHours;
+      const preservesBookedDates=readjust&&!transferFromUid&&currentPlanning.length===requested.length&&
+       currentPlanning.every((block,index)=>dateOnly(block.date)===requested[index].date);
+      if(native.criticalPeriods&&!preservesBookedDates){
+       const dates=visitValidationBlocks.map(block=>block.date).sort();
+       const visitScopeCodes=together?together.scopeAllocation.obligations.map(item=>item.scopeCode):audit.scopes;
+       await native.criticalPeriods({companyUid:audit.companyUid,dates,scopes:[...new Set(visitScopeCodes)]
+        .map(scopeCode=>({scopeCode,window:{from:dates[0],through:dates.at(-1)}}))});
+      }
+      if(native.validateAddOnVisit)await native.validateAddOnVisit({
+       companyUid:audit.companyUid,
+       visitScopeCodes:together?[...new Set(together.scopeAllocation.obligations.map(item=>item.scopeCode))]:audit.scopes,
+       blocks:visitValidationBlocks.map(block=>({date:block.date,
+        locationUid:companyCtx.locations.find(location=>clean(location.code||location.name)===clean(block.execLoc))?.code}))
+      });
+    }
+    const requireCanonicalQualifications=nativeSingle||compositionMode==='TOGETHER'||scope20CanonicalQualificationReadEnabled();
+    const qualificationRelations=nativeSingle?native.qualificationRelations:requireCanonicalQualifications
       ?firestoreQualificationRead
        ?await scope20QualificationRelations20(vr[1]?.values||[])
        :(await sheetsBatchGet(['Auditor_Scope_Qualifications!A1:C5000']))[0]?.values
       :undefined;
     if(requireCanonicalQualifications&&(!Array.isArray(qualificationRelations)||!qualificationRelations.length))throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
-    const assignmentHard=v211AssignmentHardCheck({auditorEmail,auditorValues:vr[1]?.values||[],catalog,scopeCodes:together?together.scopeAllocation.obligations.map(x=>x.scopeCode):audit.scopes||[],companyValues:vr[5]?.values||[],companyUid:audit.companyUid,companyName:audit.company,logValues:vr[8]?.values||[],requestedDates:requested.map(b=>b.date),qualificationRelations,requireCanonicalQualifications});if(!assignmentHard.ok)throw new Error(assignmentHard.reasons[0]);
-    if(process.env.AMS_ROTATION_20_DIRECT_WRITER_ENABLED==='true'){
+    const assignmentHard=v211AssignmentHardCheck({auditorEmail,auditorValues:vr[1]?.values||[],catalog,scopeCodes:together?together.scopeAllocation.obligations.map(x=>x.scopeCode):audit.scopes||[],companyValues:vr[5]?.values||[],companyUid:audit.companyUid,companyName:audit.company,logValues:vr[8]?.values||[],requestedDates:visitValidationBlocks.map(b=>b.date),qualificationRelations,requireCanonicalQualifications});if(!assignmentHard.ok)throw new Error(assignmentHard.reasons[0]);
+    if(readNativeBase){
+      const auditorUid=clean(body?.auditorUid);
+      if(!auditorUid||currentAuditorUid20(vr[1]?.values||[],auditorEmail,{required:true})!==auditorUid)
+        throw Error('PLANNING_AUDITOR_UID_UNRESOLVED');
+      const rotation=rotationReadFromLoaded(auditId,'',ap,vr[1]?.values||[],vr[4]?.values||[],vr[8]?.values||[],null,null,auditorUid);
+      const rotationHard=v211RotationHardCheck(rotation);
+      if(!rotationHard.ok)throw Error(rotationHard.reasons[0]);
+    }else if(process.env.AMS_ROTATION_20_DIRECT_WRITER_ENABLED==='true'){
       const rotationAuditors=vr[1]?.values||[],rotationUidCol=col(rotationAuditors[0]||[],['Auditor_UID','Auditor UID']),rotationEmailCol=col(rotationAuditors[0]||[],['Email','E-mail']);
       if(rotationUidCol<0||rotationEmailCol<0)throw Error('ROTATION_DIRECT_AUDITOR_DIRECTORY_SCHEMA_MISSING');
       const rotationCandidates=rotationAuditors.slice(1).filter(row=>val(row,rotationEmailCol).toLowerCase()===auditorEmail);
@@ -2386,18 +2663,21 @@ function directPlanningCommit(identity,body){
       const rotationCheck=await directRotationRead(auditId,auditorEmail,together?together.scopeAllocation.obligations.map(x=>x.scopeCode):null),rotationHard=v211RotationHardCheck(rotationCheck);if(!rotationHard.ok)throw new Error(rotationHard.reasons[0]);
     }
     const execution=executionConstraint(auditId,catalog,vr[6]?.values||[],vr[7]?.values||[]),from=together?'':dateOnly(audit.planningWindowFrom),to=together?'':dateOnly(audit.planningWindowTo);
-    if(execution.mustCompleteBy&&requested.some(b=>b.date>execution.mustCompleteBy)&&body?.executionExceptionApproved!==true)throw new Error('EXECUTION_DEADLINE_APPROVAL_REQUIRED');
-    if(requested.some(b=>(from&&b.date<from)||(to&&b.date>to)))throw new Error('PLANNING_WINDOW_BLOCKED');
+    if(execution.mustCompleteBy&&visitValidationBlocks.some(b=>b.date>execution.mustCompleteBy)&&body?.executionExceptionApproved!==true)throw new Error('EXECUTION_DEADLINE_APPROVAL_REQUIRED');
+    if(nativeSingle&&!together&&(!from||!to||from>to))throw new Error('PLANNING_WINDOW_REQUIRED');
+    if(visitValidationBlocks.some(b=>(from&&b.date<from)||(to&&b.date>to)))throw new Error('PLANNING_WINDOW_BLOCKED');
     const total=requested.reduce((s,b)=>s+b.hours,0),formalTarget=Math.round(Number(audit.formalHours||audit.requiredHours||0)*100)/100,totalMinutes=requested.reduce((s,b)=>s+Math.round(Number(b.hours||0)*60),0),formalTargetMinutes=compositionMode==='TOGETHER'?totalMinutes:Math.round(formalTarget*60),planningDeltaMinutes=totalMinutes-formalTargetMinutes,offsiteHours=Math.round(requested.filter(b=>b.executionType==='OFFSITE').reduce((s,b)=>s+b.hours,0)*100)/100,offsitePolicy=together?offsitePolicyForScopes(catalog,together.scopeAllocation.obligations.map(x=>x.scopeCode)):audit.offsitePolicy||offsitePolicyForScopes(catalog,audit.scopes||[]);if(planningDeltaMinutes < -15)throw new Error('PLANNED_HOURS_BELOW_FORMAL_HOURS');if(planningDeltaMinutes > 15)throw new Error('PLANNED_HOURS_ABOVE_FORMAL_HOURS');if(offsiteHours>0&&offsitePolicy.requiresScopeAllocation&&compositionMode!=='TOGETHER')throw new Error('OFFSITE_MULTI_SCOPE_ALLOCATION_REQUIRED');if(compositionMode!=='TOGETHER'&&offsiteHours-Number(offsitePolicy.maxOffsiteHours||0)>1e-9)throw new Error('OFFSITE_HOURS_ABOVE_SCOPE_MAX');const requestedVisitMembers=Array.isArray(body?.visitMembers)?body.visitMembers:[],requestedVisitAuditIds=[...new Set([auditId,...(Array.isArray(body?.visitAuditIds)?body.visitAuditIds:[]),...requestedVisitMembers.map(x=>x?.auditId)].map(clean).filter(Boolean))];if(requestedVisitAuditIds.some(x=>x!==auditId)){const companySet=ap.slice(1).map((row,i)=>({h:ap[0],row,sourceRow:i+2})).map(x=>project(x,catalog,vr[1]?.values||[])).filter(x=>x.companyUid===audit.companyUid),byId=new Map(companySet.map(x=>[x.auditId,x])),memberById=new Map(requestedVisitMembers.map(x=>[clean(x?.auditId),x]));for(const relatedId of requestedVisitAuditIds){if(relatedId===auditId)continue;const related=byId.get(relatedId);if(!related)throw new Error('VISIT_RELATED_AUDIT_NOT_FOUND');const member=memberById.get(relatedId);if(!member||!clean(member.sourceRevision))throw new Error('VISIT_RELATED_SOURCE_REVISION_REQUIRED');if(clean(member.sourceRevision)!==clean(related.sourceRevision))throw new Error('VISIT_RELATED_SOURCE_REVISION_CONFLICT');if(clean(related.status).toUpperCase().replace(/[\s-]+/g,'_')!=='PENDING_PLANNING')throw new Error('VISIT_RELATED_AUDIT_NOT_PENDING_PLANNING');const relatedExecution=executionConstraint(relatedId,catalog,vr[6]?.values||[],vr[7]?.values||[]),relatedFrom=dateOnly(related.planningWindowFrom),relatedTo=dateOnly(related.planningWindowTo);if(requested.some(b=>(relatedFrom&&b.date<relatedFrom)||(relatedTo&&b.date>relatedTo)))throw new Error('VISIT_RELATED_PLANNING_WINDOW_BLOCKED');if(relatedExecution.mustCompleteBy&&requested.some(b=>b.date>relatedExecution.mustCompleteBy)&&body?.executionExceptionApproved!==true)throw new Error('VISIT_RELATED_EXECUTION_DEADLINE_APPROVAL_REQUIRED');}if(requestedVisitAuditIds.length>1){const composition=visitCompositionPlan(auditId,requestedVisitAuditIds,vr[6]?.values||[],vr[7]?.values||[]);throw new Error('VISIT_COMBINED_COMMIT_NOT_YET_CANONICAL');}}
 
     // Auditor self-planning must not consume another audit's active provisional reservation.
     // Recheck inside the canonical planning lock, using the fresh reservation snapshot.
-    if(actorRole==='AUDITOR'){
+    if(actorRole==='AUDITOR'||nativeSingle){
       const auditStatusCol=col(ap[0]||[],['Status']);
       const auditIdCol=col(ap[0]||[],['Audit ID','Audit_ID','AuditId']);
-      if(conceptReservationsFirestoreEnabled){
+      if(nativeSingle||conceptReservationsFirestoreEnabled){
+        const reservationSource=nativeSingle?native.reservationStore:conceptReservationStore;
+        if(!reservationSource)throw Error('MODEL_C_NATIVE_PLAN_RESERVATION_SOURCE_REQUIRED');
         const auditorUid=currentAuditorUid20(vr[1]?.values||[],auditorEmail,{required:true}),dates=requested.map(block=>block.date).sort();
-        const reservations=await conceptReservationStore.list({from:dates[0],to:dates[dates.length-1],auditorUids:[auditorUid]});
+        const reservations=await reservationSource.list({from:dates[0],to:dates[dates.length-1],auditorUids:[auditorUid]});
         for(const reservation of reservations){
           if(clean(reservation.state).toUpperCase()!=='ACTIVE'||reservation.auditorUid!==auditorUid)continue;
           const reservedAuditId=clean(reservation.auditId);
@@ -2424,12 +2704,13 @@ function directPlanningCommit(identity,body){
         }
       }
     }
+    if(readjust)return {success:true,authorityPreflight:true};
     const av=vr[2]?.values||[],initialAvailabilityRowCount=av.length,ah=av[0]||[],cd=col(ah,['Date']),ce=col(ah,['Auditor_Email','Auditor Email','Email','E-mail']),ca=col(ah,['Available']),s1=col(ah,['First_Audit_Start_Time']),e1=col(ah,['First_Audit_End_Time']),id1=col(ah,['Audit_ID_1']),s2=col(ah,['Second_Audit_Start_Time']),e2=col(ah,['Second_Audit_End_Time']),id2=col(ah,['Audit_ID_2']),st1=col(ah,['Status_1']),st2=col(ah,['Status_2']),lu=col(ah,['Last_Updated']);
-    if([cd,ce,ca,s1,e1,id1,s2,e2,id2,st1,st2].some(x=>x<0))throw new Error('AVAILABILITY_SCHEMA_INVALID');
+    if(!firestoreAvailability&&[cd,ce,ca,s1,e1,id1,s2,e2,id2,st1,st2].some(x=>x<0))throw new Error('AVAILABILITY_SCHEMA_INVALID');
     const avRows=av.slice(1).map((row,i)=>({row:row.slice(),sheetRow:i+2,date:dateOnly(row[cd]),email:clean(row[ce]).toLowerCase()}));
     const touched=new Map();
     for(const x of avRows){let changed=false;if(clean(x.row[id1])===auditId){x.row[s1]='';x.row[e1]='';x.row[id1]='';x.row[st1]='';changed=true;}if(clean(x.row[id2])===auditId){x.row[s2]='';x.row[e2]='';x.row[id2]='';x.row[st2]='';changed=true;}if(changed){const has1=clean(x.row[id1]),has2=clean(x.row[id2]),soft=directSoftAvailabilityStatus(x.row[st1])||directSoftAvailabilityStatus(x.row[st2]);x.row[ca]=(has1||has2||soft)?'NO':'YES';if(lu>=0)x.row[lu]=isoLocalStamp();touched.set(x.sheetRow,x);}}
-    for(const b of requested){
+    for(const b of firestoreAvailability?[]:requested){
       let x=avRows.find(r=>r.email===auditorEmail&&r.date===b.date);if(!x){const width=ah.length,row=new Array(width).fill('');row[cd]=b.date;row[ce]=auditorEmail;row[ca]='YES';if(lu>=0)row[lu]=isoLocalStamp();x={row,sheetRow:av.length+1,date:b.date,email:auditorEmail,isNew:true};avRows.push(x);av.push(row);}
       const slots=[{s:s1,e:e1,id:id1,st:st1},{s:s2,e:e2,id:id2,st:st2}];
       for(const z of slots){const other=clean(x.row[z.id]);if(other&&other!==auditId&&overlaps(b,{start:clean(x.row[z.s]),end:clean(x.row[z.e])}))throw new Error('AVAILABILITY_COLLISION_'+b.date);}
@@ -2446,14 +2727,16 @@ function directPlanningCommit(identity,body){
     const afterStatus=actorRole==='MANAGER'?'Approved':'Pending Approval';set(['Assigned to'],auditorEmail);
     const uidColumn=col(h,['Auditor_UID','Auditor UID']);
     if(uidColumn<0)throw Error('PLANNING_AUDITOR_UID_COLUMN_MISSING');{const auditorRows=vr[1]?.values||[],ah=auditorRows[0]||[],ae=col(ah,['E-mail','Email']),au=col(ah,['Auditor_UID','Auditor UID']);if(ae<0||au<0)throw Error('PLANNING_AUDITOR_UID_SCHEMA_MISSING');const matching=auditorRows.slice(1).filter(x=>val(x,ae).toLowerCase()===auditorEmail);if(matching.length!==1||!val(matching[0],au))throw Error('PLANNING_AUDITOR_UID_UNRESOLVED');row[uidColumn]=val(matching[0],au);}
-set(['Date - Planned'],requested[0].date);if(actorRole==='MANAGER')set(['Date - Approved'],now.slice(0,10));set(['Status'],afterStatus);if(together){const formalColumn=col(h,['Total audit time in hours']);if(formalColumn<0)throw Error('VISIT_COMPOSITION_FORMAL_HOURS_COLUMN_MISSING');row[formalColumn]=formalHours;}set(['Hours planned','Planned hours','Hours Planned'],formalHours);set(['Planning JSON'],planningJson);if(actorRole==='MANAGER')set(['Last manager decision'],'PLAN');else set(['Last auditor decision','Auditor decision'],'PLAN');set(['Last decision timestamp'],now);set(['Status since'],now);
+set(['Date - Planned'],requested[0].date);if(actorRole==='MANAGER')set(['Date - Approved'],now.slice(0,10));set(['Status'],afterStatus);if(together){const formalColumn=col(h,['Total audit time in hours']);if(formalColumn<0)throw Error('VISIT_COMPOSITION_FORMAL_HOURS_COLUMN_MISSING');row[formalColumn]=formalHours;}if(nativeSingle)set(['Total audit time in hours'],formalHours);set(['Hours planned','Planned hours','Hours Planned'],formalHours);set(['Planning JSON'],planningJson);if(actorRole==='MANAGER')set(['Last manager decision'],'PLAN');else set(['Last auditor decision','Auditor decision'],'PLAN');set(['Last decision timestamp'],now);set(['Status since'],now);
     const maxTouchedAvailabilityRow=Math.max(0,...[...touched.values()].map(x=>x.sheetRow));if(maxTouchedAvailabilityRow&&!authorityPreflight)await sheetsEnsureRows('Auditor Availability',maxTouchedAvailabilityRow);
     const writes=[{range:'Audit planning!A'+found.sourceRow+':'+a1col(h.length)+found.sourceRow,values:[row]}];
     for(const x of touched.values())writes.push({range:'Auditor Availability!A'+x.sheetRow+':'+a1col(ah.length)+x.sheetRow,values:[x.row]});
     const cr=vr[3]?.values||[],ch=cr[0]||[],ci=col(ch,['Audit ID']),cs=col(ch,['State']),cu=col(ch,['Updated At']),cby=col(ch,['Released By']),cat=col(ch,['Released At']),creason=col(ch,['Release Reason']);
     if(!conceptReservationsFirestoreEnabled)for(let i=1;i<cr.length;i++){const rr=cr[i].slice();if(clean(rr[ci])!==auditId||clean(rr[cs]).toUpperCase()!=='ACTIVE')continue;rr[cs]='RELEASED';if(cu>=0)rr[cu]=now;if(cby>=0)rr[cby]=clean(identity?.email);if(cat>=0)rr[cat]=now;if(creason>=0)rr[creason]='CANONICAL_COMMIT';writes.push({range:'Concept Reservations!A'+(i+1)+':'+a1col(ch.length)+(i+1),values:[rr]});}
     const minuteStamp=now.slice(0,16),beforeStatus='Pending Planning';
-    const trailPayload={type:'LIFECYCLE_STATUS_CHANGED',auditId,auditNumber:'',company:clean(audit.company),actorEmail,actorRole,beforeStatus,afterStatus,reason:'',hours:null,source:actorRole==='MANAGER'?'CLOUD_RUN_DIRECT_SHEETS_MANAGER_PLAN':'CLOUD_RUN_DIRECT_SHEETS_AUDITOR_SELF_PLAN',timestamp:now,action:'PLAN'};
+    const planSource=nativeSingle?(prodNative?'CLOUD_RUN_PROD_FIRESTORE_ATOMIC_PLANNING':'CLOUD_RUN_DEV_FIRESTORE_ATOMIC_PLANNING'):
+      actorRole==='MANAGER'?'CLOUD_RUN_DIRECT_SHEETS_MANAGER_PLAN':'CLOUD_RUN_DIRECT_SHEETS_AUDITOR_SELF_PLAN';
+    const trailPayload={type:'LIFECYCLE_STATUS_CHANGED',auditId,auditNumber:'',company:clean(audit.company),actorEmail,actorRole,beforeStatus,afterStatus,reason:'',hours:null,source:planSource,timestamp:now,action:'PLAN'};
     const trailBody=JSON.stringify(trailPayload),trailHash=createHash('md5').update('LIFECYCLE_STATUS_CHANGED|'+auditId+'|'+now+'|'+afterStatus).digest('hex');
     const trailRow=[minuteStamp,'AUDIT_TRAIL','LIFECYCLE_STATUS_CHANGED','',auditId,clean(audit.company),'[TRAIL] LIFECYCLE_STATUS_CHANGED :: '+auditId,trailBody,0,'',trailHash,'',JSON.stringify({payload:trailPayload})];
     const managerRecipient=actorRole==='AUDITOR'?canonicalManagerRecipient(vr[1]?.values||[]):'';
@@ -2480,6 +2763,7 @@ set(['Date - Planned'],requested[0].date);if(actorRole==='MANAGER')set(['Date - 
           return {range:w.range,before:match[1]==='Auditor Availability'&&Number(match[2])>initialAvailabilityRowCount?[]:source[Number(match[2])-1]?.slice()||[]};
         }),
         notificationIntents:[trailRow,plannedRow],
+        ...(nativeSingle?{modelCPlan:native.modelCPlan}:{}),
         ...(together?{visitCompositionCanonical:true,scopeAllocation:together.scopeAllocation}:{}),
         plannedHours:Math.round(total*100)/100,
         owner:'CLOUD_RUN_DEV_AUTHORITY_PREFLIGHT'};
@@ -2492,18 +2776,274 @@ set(['Date - Planned'],requested[0].date);if(actorRole==='MANAGER')set(['Date - 
   });
 }
 
+setNativeSinglePlanPreflight20(({actor,body,groupedNativeSource,readjust,transferFromUid})=>
+ directPlanningCommit(actor,body,{nativeSingle:true,groupedNativeSource,readjust,transferFromUid}));
+
+function planningPreassignedEmail20(headers,row,auditors,legacyEmail){
+ const index=headers.indexOf('Firestore Preassignment UID');
+ if(index<0||typeof row[index]!=='string')return legacyEmail;
+ if(!row[index])return '';
+ const [header,...records]=auditors||[];
+ const uidCol=col(header||[],['Auditor_UID','Auditor UID']),emailCol=col(header||[],['E-mail','Email']);
+ const matches=records.filter(record=>clean(record[uidCol])===row[index]);
+ return matches.length===1?clean(matches[0][emailCol]):'';
+}
+function planningPreassignedAuditorUid20(headers,row,auditors,legacyEmail){
+ const index=headers.indexOf('Firestore Preassignment UID');
+ if(index>=0&&typeof row[index]==='string')return row[index];
+ const aliases=['Preassigned_Auditor_UID','Preassigned Auditor UID','PreassignedAuditorUid'];
+ const matches=headers.flatMap((header,index)=>aliases.includes(clean(header))?[index]:[]);
+ if(matches.length>1)throw Error('PLANNING_PREASSIGNED_UID_SCHEMA_AMBIGUOUS');
+ const explicit=matches.length?clean(row[matches[0]]):'';
+ return explicit||(legacyEmail?currentAuditorUid20(auditors,legacyEmail,{required:true}):'');
+}
+
+const nativeReferenceProfileWrites20=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.K_SERVICE==='ams-fase12-dev'&&
+ (operationalFirestoreOnly20(process.env)||process.env.AMS_DEV_FIRESTORE_REFERENCE_WRITE_ENABLED==='true'&&
+ process.env.AMS_DEV_FIRESTORE_REFERENCE_FACADE_READ_ENABLED==='true');
+function referenceProfileStore20(){
+ return createReferenceTablesFirestoreStore20({projectId:'audit-management-system-dev',getToken:accessToken});
+}
+function referenceProfileReadStore20(){
+ if(process.env.AMS_RUNTIME_ENV==='PROD'&&prodFirestoreOnly20())return createReferenceTablesFirestoreStore20({
+   projectId:process.env.AMS_GCP_PROJECT,getToken:accessToken,productionReadOnly:true
+ });
+ return nativeReferenceProfileWrites20?referenceProfileStore20():null;
+}
+function referenceCompanyWriteStore20(){
+ if(process.env.AMS_RUNTIME_ENV==='PROD'&&prodFirestoreOnly20())return createReferenceTablesFirestoreStore20({
+   projectId:process.env.AMS_GCP_PROJECT,getToken:accessToken,productionCompanyManagement:true
+ });
+ return nativeReferenceProfileWrites20?referenceProfileStore20():null;
+}
+function referenceScopeAdmin20(actor,scopeCode){
+ const production=process.env.AMS_RUNTIME_ENV==='PROD'&&prodFirestoreOnly20();
+ if(!production&&!nativeReferenceProfileWrites20)return {sheetsBatchGet};
+ const store=production?createReferenceTablesFirestoreStore20({
+   projectId:process.env.AMS_GCP_PROJECT,getToken:accessToken,productionScopeManagement:true
+ }):referenceProfileStore20(),loaded=new Map();
+ const catalogNames={Config_Scopes:'config_scopes',ScopeVersions:'scope_versions',
+  Certification_Bodies:'certification_bodies',Company_Scopes:'company_scopes'};
+ let associations;
+ const read=table=>{
+  if(!loaded.has(table))loaded.set(table,referenceProfileTable20(store,table));
+  return loaded.get(table);
+ };
+ return {
+  sheetsBatchGet:async ranges=>Promise.all(ranges.map(async range=>{
+   const name=range.split('!')[0],table=catalogNames[name];
+   if(scopeCode&&['Audit_Obligations','Audit planning','Log realized audits'].includes(name)){
+    if(!associations){
+     const context=createScopeExtensionFirestoreStore20(production?{
+      projectId:process.env.AMS_GCP_PROJECT,getToken:accessToken,prefix:'ams_scope_extension_20_prod',productionReadOnly:true
+     }:{projectId:'audit-management-system-dev',getToken:accessToken,
+      migrationVerified:process.env.AMS_SCOPE_EXTENSION_MIGRATION_VERIFIED==='true',
+      writerFenceVerified:process.env.AMS_SCOPE_EXTENSION_WRITER_FENCE_VERIFIED==='true'});
+     const readToolkit=firestoreToolkitBaseSource20();
+     if(!readToolkit)throw Error('TOOLKIT_FIRESTORE_SOURCE_UNAVAILABLE');
+     associations=Promise.all([context.readScopeObligations(scopeCode),readToolkit()]);
+    }
+    const [obligations,[planning,,,,history]]=await associations;
+    return {values:name==='Audit_Obligations'?[['ScopeCode'],...obligations.map(item=>[item.scopeCode])]:
+     name==='Audit planning'?planning:history};
+   }
+   if(!table)throw Error('SCOPE_REFERENCE_RANGE_UNSUPPORTED');
+   return {values:referenceMatrix20(await read(table))};
+  })),
+  commitReference:async({action,scopeCode,reason,updates,append,version})=>{
+   const table='config_scopes',snapshot=await read(table),{meta,headers,rows}=snapshot;
+   const codeColumn=headers.indexOf('ScopeCode');
+   if(codeColumn<0)throw Error('SCOPE_SCHEMA_MISSING');
+   let put;
+   if(append){
+    const key=clean(append[headers.indexOf('SlotKey')]);
+    put={create:true,row:{key,rowIndex:Math.max(1,...rows.map(row=>row.rowIndex))+1,cells:append}};
+   }else{
+    const matches=rows.filter(row=>clean(row.cells[codeColumn])===scopeCode);
+    if(matches.length!==1||Object.keys(updates).some(name=>!headers.includes(name)))throw Error('SCOPE_SCHEMA_MISSING');
+    const [row]=matches;
+    put={row:{...row,cells:headers.map((name,i)=>updates[name]??row.cells[i]??'')}};
+   }
+   const changes=[{table,meta,headers,rowCount:rows.length+(append?1:0),puts:[put],writer:'CLOUD_RUN_SCOPES'}];
+   if(version){
+    const table='scope_versions',v=await read(table),byField=(row,name)=>row.cells[v.headers.indexOf(name)];
+    const versionHeaders=v.headers.includes('Effective_To')?v.headers:[...v.headers,'Effective_To'];
+    const keyColumn=v.headers.indexOf('ScopeVersionKey');
+    if(keyColumn<0)throw Error('VERSION_SCHEMA_INVALID');
+    const versionRows=v.rows.filter(row=>clean(byField(row,'ScopeCode'))===scopeCode);
+    const current=versionRows.filter(row=>clean(byField(row,'Status')).toUpperCase()==='CURRENT');
+    if(version.previous?current.length!==1||clean(byField(current[0],'VersionId'))!==version.previous:current.length!==0)
+     throw Error('STALE_SCOPE_VERSION');
+    const now=new Date().toISOString(),key=scopeCode+'|'+version.id,puts=[];
+    if(versionRows.some(row=>clean(byField(row,'VersionId'))===version.id))throw Error('VERSION_ALREADY_EXISTS');
+    if(current.length){
+     const [row]=current;
+     puts.push({row:{...row,cells:versionHeaders.map((name,i)=>name==='Status'?'HISTORICAL':name==='Effective_To'?now:row.cells[i]??'')}});
+    }
+    const values={ScopeVersionKey:key,ScopeCode:scopeCode,VersionId:version.id,Hours_to_plan:version.hours,
+     Status:'CURRENT',Effective_From:now,Created_At:now,Created_By:actor.email,Change_Reason:reason};
+    puts.push({create:true,row:{key,rowIndex:Math.max(1,...v.rows.map(row=>row.rowIndex))+1,
+     cells:versionHeaders.map(name=>values[name]??'')}});
+    changes.push({table,meta:v.meta,headers:versionHeaders,rowCount:v.rows.length+1,puts,writer:'CLOUD_RUN_SCOPES'});
+   }
+   const auditors=await read('auditors');
+   const emailColumn=auditors.headers.indexOf('E-mail'),roleColumn=auditors.headers.indexOf('Role'),
+    activeColumn=auditors.headers.indexOf('Active');
+   const managers=auditors.rows.filter(row=>clean(row.cells[emailColumn]).toLowerCase()===clean(actor.email).toLowerCase()&&
+    clean(row.cells[roleColumn]).toLowerCase()==='manager'&&['YES','TRUE','1'].includes(clean(row.cells[activeColumn]).toUpperCase()));
+   if(managers.length!==1)throw Error('SCOPE_MANAGER_UID_UNRESOLVED');
+   const modified=new Set(changes.map(change=>change.table));
+   const readPreconditions=await Promise.all([...loaded.keys()].filter(name=>!modified.has(name))
+    .map(async name=>({table:name,meta:(await read(name)).meta})));
+   await store.commitChanges(changes,{readPreconditions,auditEvent:{
+    id:'SCOPE_EVENT_'+randomUUID(),actorUid:managers[0].key,
+    entityUid:scopeCode,action,reason:reason||'',at:new Date().toISOString()
+   }});
+  }
+ };
+}
+async function referenceProfileTable20(store,table){
+ const value=await store.readTable(table);
+ if(!value||value.meta.stale===true)throw Error('REFERENCE_FIRESTORE_TABLE_UNAVAILABLE');
+ return value;
+}
+async function referenceCompanyManagement20(store){
+ return Promise.all(['companies','company_scopes','config_scopes','scope_versions','company_scope_hours']
+  .map(async table=>{
+   const values=referenceMatrix20(await referenceProfileTable20(store,table));
+   if(process.env.AMS_RUNTIME_ENV==='PROD'&&table==='company_scopes'&&values.length===1&&!values[0].includes('Active'))
+    return {values:[[...values[0],'Active']]};
+   return {values};
+  }));
+}
+async function referenceAuditorAssignments20(store){
+ const read=firestoreToolkitBaseSource20();
+ if(!read)throw Error('TOOLKIT_FIRESTORE_SOURCE_UNAVAILABLE');
+ const [snapshot,[planning,,scopes]]=await Promise.all([
+  referenceProfileTable20(store,'auditors'),read({includePreassignment:true})
+ ]);
+ return {snapshot,planning,scopes,auditors:referenceMatrix20(snapshot)};
+}
+function auditAssignmentHasUid20(headers,row,auditorUid){
+ const assigned=col(headers,['Auditor_UID','Assigned_Auditor_UID']);
+ const preassigned=col(headers,['Firestore Preassignment UID']);
+ const legacyUid=col(headers,['Preassigned_Auditor_UID','Preassigned Auditor UID']);
+ return Boolean(auditorUid)&&(val(row,assigned)===auditorUid||
+  (preassigned>=0&&Object.hasOwn(row,preassigned)?val(row,preassigned):val(row,legacyUid))===auditorUid);
+}
+let staffManagerReader20;
+async function isCurrentStaffManager20(session){
+ try{
+  staffManagerReader20??=staffReferenceReader20(referenceProfileStore20());
+  const profiles=await staffManagerReader20('auditors');
+  referenceAuditorManagerUid20(profiles,session);
+  return true;
+ }catch{return false;}
+}
+async function readStaffProfileBody(req){
+ let raw='';
+ for await(const chunk of req){raw+=chunk;if(raw.length>4096)throw Error('STAFF_INPUT_TOO_LARGE');}
+ return JSON.parse(raw);
+}
+function referenceAuditorManagerUid20(snapshot,actor){
+ const ec=col(snapshot.headers,['E-mail','Email']),rc=col(snapshot.headers,['Role']),ac=col(snapshot.headers,['Active']);
+ const managers=snapshot.rows.filter(row=>val(row.cells,ec).toLowerCase()===clean(actor.email).toLowerCase()&&
+  val(row.cells,rc).toLowerCase()==='manager'&&yes(val(row.cells,ac)));
+ if(managers.length!==1)throw Error('REFERENCE_FIRESTORE_ACTOR_UNVERIFIED');
+ return managers[0].key;
+}
+
+async function saveAuditorQualificationFirestore20({actor,email,scopeCode,expected,qualified}){
+ const store=referenceProfileStore20();
+ const {snapshot,planning,scopes,auditors}=await referenceAuditorAssignments20(store);
+ const ec=col(snapshot.headers,['E-mail','Email']);
+ const matches=snapshot.rows.filter(row=>val(row.cells,ec).toLowerCase()===email);
+ if(matches.length!==1)return {ok:false,error:'AUDITOR_IDENTITY_NOT_UNIQUE'};
+ const auditorUid=matches[0].key,actorUid=referenceAuditorManagerUid20(snapshot,actor);
+ const catalog=scopeCatalog(scopes);
+ const members=catalog.filter(scope=>scope.scopeCode===scopeCode);
+ const [scope]=members;
+ const [heads,...rows]=scopes,codeCol=col(heads,['ScopeCode']),activeCol=col(heads,['Active']),archivedCol=col(heads,['Archived']);
+ const scopeRow=rows.filter(row=>val(row,codeCol)===scopeCode);
+ if(members.length!==1||scopeRow.length!==1||!yes(val(scopeRow[0],activeCol))||yes(val(scopeRow[0],archivedCol)))
+  return {ok:false,error:'SCOPE_NOT_UNIQUELY_ACTIVE'};
+ const qualificationStore=createAuditorScopeQualificationsFirestore20({projectId:'audit-management-system-dev',getToken:accessToken});
+ const current=await qualificationStore.readSnapshot();
+ assertAuditorQualificationFirestoreRoster20(auditors,current);
+ const record=current.records.find(item=>item.auditorUid===auditorUid);
+ if(record.qualifiedScopeCodes.includes(scopeCode)!==expected)return {ok:false,error:'STALE_AUDITOR_QUALIFICATION'};
+ if(qualified===expected)return {ok:true,updated:0};
+ if(!qualified){
+  const scopeColumns=[scopeCode,scope.displayName,scope.slotKey].map(name=>col(planning[0],[name])).filter(index=>index>=0);
+  if(!scopeColumns.length)return {ok:false,error:'QUALIFICATION_IMPACT_SCHEMA_UNRESOLVED'};
+  const impactAuditIds=qualificationOpenAuditImpact20({auditors,planning,auditorUid,scopeColumns});
+  if(impactAuditIds.length)return {ok:false,error:'QUALIFICATION_WITH_OPEN_AUDITS_REQUIRES_SCHEDULED_WITHDRAWAL',
+   affected:impactAuditIds.length,impactAuditIds};
+ }
+ const operationId='qe_'+createHash('sha256').update(JSON.stringify([auditorUid,scopeCode,qualified,current.manifest.contentSha256,randomUUID()])).digest('hex');
+ const result=await qualificationStore.editQualification({auditorUid,scopeCode,qualified,expectedQualified:expected,
+  expectedContentSha256:current.manifest.contentSha256,actorUid,operationId,native:true});
+ return {ok:true,updated:result.changed?1:0,trailId:operationId};
+}
+async function commitReferenceProfile20({store,table,snapshot,entityUid,actor,changes}){
+ const row=snapshot.rows.find(record=>record.key===entityUid);
+ if(!row)throw Error('REFERENCE_FIRESTORE_ENTITY_NOT_FOUND');
+ const roster=table==='auditors'?snapshot:await referenceProfileTable20(store,'auditors');
+ const emailIndex=col(roster.headers,['E-mail','Email']),roleIndex=col(roster.headers,['Role']);
+ const actors=roster.rows.filter(person=>val(person.cells,emailIndex).toLowerCase()===clean(actor.email).toLowerCase());
+ if(actors.length!==1||val(actors[0].cells,roleIndex).toLowerCase()!==clean(actor.role).toLowerCase())
+  throw Error('REFERENCE_FIRESTORE_ACTOR_UNVERIFIED');
+ const cells=[...row.cells],diffs=[];
+ for(const [field,change] of Object.entries(changes)){
+  const index=snapshot.headers.indexOf(field);
+  if(index<0)throw Error('REFERENCE_FIRESTORE_FIELD_MISSING');
+  const old=String(cells[index]??'');
+  if(old===change.value)continue;
+  cells[index]=change.value;diffs.push({field,old,newValue:change.value});
+ }
+ if(!diffs.length)return {updated:0};
+ for(let index=0;index<cells.length;index++)cells[index]??='';
+ const at=new Date().toISOString();
+ const id=createHash('sha256').update(JSON.stringify([table,entityUid,snapshot.meta.revision,actors[0].key,diffs])).digest('hex');
+ await store.commitChanges([{table,meta:snapshot.meta,headers:snapshot.headers,rowCount:snapshot.rows.length,
+  puts:[{row:{...row,cells},create:false}],writer:'MANAGER_PROFILE'}],
+  {auditEvent:{id,table,entityUid,actorUid:actors[0].key,at,changes:diffs}});
+ return {updated:diffs.length,trailId:id};
+}
+
 async function focused(id,identity){
   const t=Date.now(),s=Date.now();
-  const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled(),canonicalQualificationRead=scope20CanonicalQualificationReadEnabled();const detailRanges=['Audit planning!A1:BW2000',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:Z256','Auditor Availability!A:P',conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256','Config_Scopes!A1:Z128','Companies!A1:AJ686','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048'];if(canonicalQualificationRead&&!firestoreQualificationRead)detailRanges.push('Auditor_Scope_Qualifications!A1:C5000');const vr=await sheetsBatchGet(detailRanges);if(conceptReservationsFirestoreEnabled)vr[3]={values:[]};const auditorValues=vr[1]?.values||[],qualificationRelations=canonicalQualificationRead?await scope20QualificationRelations20(auditorValues,firestoreQualificationRead?undefined:vr[9]?.values):undefined;if(canonicalQualificationRead&&(!Array.isArray(qualificationRelations)||!qualificationRelations.length))throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
+  const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled(),canonicalQualificationRead=scope20CanonicalQualificationReadEnabled();const prodFirestoreOnly=prodFirestoreOnly20();const nativeCalendar=prodFirestoreOnly||process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true';const detailRanges=['Audit planning!A1:BW2000',firestoreQualificationRead?'Auditors!A1:AZ1000':'Auditors!A1:Z256',...(nativeCalendar?[]:['Auditor Availability!A:P']),conceptReservationsFirestoreEnabled?'Config_Scopes!A1:A1':'Concept Reservations!A1:P256','Config_Scopes!A1:Z128','Companies!A1:AJ686','Audit_Obligations!A1:AA1000','Audit_Visit_Obligations!A1:H1000','Log realized audits!A1:AZ2048'];if(canonicalQualificationRead&&!firestoreQualificationRead)detailRanges.push('Auditor_Scope_Qualifications!A1:C5000');
+  const readToolkitBase=nativeCalendar?firestoreToolkitBaseSource20():null;
+  if(nativeCalendar&&!readToolkitBase)throw Error('PLANNING_FIRESTORE_BASE_UNAVAILABLE');
+  let vr,firestoreQualificationRelations,criticalPeriods,workspaceReservationSource;
+  if(readToolkitBase){
+    const [planning,auditors,scopes,companies,history,workspace]=await readToolkitBase({includePreassignment:true,workspaceAuditId:id});
+    if(!workspace)return {ok:false,error:'AUDIT_NOT_FOUND',timing:{totalMs:Date.now()-t}};
+    firestoreQualificationRelations=workspace.qualificationRelations;
+    criticalPeriods=workspace.criticalPeriods;
+    workspaceReservationSource=workspace.reservationStore;
+    vr=[{values:planning},{values:auditors},{values:[]},{values:[]},{values:scopes},{values:companies},
+     {values:workspace.obligations},{values:workspace.links},{values:history}];
+  }else{
+    vr=await sheetsBatchGet(detailRanges);
+    if(nativeCalendar)vr.splice(2,0,{values:[]});
+    if(conceptReservationsFirestoreEnabled)vr[3]={values:[]};
+  }
+  const auditorValues=vr[1]?.values||[],requireWorkspaceQualifications=Boolean(readToolkitBase)||canonicalQualificationRead,qualificationRelations=readToolkitBase?firestoreQualificationRelations:canonicalQualificationRead?await scope20QualificationRelations20(auditorValues,firestoreQualificationRead?undefined:vr[9]?.values):undefined;if(requireWorkspaceQualifications&&(!Array.isArray(qualificationRelations)||!qualificationRelations.length))throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
   const sheetMs=Date.now()-s,ap=vr[0]?.values||[];if(!ap.length||ap.length>=2000)throw Error('CANONICAL_PLANNING_INCOMPLETE');const f=findAudit(ap,id);
   if(!f)return{ok:false,error:'AUDIT_NOT_FOUND',timing:{sheetsApiMs:sheetMs,totalMs:Date.now()-t}};
-  const p=Date.now(),catalog=scopeCatalog(vr[4]?.values||[]),context=auditContext(ap,catalog),audit=project(f,catalog,vr[1]?.values||[]),actorRole=clean(identity?.role).toLowerCase(),actorEmail=clean(identity?.email).toLowerCase(),relatedOpenAudits=ap.slice(1).map((row,i)=>({h:ap[0],row,sourceRow:i+2})).filter(x=>val(x.row,col(x.h,['Audit ID']))!==id&&val(x.row,col(x.h,['Company_UID','Company UID','CompanyUid']))&&val(x.row,col(x.h,['Company_UID','Company UID','CompanyUid']))===audit.companyUid&&['PENDING_PLANNING','PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(val(x.row,col(x.h,['Status'])).toUpperCase().replace(/[\s-]+/g,'_'))).map(x=>{const z=project(x,catalog,vr[1]?.values||[]);const sameWindow=!!(dateOnly(audit.planningWindowFrom)&&dateOnly(audit.planningWindowTo)&&dateOnly(z.planningWindowFrom)&&dateOnly(z.planningWindowTo)&&dateOnly(audit.planningWindowFrom)<=dateOnly(z.planningWindowTo)&&dateOnly(z.planningWindowFrom)<=dateOnly(audit.planningWindowTo));const missingWindow=!dateOnly(z.planningWindowFrom)||!dateOnly(z.planningWindowTo),pending=z.status==='Pending Planning',alreadyPlanned=!!(z.assignedTo||z.planningJson);return{auditId:z.auditId,status:z.status,scopes:z.scopes,requiredHours:z.requiredHours,planningWindowFrom:dateOnly(z.planningWindowFrom),planningWindowTo:dateOnly(z.planningWindowTo),assignedTo:z.assignedTo,linkCandidate:pending,sameVisitCandidate:pending&&sameWindow,sameVisitBlockedReason:pending&&missingWindow?'NO_SHARED_CANONICAL_WINDOW':'',missingPlanningWindow:missingWindow,planningRelation:pending?'UNPLANNED_RELATED':alreadyPlanned?'ALREADY_PLANNED_RELATED':'RELATED',attentionRequired:pending};}),companyCtx=companyPlanningContext(vr[5]?.values||[],audit.companyUid,audit.company),auditorExclusions=companyAuditorExclusions(vr[5]?.values||[],audit.companyUid,audit.company);audit.candidateAuditors=(audit.candidateAuditors||[]).filter(x=>!auditorExclusions.has(clean(x.email).toLowerCase()));if(actorRole==='auditor'){const uidAuthEnabled=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_AUDITOR_UID_AUTHORIZATION_ENABLED==='true';const canonicalActorUid=currentAuditorUid20(vr[1]?.values||[],actorEmail,{required:uidAuthEnabled});const assigned=directResolveAuditorEmail(vr[1]?.values||[],audit.assignedTo),preassigned=directResolveAuditorEmail(vr[1]?.values||[],audit.preassignedAuditor),assignedCanonicalUid=assignedUid20(f.h,f.row,{required:uidAuthEnabled,assignedEmail:assigned}),statusKey=clean(audit.status).toUpperCase().replace(/[\s-]+/g,'_'),ownAssigned=uidAuthEnabled?(!!assignedCanonicalUid&&assignedCanonicalUid===canonicalActorUid):!!assigned&&assigned===actorEmail,ownPreassigned=!!preassigned&&preassigned===actorEmail;let hardEligible=false,eligibilityConflictReason='';if(statusKey==='PENDING_PLANNING'&&audit.allowSelfPlanning&&(ownAssigned||ownPreassigned||(!assigned&&!preassigned))){const hard=v211AssignmentHardCheck({auditorEmail:actorEmail,auditorValues:vr[1]?.values||[],catalog,scopeCodes:audit.scopes||[],companyValues:vr[5]?.values||[],companyUid:audit.companyUid,companyName:audit.company,logValues:vr[8]?.values||[],requestedDates:[],qualificationRelations,requireCanonicalQualifications:canonicalQualificationRead});const windowTo=dateOnly(audit.planningWindowTo),minDate=hard.minInterval&&hard.minInterval.minPlanningDate||'';if(!hard.ok)eligibilityConflictReason=(hard.reasons||[]).join('; ')||'AUDITOR_HARD_ELIGIBILITY_BLOCKED';else if(minDate&&windowTo&&windowTo<minDate)eligibilityConflictReason='MINIMUM_INTERVAL_OUTSIDE_PLANNING_WINDOW';else{const rotation=v211RotationHardCheck(await directRotationRead(id,actorEmail));hardEligible=rotation.ok;if(!rotation.ok)eligibilityConflictReason=(rotation.reasons||[]).join('; ')||'ROTATION_BLOCKED';}}const actor=v211ActorCapabilities({actorRole:'Auditor',actorEmail,actorUid:canonicalActorUid,assignedToUid:assignedCanonicalUid,status:audit.status,assignedToEmail:assigned,preassignedToEmail:preassigned,allowSelfPlanning:audit.allowSelfPlanning,hardEligible});if(!actor.visible)throw new Error('AUDITOR_AUDIT_ACCESS_FORBIDDEN');if(statusKey==='PENDING_PLANNING'&&!actor.capabilities.canPlan)throw new Error('AUDITOR_PLANNING_NOT_ELIGIBLE'+(eligibilityConflictReason?': '+eligibilityConflictReason:''));audit.candidateAuditors=(audit.candidateAuditors||[]).filter(x=>clean(x.email).toLowerCase()===actorEmail);audit.actorMode='AUDITOR';audit.selfPlanningPool=actor.selfPlanningPool;audit.capabilities=actor.capabilities;}else{audit.actorMode='MANAGER';audit.capabilities=v211ActorCapabilities({actorRole:'Manager',actorEmail,status:audit.status}).capabilities;}const visibleRelatedOpenAudits=actorRole==='auditor'?[]:relatedOpenAudits,companyPlanningSet=[audit,...visibleRelatedOpenAudits].map(z=>{const own=z.auditId===audit.auditId,raw=own?audit:z,exec=executionConstraint(raw.auditId,catalog,vr[6]?.values||[],vr[7]?.values||[]),committed=blocks(raw.planningJson),plannedDates=[...new Set(committed.map(b=>dateOnly(b?.date)).filter(Boolean))].sort();const obligationPlanning=obligationPlanningForAudit(raw.auditId,catalog,vr[6]?.values||[],vr[7]?.values||[]);return{auditId:raw.auditId,scopes:raw.scopes||[],status:raw.status,sourceRevision:raw.sourceRevision||'',requiredHours:Number(raw.requiredHours||0),formalHours:Number(raw.formalHours||raw.requiredHours||0),maxOffsiteHours:Number(raw.maxOffsiteHours||maxOffsiteHoursForScopes(catalog,raw.scopes||[])||0),obligations:obligationPlanning,planningWindowFrom:dateOnly(raw.planningWindowFrom),planningWindowTo:dateOnly(raw.planningWindowTo),mustCompleteBy:exec.mustCompleteBy||'',cycleKey:exec.cycleKey||'',plannedDates,planningState:plannedDates.length?'COMMITTED':raw.status==='Pending Planning'?'UNPLANNED':'LIFECYCLE_PLANNED',isPrimary:own};});audit.companyPlanningSet=companyPlanningSet;audit.preferredAuditMonths=companyCtx.preferredAuditMonths;audit.locations=companyCtx.locations;audit.companyContext=companyCtx;audit.relatedOpenAudits=visibleRelatedOpenAudits;audit.hasRelatedOpenAudits=visibleRelatedOpenAudits.length>0;const execution=executionConstraint(id,catalog,vr[6]?.values||[],vr[7]?.values||[]),minInterval=minimumIntervalConstraint(audit,catalog,vr[8]?.values||[]);audit.minPlanningDate=minInterval.minPlanningDate;audit.minIntervalByScope=minInterval.byScope;audit.cycleKey=execution.cycleKey;audit.mustCompleteBy=execution.mustCompleteBy;audit.executionConstraintSource=execution.source;const emails=audit.candidateAuditors.map(x=>x.email),from=dateOnly(audit.planningWindowFrom)||dateOnly(isoLocalStamp()),deadline=execution.mustCompleteBy,overdue=!!(deadline&&deadline<from),to=dateOnly(audit.planningWindowTo)||(!overdue&&deadline?deadline:dateOnly(new Date(Date.now()+90*86400000).toISOString()));audit.executionDeadlineOverdue=overdue;const availability=availabilityProjection(vr[2]?.values||[],audit.candidateAuditors,from,to,context),reservations=reservationProjection(vr[3]?.values||[],emails,from,to,context);
+  const p=Date.now(),catalog=scopeCatalog(vr[4]?.values||[]),context=auditContext(ap,catalog),audit=project(f,catalog,auditorValues,requireWorkspaceQualifications?{catalog:vr[4]?.values||[],relations:qualificationRelations}:undefined),actorRole=clean(identity?.role).toLowerCase(),actorEmail=clean(identity?.email).toLowerCase(),relatedOpenAudits=ap.slice(1).map((row,i)=>({h:ap[0],row,sourceRow:i+2})).filter(x=>val(x.row,col(x.h,['Audit ID']))!==id&&val(x.row,col(x.h,['Company_UID','Company UID','CompanyUid']))&&val(x.row,col(x.h,['Company_UID','Company UID','CompanyUid']))===audit.companyUid&&['PENDING_PLANNING','PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(val(x.row,col(x.h,['Status'])).toUpperCase().replace(/[\s-]+/g,'_'))).map(x=>{const z=project(x,catalog,vr[1]?.values||[]);const sameWindow=!!(dateOnly(audit.planningWindowFrom)&&dateOnly(audit.planningWindowTo)&&dateOnly(z.planningWindowFrom)&&dateOnly(z.planningWindowTo)&&dateOnly(audit.planningWindowFrom)<=dateOnly(z.planningWindowTo)&&dateOnly(z.planningWindowFrom)<=dateOnly(audit.planningWindowTo));const missingWindow=!dateOnly(z.planningWindowFrom)||!dateOnly(z.planningWindowTo),pending=z.status==='Pending Planning',alreadyPlanned=!!(z.assignedTo||z.planningJson);return{auditId:z.auditId,status:z.status,scopes:z.scopes,requiredHours:z.requiredHours,...(readToolkitBase?{sourceRevision:directRowRevision(x.h,x.row)}:{}),planningWindowFrom:dateOnly(z.planningWindowFrom),planningWindowTo:dateOnly(z.planningWindowTo),assignedTo:z.assignedTo,plannedDates:[...new Set(blocks(z.planningJson).map(b=>dateOnly(b?.date)).filter(Boolean))].sort(),linkCandidate:pending,sameVisitCandidate:pending&&sameWindow,sameVisitBlockedReason:pending&&missingWindow?'NO_SHARED_CANONICAL_WINDOW':'',missingPlanningWindow:missingWindow,planningRelation:pending?'UNPLANNED_RELATED':alreadyPlanned?'ALREADY_PLANNED_RELATED':'RELATED',attentionRequired:pending};}),companyCtx=companyPlanningContext(vr[5]?.values||[],audit.companyUid,audit.company),auditorExclusions=companyAuditorExclusions(vr[5]?.values||[],audit.companyUid,audit.company);audit.candidateAuditors=(audit.candidateAuditors||[]).filter(x=>!auditorExclusions.has(clean(x.email).toLowerCase()));if(actorRole==='auditor'){const uidAuthEnabled=Boolean(readToolkitBase)||process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_AUDITOR_UID_AUTHORIZATION_ENABLED==='true';const canonicalActorUid=currentAuditorUid20(vr[1]?.values||[],actorEmail,{required:uidAuthEnabled});const assigned=directResolveAuditorEmail(vr[1]?.values||[],audit.assignedTo),preassigned=directResolveAuditorEmail(vr[1]?.values||[],audit.preassignedAuditor),assignedCanonicalUid=assignedUid20(f.h,f.row,{required:uidAuthEnabled,assignedEmail:assigned}),statusKey=clean(audit.status).toUpperCase().replace(/[\s-]+/g,'_'),ownAssigned=uidAuthEnabled?(!!assignedCanonicalUid&&assignedCanonicalUid===canonicalActorUid):!!assigned&&assigned===actorEmail,preassignedCanonicalUid=uidAuthEnabled?planningPreassignedAuditorUid20(f.h,f.row,vr[1]?.values||[],preassigned):'',ownPreassigned=readToolkitBase?!!preassignedCanonicalUid&&preassignedCanonicalUid===canonicalActorUid:!!preassigned&&preassigned===actorEmail;let hardEligible=false,eligibilityConflictReason='';if(statusKey==='PENDING_PLANNING'&&audit.allowSelfPlanning&&(ownAssigned||ownPreassigned||(!assigned&&!preassigned&&!assignedCanonicalUid&&!preassignedCanonicalUid))){const hard=v211AssignmentHardCheck({auditorEmail:actorEmail,auditorValues:vr[1]?.values||[],catalog,scopeCodes:audit.scopes||[],companyValues:vr[5]?.values||[],companyUid:audit.companyUid,companyName:audit.company,logValues:vr[8]?.values||[],requestedDates:[],qualificationRelations,requireCanonicalQualifications:requireWorkspaceQualifications});const windowTo=dateOnly(audit.planningWindowTo),minDate=hard.minInterval&&hard.minInterval.minPlanningDate||'';if(!hard.ok)eligibilityConflictReason=(hard.reasons||[]).join('; ')||'AUDITOR_HARD_ELIGIBILITY_BLOCKED';else if(minDate&&windowTo&&windowTo<minDate)eligibilityConflictReason='MINIMUM_INTERVAL_OUTSIDE_PLANNING_WINDOW';else{const rotation=v211RotationHardCheck(readToolkitBase?rotationReadFromLoaded(id,'',ap,vr[1]?.values||[],vr[4]?.values||[],vr[8]?.values||[],null,null,canonicalActorUid):await directRotationRead(id,actorEmail));hardEligible=rotation.ok;if(!rotation.ok)eligibilityConflictReason=(rotation.reasons||[]).join('; ')||'ROTATION_BLOCKED';}}const actor=v211ActorCapabilities({actorRole:'Auditor',actorEmail,actorUid:canonicalActorUid,assignedToUid:assignedCanonicalUid,preassignedToUid:preassignedCanonicalUid,status:audit.status,assignedToEmail:assigned,preassignedToEmail:preassigned,allowSelfPlanning:audit.allowSelfPlanning,hardEligible});if(!actor.visible)throw new Error('AUDITOR_AUDIT_ACCESS_FORBIDDEN');if(statusKey==='PENDING_PLANNING'&&!actor.capabilities.canPlan)throw new Error('AUDITOR_PLANNING_NOT_ELIGIBLE'+(eligibilityConflictReason?': '+eligibilityConflictReason:''));audit.candidateAuditors=(audit.candidateAuditors||[]).filter(x=>clean(x.email).toLowerCase()===actorEmail);audit.actorMode='AUDITOR';audit.selfPlanningPool=actor.selfPlanningPool;audit.capabilities=actor.capabilities;}else{audit.actorMode='MANAGER';audit.capabilities=v211ActorCapabilities({actorRole:'Manager',actorEmail,status:audit.status}).capabilities;}const visibleRelatedOpenAudits=actorRole==='auditor'?[]:relatedOpenAudits,companyPlanningSet=[audit,...visibleRelatedOpenAudits].map(z=>{const own=z.auditId===audit.auditId,raw=own?audit:z,exec=executionConstraint(raw.auditId,catalog,vr[6]?.values||[],vr[7]?.values||[]),plannedDates=own?[...new Set(blocks(raw.planningJson).map(b=>dateOnly(b?.date)).filter(Boolean))].sort():raw.plannedDates;const obligationPlanning=obligationPlanningForAudit(raw.auditId,catalog,vr[6]?.values||[],vr[7]?.values||[]);return{auditId:raw.auditId,scopes:raw.scopes||[],status:raw.status,sourceRevision:raw.sourceRevision||'',requiredHours:Number(raw.requiredHours||0),formalHours:Number(raw.formalHours||raw.requiredHours||0),maxOffsiteHours:Number(raw.maxOffsiteHours||maxOffsiteHoursForScopes(catalog,raw.scopes||[])||0),obligations:obligationPlanning,planningWindowFrom:dateOnly(raw.planningWindowFrom),planningWindowTo:dateOnly(raw.planningWindowTo),mustCompleteBy:exec.mustCompleteBy||'',cycleKey:exec.cycleKey||'',plannedDates,planningState:plannedDates.length?'COMMITTED':raw.status==='Pending Planning'?'UNPLANNED':'LIFECYCLE_PLANNED',isPrimary:own};});audit.companyPlanningSet=companyPlanningSet;audit.preferredAuditMonths=companyCtx.preferredAuditMonths;audit.locations=companyCtx.locations;audit.companyContext=companyCtx;audit.relatedOpenAudits=visibleRelatedOpenAudits;audit.hasRelatedOpenAudits=visibleRelatedOpenAudits.length>0;const execution=executionConstraint(id,catalog,vr[6]?.values||[],vr[7]?.values||[]),minInterval=minimumIntervalConstraint(audit,catalog,vr[8]?.values||[]);audit.minPlanningDate=minInterval.minPlanningDate;audit.minIntervalByScope=minInterval.byScope;audit.cycleKey=execution.cycleKey;audit.mustCompleteBy=execution.mustCompleteBy;audit.executionConstraintSource=execution.source;audit.executionDeadlineByScope=execution.deadlineByScope;const emails=audit.candidateAuditors.map(x=>x.email),from=dateOnly(audit.planningWindowFrom)||dateOnly(isoLocalStamp()),deadline=execution.mustCompleteBy,overdue=!!(deadline&&deadline<from),to=dateOnly(audit.planningWindowTo)||(!overdue&&deadline?deadline:dateOnly(new Date(Date.now()+90*86400000).toISOString()));audit.executionDeadlineOverdue=overdue;const availability=availabilityProjection(vr[2]?.values||[],audit.candidateAuditors,from,to,context),reservations=reservationProjection(vr[3]?.values||[],emails,from,to,context);
   let reservationSourceCount=Math.max(0,(vr[3]?.values||[]).length-1);
-  if(conceptReservationsFirestoreEnabled){
+  if(prodFirestoreOnly&&!workspaceReservationSource)throw Error('PLANNING_FIRESTORE_RESERVATIONS_UNAVAILABLE');
+  const workspaceReservationStore=readToolkitBase
+    ?(workspaceReservationSource??conceptReservationStore??createConceptReservationFirestoreStore({projectId:'audit-management-system-dev',getToken:accessToken}))
+    :conceptReservationStore;
+  if(workspaceReservationStore){
     const auditorValues=vr[1]?.values||[],auditorHeaders=auditorValues[0]||[],emailCol=col(auditorHeaders,['Email','E-mail']),uidCol=col(auditorHeaders,['Auditor_UID','Auditor UID']),nameCol=col(auditorHeaders,['Name','Auditor Name']);
     if(emailCol<0||uidCol<0)throw Error('CONCEPT_RESERVATION_AUDITOR_UID_SCHEMA_MISSING');
     const auditorUids=[...new Set(emails.map(email=>currentAuditorUid20(auditorValues,email,{required:true})))];
-    const docs=auditorUids.length?await conceptReservationStore.list({from,to,auditorUids}):[];
+    const docs=auditorUids.length?await workspaceReservationStore.list({from,to,auditorUids}):[];
     const emailByUid=new Map(),nameByUid=new Map();
     for(const row of auditorValues.slice(1)){const uid=val(row,uidCol),email=val(row,emailCol).toLowerCase();if(uid&&email){emailByUid.set(uid,email);nameByUid.set(uid,nameCol>=0?val(row,nameCol):'');}}
     const projectedValues=[['Audit ID','Reservation ID','Auditor Email','Auditor Name','Blocks JSON','State','Source Revision','Created At','Updated At'],...docs.map(doc=>[doc.auditId,doc.reservationId,emailByUid.get(doc.auditorUid)||'',nameByUid.get(doc.auditorUid)||'',JSON.stringify(doc.blocks),doc.state,doc.sourceRevision,doc.createdAt,doc.updatedAt])];
@@ -2512,11 +3052,12 @@ async function focused(id,identity){
   }
   return{
     ok:true,
-    proof:'AMS_CLOUD_RUN_DIRECT_SHEETS_R8_SESSION_ENFORCED',
+    proof:readToolkitBase?(process.env.AMS_RUNTIME_ENV==='PROD'?'AMS_PROD_FIRESTORE_WORKSPACE':'AMS_DEV_FIRESTORE_WORKSPACE'):'AMS_CLOUD_RUN_DIRECT_SHEETS_R8_SESSION_ENFORCED',
     build:BUILD,
     data:{
       period:{from,to},
       audit,
+      criticalPeriods,
       advisory:{period:{from,to},rows:[{...audit,advisoryState:audit.candidateAuditors.length?'READY':'NO_CANDIDATES',advisoryReason:audit.candidateAuditors.length?'':'NO_HARD_QUALIFIED_AUDITORS',requiresCanonicalRefresh:false,hoursToPlan:null,hoursToPlanState:'DEFERRED'}],candidateAuditorEmails:emails},
       overlays:{period:{from,to},availability:{byAuditorEmail:availability},reservations},
       sourceCounts:{auditPlanning:Math.max(0,ap.length-1),auditors:Math.max(0,(vr[1]?.values||[]).length-1),availability:Math.max(0,(vr[2]?.values||[]).length-1),conceptReservations:reservationSourceCount,configScopes:Math.max(0,(vr[4]?.values||[]).length-1),companies:Math.max(0,(vr[5]?.values||[]).length-1)}
@@ -2532,17 +3073,28 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
   if(u.pathname==='/planning'&&req.method==='GET'){const s=await sessionFromRequestValidated(req);if(!s)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});if(clean(s.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'});const id=clean(u.searchParams.get('auditId'));if(!id)return send(res,400,{ok:false,error:'AUDIT_ID_REQUIRED'});if(!GAS_WRITE_URL)return send(res,500,{ok:false,error:'GAS_DEV_WRITE_URL_NOT_CONFIGURED'});const target=new URL(GAS_WRITE_URL);target.searchParams.set('action','planningworkspace');target.searchParams.set('role','Manager');target.searchParams.set('auditId',id);res.writeHead(303,{'location':target.toString(),'cache-control':'no-store'});return res.end();}
   if(u.pathname==='/manager-portal.js'&&req.method==='GET'){const s=await sessionFromRequestValidated(req);if(!s)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});res.writeHead(200,{'content-type':'application/javascript; charset=utf-8','cache-control':'no-store'});return res.end(MANAGER_PORTAL_JS);}
   if(u.pathname==='/'&&req.method==='GET'){const s=await sessionFromRequestValidated(req);if(!s)return html(res,401,'<!doctype html><meta charset="utf-8"><title>AMS DEV</title><h1>AMS DEV</h1><p>Application session required.</p>');if(!['manager','auditor'].includes(clean(s.role).toLowerCase()))return html(res,403,'<!doctype html><meta charset="utf-8"><title>AMS DEV</title><h1>Role not available</h1>');return html(res,200,MANAGER_PORTAL_HTML);}
+  if(prodFirestoreOnly20()&&['/auth/legacy-handoff','/api/v1/session/exchange'].includes(u.pathname))return send(res,404,{ok:false,error:'NOT_FOUND'});
   if(u.pathname==='/auth/legacy-handoff'&&req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;if(raw.length>16384)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});const form=new URLSearchParams(raw);try{const identity=await validateLegacyIdentity(form.get('token'),form.get('role'),form.get('deviceId'));if(!identity.ok)return send(res,401,identity);const token=issueSession(identity);res.writeHead(303,{'set-cookie':sessionCookie(token),'location':'/','cache-control':'no-store'});return res.end();}catch(e){return send(res,500,{ok:false,error:'IDENTITY_HANDOFF_FAILED',detail:clean(e?.message||e)});}}
   if(u.pathname==='/api/v1/internal/fast-otp-session'&&req.method==='POST'){
-    if(process.env.AMS_RUNTIME_ENV!=='DEV'||process.env.AMS_AUTH_FAST_OTP_ENABLED!=='true'||!sessionConfigured())return send(res,404,{ok:false,error:'NOT_FOUND'});
+    if(!firestoreOtpEnabled(process.env)||!sessionConfigured())return send(res,404,{ok:false,error:'NOT_FOUND'});
     if(!safeEq(clean(req.headers['x-ams-internal-secret']),SESSION_SECRET))return send(res,403,{ok:false,error:'FORBIDDEN'});
     let raw='';for await(const part of req){raw+=part;if(raw.length>2048)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let data;try{data=JSON.parse(raw);}catch{return send(res,400,{ok:false,error:'BAD_JSON'});}
     const email=clean(data?.email).toLowerCase(),role=clean(data?.role),ttl=data?.remember===true?14*86400:7200,deviceId=clean(data?.deviceId);
-    if(!/^[a-f0-9]{64}$/.test(deviceId)||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!['Manager','Auditor'].includes(role))return send(res,400,{ok:false,error:'INVALID_IDENTITY'});
+    if(!/^[a-f0-9]{64}$/.test(deviceId)||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||!['Manager','Auditor','Observer'].includes(role))return send(res,400,{ok:false,error:'INVALID_IDENTITY'});
+    if(role==='Observer'){
+      if(!observerReady20(process.env)||
+         !(await createStaffObserverStore20({getToken:authRevocationAccessToken,production:prodFirestoreOnly20()}).read(email))?.active)
+        return send(res,403,{ok:false,error:'OBSERVER_ACCESS_DENIED'});
+    }
     let auditorUid='';
     if(role==='Auditor'){
-      const current=await validateVersionedAuditorLogin(email);
+      let current;
+      try{current=await validateVersionedAuditorLogin(email);}
+      catch(error){
+        console.error('[AMS_AUDITOR_LOGIN_IDENTITY_SOURCE]',String(error?.message||'').slice(0,120));
+        return send(res,503,{ok:false,error:'AUDITOR_IDENTITY_SOURCE_UNAVAILABLE'});
+      }
       if(!current.ok||!current.uid||current.uid!==clean(data.auditorUid))return send(res,403,{ok:false,error:'AUDITOR_UID_NOT_CURRENT'});
       auditorUid=current.uid;
     }
@@ -3043,18 +3595,25 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>65536)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let b;try{b=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    const allowed=new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Number','Group','Region','Country','Time zone',' Language communication','Manager_Email','Comments','Audit planning limitations - days','Audit planning limitations - hours','Preferred_Audit_Months','Locations_JSON','Auditor_Exclusions','Auditor comments']);
+    const allowed=new Set(['Contactperson ','Contactperson e-mail','Contactperson phone','Number','Group','Region','Country','Time zone',' Language communication','Manager_Email','Comments','Audit planning limitations - days','Audit planning limitations - hours','Preferred_Audit_Months','Locations_JSON','Auditor_Exclusions','Auditor comments','Status']);
     const changes=b?.changes;if(!clean(b?.companyUid)||!changes||typeof changes!=='object'||Array.isArray(changes)||!Object.keys(changes).length||Object.keys(changes).some(k=>!allowed.has(k)))return send(res,400,{ok:false,error:'INVALID_COMPANY_CHANGES'});
     try{
-      const v=await sheetsBatchGet(['Companies!A1:Y2500']);const values=v[0]?.values||[],headers=(values[0]||[]).map(String);const uidIndex=headers.indexOf('Company_UID');if(uidIndex<0)return send(res,409,{ok:false,error:'COMPANY_SCHEMA_MISSING'});
+      const store=referenceCompanyWriteStore20(),snapshot=store?await referenceProfileTable20(store,'companies'):null;
+      if(snapshot&&process.env.AMS_RUNTIME_ENV==='PROD'){
+        const optionalFields=['Auditor_Exclusions','Auditor comments'];
+        const additions=optionalFields.filter(field=>Object.hasOwn(changes,field)&&!snapshot.headers.includes(field));
+        snapshot.headers=[...snapshot.headers,...additions];
+      }
+      const values=snapshot?referenceMatrix20(snapshot):(await sheetsBatchGet(['Companies!A1:Y2500']))[0]?.values||[],headers=(values[0]||[]).map(String);const uidIndex=headers.indexOf('Company_UID');if(uidIndex<0)return send(res,409,{ok:false,error:'COMPANY_SCHEMA_MISSING'});
       const hits=values.slice(1).map((row,i)=>({row,i:i+2})).filter(x=>clean(x.row[uidIndex])===clean(b.companyUid));if(hits.length!==1)return send(res,409,{ok:false,error:'COMPANY_NOT_UNIQUE_OR_MISSING'});
       const target=hits[0],updates=[];for(const [key,item] of Object.entries(changes)){
         if(!item||typeof item!=='object'||typeof item.value!=='string'||typeof item.expected!=='string'||item.value.length>12000)return send(res,400,{ok:false,error:'INVALID_CHANGE_VALUE',field:key});
         const col=headers.indexOf(key);if(col<0)return send(res,409,{ok:false,error:'COMPANY_FIELD_MISSING',field:key});const old=String(target.row[col]??'');if(old!==item.value&&old!==item.expected&&!(old.trim()===item.expected.trim())&&!(old!==''&&item.expected!==''&&Number.isFinite(Number(old))&&Number.isFinite(Number(item.expected))&&Number(old)===Number(item.expected)))return send(res,409,{ok:false,error:'STALE_COMPANY_FIELD',field:key,current:old});
+        if(key==='Status'&&!['Active','Inactive'].includes(item.value))return send(res,400,{ok:false,error:'INVALID_COMPANY_STATUS',field:key});
         if(key==='Auditor_Exclusions'){
           let exclusions;try{exclusions=JSON.parse(item.value||'[]')}catch{return send(res,400,{ok:false,error:'INVALID_AUDITOR_EXCLUSIONS'})}
           if(!Array.isArray(exclusions)||exclusions.length>100||exclusions.some(v=>typeof v!=='string'||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))||new Set(exclusions.map(v=>v.toLowerCase())).size!==exclusions.length)return send(res,400,{ok:false,error:'INVALID_AUDITOR_EXCLUSIONS'});
-          const auditors=(await sheetsBatchGet(['Auditors!A1:R256']))[0]?.values||[],ah=auditors[0]||[],ei=ah.indexOf('E-mail');
+          const auditors=store?referenceMatrix20(await referenceProfileTable20(store,'auditors')):(await sheetsBatchGet(['Auditors!A1:R256']))[0]?.values||[],ah=auditors[0]||[],ei=ah.indexOf('E-mail');
           if(ei<0||exclusions.some(v=>!auditors.slice(1).some(r=>clean(r[ei]).toLowerCase()===v.toLowerCase())))return send(res,409,{ok:false,error:'AUDITOR_EXCLUSION_UNKNOWN'});
         }
         if(key==='Contactperson e-mail'&&item.value&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value))return send(res,400,{ok:false,error:'INVALID_EMAIL'});
@@ -3063,11 +3622,11 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
 
         if(key==='Locations_JSON'){let loc;try{loc=JSON.parse(item.value)}catch{return send(res,400,{ok:false,error:'INVALID_LOCATIONS_JSON'})}if(!Array.isArray(loc)||loc.length>100)return send(res,400,{ok:false,error:'INVALID_LOCATIONS_JSON'});
           const codes=new Set(),active=loc.filter(x=>x&&x.active===true);for(const x of loc){if(!x||typeof x.code!=='string'||!x.code.trim()||codes.has(x.code)||typeof x.name!=='string'||typeof x.active!=='boolean'||Object.values(x).some(y=>typeof y==='string'&&y.length>4000))return send(res,400,{ok:false,error:'INVALID_LOCATION_ENTRY'});codes.add(x.code)}
-          if(clean(target.row[headers.indexOf('Status')]).toLowerCase()==='active'&&(active.filter(x=>x.hq===true||x.isHQ===true||(x.code.toUpperCase()==='HQ'&&!loc.some(y=>y.hq===true||y.isHQ===true))).length!==1))return send(res,409,{ok:false,error:'EXACTLY_ONE_ACTIVE_HQ_REQUIRED'});
+          if(clean(changes.Status?.value??target.row[headers.indexOf('Status')]).toLowerCase()==='active'&&(active.filter(x=>x.hq===true||x.isHQ===true||(x.code.toUpperCase()==='HQ'&&!loc.some(y=>y.hq===true||y.isHQ===true))).length!==1))return send(res,409,{ok:false,error:'EXACTLY_ONE_ACTIVE_HQ_REQUIRED'});
         }
         if(old!==item.value){let n=col+1,letter='';while(n){n--;letter=String.fromCharCode(65+n%26)+letter;n=Math.floor(n/26)}updates.push({range:'Companies!'+letter+target.i,values:[[item.value]]})}
       }
-      if(updates.length)await sheetsValuesBatchUpdate(updates);
+      if(store){const result=await commitReferenceProfile20({store,table:'companies',snapshot,entityUid:clean(b.companyUid),actor,changes});return send(res,200,{ok:true,...result,companyUid:clean(b.companyUid)});}if(updates.length)await sheetsValuesBatchUpdate(updates);
       return send(res,200,{ok:true,updated:updates.length,companyUid:clean(b.companyUid)});
     }catch(e){return send(res,409,{ok:false,error:'COMPANY_SAVE_FAILED',detail:clean(e?.message||e)})}
   }
@@ -3091,14 +3650,16 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(process.env.AMS_QUALIFICATION_WITHDRAWAL_WRITE_ENABLED!=='true')return send(res,409,{ok:false,error:'WITHDRAWAL_WRITE_DISABLED_PENDING_DUAL_RUNTIME_GUARDS'});
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
-    if(scope20CanonicalQualificationReadEnabled())return send(res,409,{ok:false,error:'FIRESTORE_QUALIFICATION_WRITER_NOT_READY'});
+    if(!nativeReferenceProfileWrites20&&scope20CanonicalQualificationReadEnabled())return send(res,409,{ok:false,error:'FIRESTORE_QUALIFICATION_WRITER_NOT_READY'});
     let raw='';for await(const part of req){raw+=part;if(raw.length>20000)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'})}
     let payload;try{payload=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
     const email=clean(payload?.email).toLowerCase(),scopeCode=clean(payload?.scopeCode),date=clean(payload?.effectiveDate),exceptions=payload?.grandfatheredAuditIds;
     if(!email||!scopeCode||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||date<new Date().toISOString().slice(0,10)||!Array.isArray(exceptions)||exceptions.length>500||exceptions.some(x=>typeof x!=='string'||!x.trim())||new Set(exceptions).size!==exceptions.length)return send(res,400,{ok:false,error:'INVALID_WITHDRAWAL_REQUEST'});
     try{
       const uidImpactEnabled=process.env.AMS_RUNTIME_ENV==='DEV';
-      const vv=await sheetsBatchGet(uidImpactEnabled
+      const store=nativeReferenceProfileWrites20?referenceProfileStore20():null;
+      const native=store?await referenceAuditorAssignments20(store):null;
+      const vv=native?[{values:native.auditors},{values:native.planning},{values:native.scopes}]:await sheetsBatchGet(uidImpactEnabled
        ?["'Auditors'","'Audit planning'","'Config_Scopes'"]
        :['Auditors!A1:AZ1000','Audit planning!A1:BW2500','Config_Scopes!A1:Z200']);
       const av=vv[0]?.values||[],ap=vv[1]?.values||[],sc=vv[2]?.values||[],h=av[0]||[],eidx=col(h,['E-mail','Email']),pidx=h.indexOf('Qualification_Withdrawals_JSON');
@@ -3110,7 +3671,13 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       const scope=scopeCatalog(sc).find(x=>clean(x.scopeCode)===scopeCode);
       if(!scope)return send(res,409,{ok:false,error:'SCOPE_NOT_ACTIVE'});
       const record=matches[0],qualifiedCol=col(h,[scopeCode,scope.displayName,scope.slotKey].filter(Boolean));
-      if(qualifiedCol<0||!yes(record.row[qualifiedCol]))return send(res,409,{ok:false,error:'QUALIFICATION_NOT_CURRENT'});
+      const auditorUid=val(record.row,col(h,['Auditor_UID','Auditor UID']));
+      if(native){
+        const qualification=await createAuditorScopeQualificationsFirestore20({projectId:'audit-management-system-dev',getToken:accessToken}).readSnapshot();
+        assertAuditorQualificationFirestoreRoster20(av,qualification);
+        if(!qualification.records.find(item=>item.auditorUid===auditorUid)?.qualifiedScopeCodes.includes(scopeCode))
+         return send(res,409,{ok:false,error:'QUALIFICATION_NOT_CURRENT'});
+      }else if(qualifiedCol<0||!yes(record.row[qualifiedCol]))return send(res,409,{ok:false,error:'QUALIFICATION_NOT_CURRENT'});
       const ph=ap[0]||[],ai=col(ph,['Assigned to','Assigned auditor','Auditor']),pi=col(ph,['Preassigned Auditor']),idc=col(ph,['Audit ID']),statusCol=col(ph,['Status']),aliases=[scopeCode,scope.displayName,scope.slotKey];
       const scopeCols=aliases.map(x=>col(ph,[x])).filter(x=>x>=0);
       if(!scopeCols.length)return send(res,409,{ok:false,error:'WITHDRAWAL_IMPACT_UNRESOLVED'});
@@ -3129,6 +3696,11 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       const now=new Date().toISOString(),trailId=createHash('sha256').update(email+scopeCode+date+now).digest('hex').slice(0,24);
       policies.push({scopeCode,effectiveDate:date,grandfatheredAuditIds:currentIds,approvedBy:clean(actor.email).toLowerCase(),approvedAt:now,trailId});
       const next=JSON.stringify(policies),auditDetail=JSON.stringify({trailId,email,scopeCode,effectiveDate:date,grandfatheredAuditIds:currentIds,actor:clean(actor.email),oldValue:rawPolicy,newValue:next});
+      if(native){
+        await commitReferenceProfile20({store,table:'auditors',snapshot:native.snapshot,entityUid:auditorUid,actor,
+         changes:{Qualification_Withdrawals_JSON:{expected:rawPolicy,value:next}}});
+        return send(res,200,{ok:true,scopeCode,effectiveDate:date,grandfatheredAuditIds:currentIds,trailId});
+      }
       let n=pidx+1,letter='';while(n){n--;letter=String.fromCharCode(65+n%26)+letter;n=Math.floor(n/26)}
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[now,'AUDITOR_MANAGEMENT_2_0','QUALIFICATION_WITHDRAWAL',email,'CHANGE_INTENT',clean(actor.email),'','',false,'Withdrawal scheduled; impact verified',auditDetail]]);
       await sheetsValuesBatchUpdateRaw([{range:'Auditors!'+letter+record.line,values:[[next]]}]);
@@ -3140,13 +3712,16 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(process.env.AMS_RUNTIME_ENV!=='DEV')return send(res,403,{ok:false,error:'DEV_ONLY'});
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
-    if(scope20CanonicalQualificationReadEnabled())return send(res,409,{ok:false,error:'FIRESTORE_QUALIFICATION_WRITER_NOT_READY'});
+    if(!nativeReferenceProfileWrites20&&scope20CanonicalQualificationReadEnabled())return send(res,409,{ok:false,error:'FIRESTORE_QUALIFICATION_WRITER_NOT_READY'});
     let raw='';for await(const c of req){raw+=c;if(raw.length>4096)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'})}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
     const email=clean(body?.email).toLowerCase(),scopeCode=clean(body?.scopeCode),expectedDate=clean(body?.expectedEffectiveDate);
     if(!email||!scopeCode||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(expectedDate))return send(res,400,{ok:false,error:'INVALID_CANCELLATION'});
     try{
-      const av=(await sheetsBatchGet(['Auditors!A1:AZ1000']))[0]?.values||[],h=av[0]||[],ec=col(h,['E-mail','Email']),pc=h.indexOf('Qualification_Withdrawals_JSON');
+      const store=nativeReferenceProfileWrites20?referenceProfileStore20():null;
+      const snapshot=store?await referenceProfileTable20(store,'auditors'):null;
+      const av=snapshot?referenceMatrix20(snapshot):(await sheetsBatchGet(['Auditors!A1:AZ1000']))[0]?.values||[];
+      const h=av[0]||[],ec=col(h,['E-mail','Email']),pc=h.indexOf('Qualification_Withdrawals_JSON');
       if(ec<0||pc<0)return send(res,409,{ok:false,error:'WITHDRAWAL_SCHEMA_MISSING'});
       const matches=av.slice(1).map((row,i)=>({row,line:i+2})).filter(x=>val(x.row,ec).toLowerCase()===email);
       if(matches.length!==1)return send(res,409,{ok:false,error:'AUDITOR_NOT_UNIQUE'});
@@ -3156,6 +3731,12 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       const found=policies.filter(x=>clean(x?.scopeCode)===scopeCode);
       if(found.length!==1||clean(found[0].effectiveDate)!==expectedDate)return send(res,409,{ok:false,error:'WITHDRAWAL_CHANGED_RELOAD_REQUIRED'});
       const next=JSON.stringify(policies.filter(x=>clean(x?.scopeCode)!==scopeCode));
+      if(snapshot){
+        const auditorUid=val(record.row,col(h,['Auditor_UID','Auditor UID']));
+        await commitReferenceProfile20({store,table:'auditors',snapshot,entityUid:auditorUid,actor,
+         changes:{Qualification_Withdrawals_JSON:{expected:oldValue,value:next}}});
+        return send(res,200,{ok:true,scopeCode,cancelled:true});
+      }
       let n=pc+1,letter='';while(n){n--;letter=String.fromCharCode(65+n%26)+letter;n=Math.floor(n/26)}
       const now=new Date().toISOString(),detail=JSON.stringify({email,scopeCode,expectedEffectiveDate:expectedDate,oldValue,newValue:next,actor:clean(actor.email)});
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[now,'AUDITOR_MANAGEMENT_2_0','QUALIFICATION_WITHDRAWAL_CANCEL',email,'CHANGE_INTENT',clean(actor.email),'','',false,'Withdrawal cancellation requested',detail]]);
@@ -3169,12 +3750,16 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
   if(u.pathname==='/api/v1/manager/auditor-management/qualification/save'&&req.method==='POST'){
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
-    if(scope20CanonicalQualificationReadEnabled())return send(res,409,{ok:false,error:'CANONICAL_QUALIFICATION_WRITE_NOT_MIGRATED'});
+    if(!nativeReferenceProfileWrites20&&scope20CanonicalQualificationReadEnabled())return send(res,409,{ok:false,error:'CANONICAL_QUALIFICATION_WRITE_NOT_MIGRATED'});
     let raw='';for await(const c of req){raw+=c;if(raw.length>8192)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'})}
     let input;try{input=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
     const email=clean(input?.email).toLowerCase(),scopeCode=clean(input?.scopeCode),expected=input?.expected,qualified=input?.qualified;
     if(!email||!scopeCode||typeof expected!=='boolean'||typeof qualified!=='boolean')return send(res,400,{ok:false,error:'INVALID_QUALIFICATION_CHANGE'});
     try{
+      if(nativeReferenceProfileWrites20){
+        const result=await saveAuditorQualificationFirestore20({actor,email,scopeCode,expected,qualified});
+        return send(res,result.ok?200:409,result);
+      }
       const uidImpactEnabled=process.env.AMS_RUNTIME_ENV==='DEV';
       const v=await sheetsBatchGet(uidImpactEnabled
        ?["'Auditors'","'Config_Scopes'","'Audit planning'"]
@@ -3220,30 +3805,78 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
   if(u.pathname==='/api/v1/manager/auditor-management/audit/transfer-candidates'&&req.method==='GET'){
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
-    const auditId=clean(u.searchParams.get('auditId')),fromEmail=clean(u.searchParams.get('fromEmail')).toLowerCase();
-    if(!auditId||!fromEmail)return send(res,400,{ok:false,error:'TRANSFER_CANDIDATE_INPUT_REQUIRED'});
+    const auditId=clean(u.searchParams.get('auditId')),requestedUid=clean(u.searchParams.get('fromUid'));
+    let fromEmail=clean(u.searchParams.get('fromEmail')).toLowerCase();
+    if(!auditId||(!requestedUid&&!fromEmail))return send(res,400,{ok:false,error:'TRANSFER_CANDIDATE_INPUT_REQUIRED'});
     try{
-      const versioned=process.env.AMS_AUDITOR_UID_ROTATION_READ_ENABLED==='true',firestoreQualificationRead=scope20FirestoreQualificationReadEnabled(),ranges=['Audit planning!A1:BW2500','Auditors!A1:AZ1000','Config_Scopes!A1:Z200','Companies!A1:AJ2500','Log realized audits!A1:AZ2500'];if(versioned)ranges.push('Auditor_Identity_Versions!A1:P2000');const canonicalQualificationRead=scope20CanonicalQualificationReadEnabled();if(canonicalQualificationRead&&!firestoreQualificationRead)ranges.push('Auditor_Scope_Qualifications!A1:C5000');const v=await sheetsBatchGet(ranges);const qualificationRelations=canonicalQualificationRead?await scope20QualificationRelations20(v[1]?.values||[],firestoreQualificationRead?undefined:v[versioned?6:5]?.values):undefined;if(canonicalQualificationRead&&(!Array.isArray(qualificationRelations)||!qualificationRelations.length))throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
+      const readNative=nativeReferenceProfileWrites20?firestoreToolkitBaseSource20():null;
+      if(nativeReferenceProfileWrites20&&!readNative)throw Error('TRANSFER_FIRESTORE_SOURCE_UNAVAILABLE');
+      if(requestedUid&&!readNative)throw Error('TRANSFER_FIRESTORE_SOURCE_UNAVAILABLE');
+      const versioned=!readNative&&process.env.AMS_AUDITOR_UID_ROTATION_READ_ENABLED==='true';
+      const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled();
+      const canonicalQualificationRead=Boolean(readNative)||scope20CanonicalQualificationReadEnabled();
+      const ranges=['Audit planning!A1:BW2500','Auditors!A1:AZ1000','Config_Scopes!A1:Z200','Companies!A1:AJ2500','Log realized audits!A1:AZ2500'];
+      if(versioned)ranges.push('Auditor_Identity_Versions!A1:P2000');
+      if(canonicalQualificationRead&&!firestoreQualificationRead)ranges.push('Auditor_Scope_Qualifications!A1:C5000');
+      const v=readNative?(await readNative({includePreassignment:true})).map(values=>({values})):await sheetsBatchGet(ranges);
+      let qualificationRelations;
+      if(readNative){
+        const store=createAuditorScopeQualificationsFirestore20({projectId:'audit-management-system-dev',getToken:accessToken});
+        const snapshot=await store.readSnapshot();
+        assertAuditorQualificationFirestoreRoster20(v[1].values,snapshot);
+        qualificationRelations=snapshot.relations;
+      }else if(canonicalQualificationRead){
+        qualificationRelations=await scope20QualificationRelations20(v[1]?.values||[],firestoreQualificationRead?undefined:v[versioned?6:5]?.values);
+      }
+      if(canonicalQualificationRead&&(!Array.isArray(qualificationRelations)||!qualificationRelations.length))throw Error('CANONICAL_QUALIFICATIONS_NOT_LOADED');
       const ap=v[0]?.values||[],av=v[1]?.values||[],sc=v[2]?.values||[],companies=v[3]?.values||[],log=v[4]?.values||[],found=findAudit(ap,auditId);
       if(!found)return send(res,404,{ok:false,error:'AUDIT_NOT_FOUND'});
       const h=found.h,row=found.row,ai=col(h,['Assigned to','Assigned auditor','Auditor']),pi=col(h,['Preassigned Auditor']);
-      if(directResolveAuditorEmail(av,val(row,ai))!==fromEmail&&directResolveAuditorEmail(av,val(row,pi))!==fromEmail)return send(res,409,{ok:false,error:'TRANSFER_SOURCE_MISMATCH'});
+      if(readNative){
+        if(requestedUid){
+          const auditorHeaders=av[0]??[],uidCol=col(auditorHeaders,['Auditor_UID','Auditor UID']);
+          const matches=av.slice(1).filter(entry=>val(entry,uidCol)===requestedUid);
+          if(matches.length!==1)return send(res,409,{ok:false,error:'TRANSFER_SOURCE_UID_UNKNOWN'});
+          fromEmail=val(matches[0],col(auditorHeaders,['E-mail','Email'])).toLowerCase();
+        }
+        const fromUid=requestedUid||currentAuditorUid20(av,fromEmail,{required:true});
+        const assignedUid=assignedUid20(h,row,{required:true,assignedEmail:val(row,ai)});
+        if(fromUid!==assignedUid&&fromUid!==planningPreassignedAuditorUid20(h,row,av,val(row,pi))){
+          return send(res,409,{ok:false,error:'TRANSFER_SOURCE_MISMATCH'});
+        }
+      }else if(directResolveAuditorEmail(av,val(row,ai))!==fromEmail&&directResolveAuditorEmail(av,val(row,pi))!==fromEmail){
+        return send(res,409,{ok:false,error:'TRANSFER_SOURCE_MISMATCH'});
+      }
       const catalog=scopeCatalog(sc),required=scopesForAudit(found,catalog),company=val(row,col(h,['Company'])),companyUid=val(row,col(h,['Company_UID','Company UID'])),planned=dateOnly(val(row,col(h,['Date planned','Date - Planned']))),ah=av[0]||[],ec=col(ah,['E-mail','Email']),nc=col(ah,['Name']),ac=col(ah,['Active']),rc=col(ah,['Role']);
       if(!required.length||ec<0||ac<0||rc<0)return send(res,409,{ok:false,error:'TRANSFER_CANDIDATE_SCHEMA_UNRESOLVED'});
+      const sourceName=readNative?val(av.slice(1).find(auditor=>val(auditor,ec).toLowerCase()===fromEmail)||[],nc):'';
       const missingScopesFor=(auditor)=>required.filter(scope=>{const def=catalog.find(x=>[x.scopeCode,x.displayName,x.slotKey].some(y=>key(y)===key(scope)));const names=def?[def.scopeCode,def.displayName,def.slotKey]:[scope];if(canonicalQualificationRead)return !v211AuditorQualified(av,catalog,[scope],val(auditor,ec),planned?[planned]:[],qualificationRelations);const column=col(ah,names.filter(Boolean));return column<0||!yes(auditor[column])});
       const versions=versioned?rotationIdentityVersions(v[5]?.values||[]):null,eligible=[],excluded=[];
       for(const auditor of av.slice(1)){
         const email=val(auditor,ec).toLowerCase();if(!email||email===fromEmail||!yes(auditor[ac])||val(auditor,rc).toLowerCase()!=='auditor')continue;
-        const hard=v211AssignmentHardCheck({auditorEmail:email,auditorValues:av,catalog,scopeCodes:required,companyValues:companies,companyUid,companyName:company,logValues:log,requestedDates:planned?[planned]:[],qualificationRelations,requireCanonicalQualifications:canonicalQualificationRead});
-        const rotation=rotationReadFromLoaded(auditId,email,ap,av,sc,log,versions),rotationHard=v211RotationHardCheck(rotation);
-        const intervalReasons=hard.reasons.filter(x=>x.startsWith('MIN_INTERVAL_HARD_BLOCK_'));const auditorReasons=hard.reasons.filter(x=>!x.startsWith('MIN_INTERVAL_HARD_BLOCK_'));const entry={email,name:val(auditor,nc)||email,missingScopes:missingScopesFor(auditor),planningWarnings:intervalReasons,planningDateValid:intervalReasons.length===0,dateRecheckRequired:!planned};if(!auditorReasons.length&&rotationHard.ok)eligible.push(entry);else excluded.push({...entry,reasons:[...auditorReasons,...rotationHard.reasons],planningWarnings:intervalReasons});
+        let candidateUid=null;
+        if(readNative){
+          try{candidateUid=currentAuditorUid20(av,email,{required:true});}
+          catch(error){
+            if(!['ACTOR_UID_AMBIGUOUS_OR_MISSING','ACTOR_UID_DUPLICATE','ACTOR_EMAIL_DUPLICATE'].includes(error.message))throw error;
+            excluded.push({email,name:val(auditor,nc)||email,reasons:['AUDITOR_IDENTITY_UNVERIFIED']});
+            continue;
+          }
+        }
+        const bookedDates=blocks(val(row,col(h,['Planning JSON','Planning_JSON']))).map(block=>dateOnly(block.date)).filter(Boolean);
+        const hard=v211AssignmentHardCheck({auditorEmail:email,auditorValues:av,catalog,scopeCodes:required,companyValues:companies,companyUid,companyName:company,logValues:log,requestedDates:bookedDates.length?bookedDates:planned?[planned]:[],qualificationRelations,requireCanonicalQualifications:canonicalQualificationRead});
+        const rotation=rotationReadFromLoaded(auditId,email,ap,av,sc,log,versions,null,candidateUid),rotationHard=v211RotationHardCheck(rotation);
+        const intervalReasons=hard.reasons.filter(x=>x.startsWith('MIN_INTERVAL_HARD_BLOCK_'));const auditorReasons=hard.reasons.filter(x=>!x.startsWith('MIN_INTERVAL_HARD_BLOCK_'));const entry={email,auditorUid:candidateUid,name:val(auditor,nc)||email,missingScopes:missingScopesFor(auditor),planningWarnings:intervalReasons,planningDateValid:intervalReasons.length===0,dateRecheckRequired:!planned};if(!auditorReasons.length&&rotationHard.ok)eligible.push(entry);else excluded.push({...entry,reasons:[...auditorReasons,...rotationHard.reasons],planningWarnings:intervalReasons});
       }
-      return send(res,200,{ok:true,auditId,company,scopes:required,status:val(row,col(h,['Status'])),eligible,excluded,availabilityWarning:true});
+      return send(res,200,{ok:true,auditId,company,scopes:required,status:val(row,col(h,['Status'])),
+        sourceRevision:readNative?directRowRevision(h,row):undefined,sourceName,sourceEmail:readNative?fromEmail:undefined,eligible,excluded,availabilityWarning:true});
     }catch(e){return send(res,503,{ok:false,error:'TRANSFER_CANDIDATES_FAILED',detail:clean(e?.message||e)})}
   }
   if(u.pathname==='/api/v1/manager/auditor-management/audit/transfer'&&req.method==='POST'){
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
+    if(process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_DEV_MODEL_C_NATIVE_PUBLICATION_ENABLED==='true')
+      return send(res,410,{ok:false,error:'LEGACY_TRANSFER_DISABLED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8192)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'})}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
     const transferPreflight=process.env.AMS_RUNTIME_ENV==='DEV'&&process.env.AMS_DEV_FIRESTORE_ATOMIC_PLANNING_ENABLED==='true'&&body?.authorityPreflight===true;
@@ -3320,9 +3953,19 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(!email||!code)return send(res,400,{ok:false,error:'IMPACT_INPUT_REQUIRED'});
     try{
       const uidImpactEnabled=process.env.AMS_RUNTIME_ENV==='DEV';
-      const v=await sheetsBatchGet(uidImpactEnabled
-       ?["'Auditors'","'Audit planning'","'Config_Scopes'","'Companies'"]
-       :['Auditors!A1:AZ1000','Audit planning!A1:BW2500','Config_Scopes!A1:Z200','Companies!A1:Y2500']);
+      const readNative=uidImpactEnabled?firestoreToolkitBaseSource20():null;
+      if(uidImpactEnabled&&!readNative)throw Error('QUALIFICATION_IMPACT_FIRESTORE_SOURCE_UNAVAILABLE');
+      let v;
+      let identityVersions;
+      if(readNative){
+        const [[planning,auditors,scopes,companies],identities]=await Promise.all([
+          readNative({includePreassignment:true}),referenceProfileTable20(referenceProfileStore20(),'auditor_identity_versions')
+        ]);
+        identityVersions=rotationIdentityVersions(referenceMatrix20(identities));
+        v=[auditors,planning,scopes,companies].map(values=>({values}));
+      }else{
+        v=await sheetsBatchGet(['Auditors!A1:AZ1000','Audit planning!A1:BW2500','Config_Scopes!A1:Z200','Companies!A1:Y2500']);
+      }
       const av=v[0]?.values||[],ap=v[1]?.values||[],catalog=scopeCatalog(v[2]?.values||[]),companies=v[3]?.values||[],h=av[0]||[],emailCol=col(h,['E-mail','Email']);
       if(uidImpactEnabled&&(!av.length||av.length>=1000||!ap.length||ap.length>=2500||
          !(v[2]?.values||[]).length||v[2].values.length>=200||!companies.length||companies.length>=2500))
@@ -3336,7 +3979,8 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       const projected=managerOpen(ap,'',v[2]?.values||[],companies,av).rows||[];
       const auditorUid=uidImpactEnabled?val(matches[0],col(h,['Auditor_UID','Auditor UID'])):'',
        scopeColumns=uidImpactEnabled?[scope.scopeCode,scope.displayName,scope.slotKey].map(x=>col(ap[0]||[],[x])).filter(i=>i>=0):[],
-       uidImpactIds=uidImpactEnabled?qualificationOpenAuditImpact20({auditors:av,planning:ap,auditorUid,scopeColumns}):null,
+       unresolvedAuditIds=[],
+       uidImpactIds=uidImpactEnabled?qualificationOpenAuditImpact20({auditors:av,planning:ap,auditorUid,scopeColumns,identityVersions,unresolvedAuditIds}):null,
        impactSet=uidImpactIds?new Set(uidImpactIds):null;
       const impacted=projected.filter(row=>{
         if(impactSet)return impactSet.has(row.auditId);
@@ -3345,7 +3989,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
         return directResolveAuditorEmail(av,row.assignedTo)===email||directResolveAuditorEmail(av,row.preassignedAuditor)===email;
       }).map(row=>({auditId:row.auditId,company:row.company,scopeCode:code,status:row.status,statusKey:row.statusKey,datePlanned:row.datePlanned||'',assigned:uidImpactEnabled&&row.assignedToUid?row.assignedToUid===auditorUid:directResolveAuditorEmail(av,row.assignedTo)===email,preassigned:directResolveAuditorEmail(av,row.preassignedAuditor)===email}));
       if(impactSet&&impacted.length!==impactSet.size)throw Error('QUALIFICATION_IMPACT_PROJECTION_INCOMPLETE');
-      return send(res,200,{ok:true,readOnly:true,email,scopeCode:code,impacted,impactedCount:impacted.length,acceptedCount:impacted.filter(x=>x.statusKey==='ACCEPTED').length,withdrawalWriteEnabled:process.env.AMS_QUALIFICATION_WITHDRAWAL_WRITE_ENABLED==='true'});
+      return send(res,200,{ok:true,readOnly:true,email,scopeCode:code,impacted,impactedCount:impacted.length,unresolvedAuditIds,acceptedCount:impacted.filter(x=>x.statusKey==='ACCEPTED').length,withdrawalWriteEnabled:!unresolvedAuditIds.length&&process.env.AMS_QUALIFICATION_WITHDRAWAL_WRITE_ENABLED==='true'});
     }catch(e){return send(res,503,{ok:false,error:'AUDITOR_QUALIFICATION_IMPACT_FAILED',detail:clean(e?.message||e)})}
   }
   if(u.pathname==='/api/v1/manager/auditor-management/role/save'&&req.method==='POST'){
@@ -3357,17 +4001,17 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(!email||!['Auditor','Manager'].includes(next)||!['Auditor','Manager'].includes(expected))return send(res,400,{ok:false,error:'INVALID_ROLE_CHANGE'});
     if(email===clean(actor.email).toLowerCase())return send(res,403,{ok:false,error:'SELF_ROLE_CHANGE_FORBIDDEN'});
     try{
-      const result=await sheetsBatchGet(['Auditors!A1:AZ1000','Audit planning!A1:BW2500']);
+      const store=nativeReferenceProfileWrites20?referenceProfileStore20():null,native=store?await referenceAuditorAssignments20(store):null;const result=native?[{values:native.auditors},{values:native.planning}]:await sheetsBatchGet(['Auditors!A1:AZ1000','Audit planning!A1:BW2500']);
       const av=result[0]?.values||[],h=av[0]||[],ec=col(h,['E-mail','Email']),rc=col(h,['Role']);
       const matches=av.slice(1).map((row,i)=>({row,index:i+2})).filter(x=>ec>=0&&clean(x.row[ec]).toLowerCase()===email);
       if(matches.length!==1||rc<0)return send(res,409,{ok:false,error:'AUDITOR_IDENTITY_NOT_UNIQUE'});
       const target=matches[0],old=clean(target.row[rc]);if(old!==expected)return send(res,409,{ok:false,error:'STALE_AUDITOR_ROLE'});
       if(old===next)return send(res,200,{ok:true,updated:0});
       const ap=result[1]?.values||[],ah=ap[0]||[],ac=col(ah,['Assigned to','Assigned auditor','Auditor']),pc=col(ah,['Preassigned Auditor']),st=col(ah,['Status']),id=col(ah,['Audit ID']);
-      const impacted=ap.slice(1).filter(row=>['PENDING_PLANNING','PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(clean(val(row,st)).toUpperCase().replace(/[\s-]+/g,'_'))&&(directResolveAuditorEmail(av,val(row,ac))===email||directResolveAuditorEmail(av,val(row,pc))===email)).map(row=>val(row,id));
+      const entityUid=val(target.row,col(h,['Auditor_UID','Auditor UID']));const impacted=ap.slice(1).filter(row=>['PENDING_PLANNING','PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(clean(val(row,st)).toUpperCase().replace(/[\s-]+/g,'_'))&&(native?auditAssignmentHasUid20(ah,row,entityUid):directResolveAuditorEmail(av,val(row,ac))===email||directResolveAuditorEmail(av,val(row,pc))===email)).map(row=>val(row,id));
       if(impacted.length)return send(res,409,{ok:false,error:'ROLE_CHANGE_REQUIRES_ASSIGNMENT_REVIEW',impactedAuditIds:impacted});
       if(next==='Manager')return send(res,403,{ok:false,error:'MANAGER_ROLE_GRANT_REQUIRES_SEPARATE_AUTHORIZATION'});
-      const detail=JSON.stringify({email,old,newValue:next,actor:clean(actor.email)}),now=new Date().toISOString();
+      if(store){const result=await commitReferenceProfile20({store,table:'auditors',snapshot:native.snapshot,entityUid,actor,changes:{Role:{value:next}}});return send(res,200,{ok:true,...result,role:next});}const detail=JSON.stringify({email,old,newValue:next,actor:clean(actor.email)}),now=new Date().toISOString();
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[now,'AUDITOR_MANAGEMENT_2_0','ROLE_EDIT',email,'CHANGE_INTENT',clean(actor.email),'','',false,'Role change validation',detail]]);
       await sheetsValuesBatchUpdateRaw([{range:'Auditors!E'+target.index,values:[[next]]}]);
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[new Date().toISOString(),'AUDITOR_MANAGEMENT_2_0','ROLE_EDIT',email,'CHANGE_APPLIED',clean(actor.email),'','',false,'Role changed',detail]]);
@@ -3382,6 +4026,75 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     const email=clean(data?.email).toLowerCase(),name=clean(data?.name),newEmail=clean(data?.newEmail).toLowerCase(),newName=clean(data?.newName);
     if(!email||!name||!newEmail||!newName||newName.length>160||newEmail.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail))return send(res,400,{ok:false,error:'INVALID_IDENTITY_CHANGE'});
     try{
+      if(nativeReferenceProfileWrites20&&newEmail===email){
+        const store=referenceProfileStore20(),snapshot=await referenceProfileTable20(store,'auditors');
+        const ec=col(snapshot.headers,['E-mail','Email']),nc=col(snapshot.headers,['Name']);
+        const targets=snapshot.rows.filter(row=>val(row.cells,ec).toLowerCase()===email);
+        if(targets.length!==1||nc<0)return send(res,409,{ok:false,error:'AUDITOR_NOT_UNIQUE'});
+        const [target]=targets;
+        if(val(target.cells,nc)!==name)return send(res,409,{ok:false,error:'STALE_AUDITOR_NAME'});
+        if(newName===name)return send(res,200,{ok:true,updated:0});
+        if(snapshot.rows.some(row=>row.key!==target.key&&val(row.cells,nc).toLowerCase()===newName.toLowerCase()))
+         return send(res,409,{ok:false,error:'IDENTITY_ALREADY_USED'});
+        const read=firestoreToolkitBaseSource20();
+        if(!read)throw Error('TOOLKIT_FIRESTORE_SOURCE_UNAVAILABLE');
+        const [planning,,,,history]=await read({includePreassignment:true});
+        const [planningHeaders,...planningRows]=planning,[historyHeaders,...historyRows]=history;
+        const historyUid=col(historyHeaders,['Auditor_UID']);
+        if(historyUid<0)throw Error('AUDITOR_HISTORY_UID_SCHEMA_MISSING');
+        if(planningRows.some(row=>auditAssignmentHasUid20(planningHeaders,row,target.key))||
+           historyRows.some(row=>val(row,historyUid)===target.key))
+         return send(res,409,{ok:false,error:'AUDITOR_NAME_REKEY_REQUIRES_REFERENCE_MIGRATION'});
+        const result=await commitReferenceProfile20({store,table:'auditors',snapshot,entityUid:target.key,actor,
+         changes:{Name:{expected:name,value:newName}}});
+        return send(res,200,{ok:true,updated:result.updated,newEmail,newName});
+      }
+      if(process.env.K_SERVICE==='ams-fase12-dev'&&process.env.AMS_DEV_FIRESTORE_AUDITOR_EMAIL_WRITE_ENABLED==='true'){
+        if(!nativeReferenceProfileWrites20||process.env.AMS_AUDITOR_UID_LOGIN_ENABLED!=='true'||
+           process.env.AMS_DEV_FIRESTORE_AUDITOR_IDENTITY_READ_ENABLED!=='true'||
+           process.env.AMS_DEV_FIRESTORE_LEGACY_TOKEN_READ_ENABLED!=='true')
+          throw Error('AUDITOR_FIRESTORE_EMAIL_DEPENDENCIES_UNAVAILABLE');
+        if(newName!==name)return send(res,409,{ok:false,error:'AUDITOR_EMAIL_AND_NAME_CHANGE_SEPARATELY'});
+        const store=referenceProfileStore20();
+        const [profiles,identity]=await Promise.all(['auditors','auditor_identity_versions'].map(table=>referenceProfileTable20(store,table)));
+        const ec=col(profiles.headers,['E-mail','Email']),nc=col(profiles.headers,['Name']),uc=col(profiles.headers,['Auditor_UID','Auditor UID']);
+        if([ec,nc,uc].some(i=>i<0))throw Error('AUDITOR_FIRESTORE_PROFILE_SCHEMA_INVALID');
+        const matched=profiles.rows.filter(row=>val(row.cells,ec).toLowerCase()===email);
+        if(matched.length!==1)return send(res,409,{ok:false,error:'AUDITOR_NOT_UNIQUE'});
+        const [target]=matched;
+        if(val(target.cells,nc)!==name)return send(res,409,{ok:false,error:'STALE_AUDITOR_NAME'});
+        const uid=target.key,stamp=new Date().toISOString();
+        const testUid=clean(process.env.AMS_DEV_AUDITOR_EMAIL_TEST_UID);
+        if(testUid&&uid!==testUid)return send(res,403,{ok:false,error:'AUDITOR_EMAIL_TEST_UID_REQUIRED'});
+        if(uid!==val(target.cells,uc))throw Error('AUDITOR_FIRESTORE_UID_CONFLICT');
+        const actors=profiles.rows.map(row=>({uid:val(row.cells,uc),email:val(row.cells,ec)}));
+        const versions=rotationIdentityVersions(referenceMatrix20(identity));
+        let transition;
+        try{transition=planAuditorEmailTransition(actors,versions,{uid,oldEmail:email,newEmail,at:stamp});}
+        catch(e){return send(res,409,{ok:false,error:'AUDITOR_EMAIL_TRANSITION_REJECTED',reason:clean(e?.message||e)});}
+        const versionUid=col(identity.headers,['Auditor_UID','Auditor UID']),versionEmail=col(identity.headers,['Email_Normalized','Email','E-mail']);
+        const state=col(identity.headers,['State','Status']),validTo=col(identity.headers,['Valid_To_UTC','Valid to UTC']);
+        const active=identity.rows.filter(row=>val(row.cells,versionUid)===uid&&
+          val(row.cells,versionEmail).toLowerCase()===email&&val(row.cells,state).toUpperCase()==='ACTIVE');
+        if(active.length!==1)throw Error('AUDITOR_ACTIVE_VERSION_NOT_UNIQUE');
+        const [old]=active,newId=randomUUID(),profileCells=[...target.cells],oldCells=[...old.cells];
+        profileCells[ec]=newEmail;oldCells[state]=transition.oldVersion.state;oldCells[validTo]=stamp;
+        const newFields={Version_ID:newId,Auditor_UID:uid,Email_Normalized:newEmail,Valid_From_UTC:stamp,State:'ACTIVE',
+          Created_At_UTC:stamp,Created_By:actor.email,Approved_At_UTC:stamp,Approved_By:actor.email,Reason:'Manager email change'};
+        if(['Version_ID','Auditor_UID','Email_Normalized','Valid_From_UTC','State'].some(field=>col(identity.headers,[field])<0))
+          throw Error('AUDITOR_FIRESTORE_IDENTITY_SCHEMA_INVALID');
+        const newCells=identity.headers.map(header=>Object.entries(newFields).find(([field])=>key(field)===key(header))?.[1]??'');
+        const actorUid=referenceAuditorManagerUid20(profiles,actor);
+        await store.commitChanges([
+          {table:'auditors',meta:profiles.meta,headers:profiles.headers,rowCount:profiles.rows.length,writer:'CLOUD_RUN_AUDITOR_EMAIL',
+            puts:[{row:{key:uid,rowIndex:target.rowIndex,cells:profileCells}}]},
+          {table:'auditor_identity_versions',meta:identity.meta,headers:identity.headers,rowCount:identity.rows.length+1,writer:'CLOUD_RUN_AUDITOR_EMAIL',
+            puts:[{row:{key:old.key,rowIndex:old.rowIndex,cells:oldCells}},
+              {create:true,row:{key:newId,rowIndex:Math.max(1,...identity.rows.map(row=>row.rowIndex))+1,cells:newCells}}]}
+        ],{auditEvent:{id:'AUDITOR_EMAIL_CHANGE_'+newId,actorUid,entityUid:uid,action:'AUDITOR_EMAIL_CHANGE',at:stamp,
+          changes:[{field:'Email',old:email,newValue:newEmail}]}});
+        return send(res,200,{ok:true,updated:1,newEmail,newName,auditorUid:uid});
+      }
       const v=await sheetsBatchGet(['Auditors!A1:AZ1000','Audit planning!A1:BW2500','Log realized audits!A1:AZ2500']),av=v[0]?.values||[],ah=av[0]||[],ec=col(ah,['E-mail','Email']),nc=col(ah,['Name']);
       const matched=av.slice(1).map((row,i)=>({row,line:i+2})).filter(x=>ec>=0&&clean(x.row[ec]).toLowerCase()===email);
       if(matched.length!==1||nc<0)return send(res,409,{ok:false,error:'AUDITOR_NOT_UNIQUE'});
@@ -3434,40 +4147,134 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     let data;try{data=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
     const email=clean(data?.email).toLowerCase();if(!email||typeof data?.active!=='boolean'||typeof data?.expected!=='boolean')return send(res,400,{ok:false,error:'BAD_ACTIVE_CHANGE'});
     try{
-      const v=await sheetsBatchGet(['Auditors!A1:AZ1000','Audit planning!A1:BW2500']),aud=v[0]?.values||[],h=aud[0]||[],ec=col(h,['E-mail','Email']),ac=col(h,['Active']);
+      const store=nativeReferenceProfileWrites20?referenceProfileStore20():null,native=store?await referenceAuditorAssignments20(store):null;const v=native?[{values:native.auditors},{values:native.planning}]:await sheetsBatchGet(['Auditors!A1:AZ1000','Audit planning!A1:BW2500']),aud=v[0]?.values||[],h=aud[0]||[],ec=col(h,['E-mail','Email']),ac=col(h,['Active']);
       const matched=aud.slice(1).map((row,i)=>({row,line:i+2})).filter(x=>ec>=0&&clean(x.row[ec]).toLowerCase()===email);
       if(matched.length!==1||ac<0)return send(res,409,{ok:false,error:'AUDITOR_IDENTITY_NOT_UNIQUE'});
       const target=matched[0],old=yes(target.row[ac]);if(old!==data.expected)return send(res,409,{ok:false,error:'STALE_AUDITOR_ACTIVE'});
       if(old===data.active)return send(res,200,{ok:true,updated:0});
       const ap=v[1]?.values||[],ah=ap[0]||[],assigned=col(ah,['Assigned to','Assigned auditor','Auditor']),pre=col(ah,['Preassigned Auditor']),st=col(ah,['Status']),id=col(ah,['Audit ID']);
-      const impacted=ap.slice(1).filter(row=>['PENDING_PLANNING','PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(clean(val(row,st)).toUpperCase().replace(/[\s-]+/g,'_'))&&(directResolveAuditorEmail(aud,val(row,assigned))===email||directResolveAuditorEmail(aud,val(row,pre))===email)).map(row=>({auditId:val(row,id),status:val(row,st)}));
+      const entityUid=val(target.row,col(h,['Auditor_UID','Auditor UID']));const impacted=ap.slice(1).filter(row=>['PENDING_PLANNING','PENDING_APPROVAL','APPROVED','ACCEPTED'].includes(clean(val(row,st)).toUpperCase().replace(/[\s-]+/g,'_'))&&(native?auditAssignmentHasUid20(ah,row,entityUid):directResolveAuditorEmail(aud,val(row,assigned))===email||directResolveAuditorEmail(aud,val(row,pre))===email)).map(row=>({auditId:val(row,id),status:val(row,st)}));
       if(!data.active&&impacted.length){const reviewed=data.confirmedAuditIds;if(!Array.isArray(reviewed)||reviewed.length!==impacted.length||new Set(reviewed).size!==reviewed.length||impacted.some(x=>!x.auditId||!reviewed.includes(x.auditId)))return send(res,409,{ok:false,error:'AUDITOR_INACTIVATION_REQUIRES_CONFIRMATION',impacted});}
-      const trail=JSON.stringify({email,actor:clean(actor.email),old,newValue:data.active,impactedAuditIds:impacted.map(x=>x.auditId)}),when=new Date().toISOString();
+      if(store){const result=await commitReferenceProfile20({store,table:'auditors',snapshot:native.snapshot,entityUid,actor,changes:{Active:{value:data.active?'Yes':'No'}}});return send(res,200,{ok:true,...result,active:data.active});}const trail=JSON.stringify({email,actor:clean(actor.email),old,newValue:data.active,impactedAuditIds:impacted.map(x=>x.auditId)}),when=new Date().toISOString();
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[when,'AUDITOR_MANAGEMENT_2_0','ACTIVE_CHANGE',email,'CHANGE_INTENT',clean(actor.email),'','',false,'Revalidated auditor assignments',trail]]);
       await sheetsValuesBatchUpdateRaw([{range:'Auditors!D'+target.line,values:[[data.active?'Yes':'No']]}]);
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[new Date().toISOString(),'AUDITOR_MANAGEMENT_2_0','ACTIVE_CHANGE',email,'CHANGE_APPLIED',clean(actor.email),'','',false,'Auditor status changed',trail]]);
       return send(res,200,{ok:true,updated:1,active:data.active});
     }catch(e){return send(res,503,{ok:false,error:'AUDITOR_ACTIVE_SAVE_UNCONFIRMED',detail:clean(e?.message||e)})}
   }
+  if(u.pathname==='/api/v1/internal/staff/manager-profile'&&req.method==='POST'){
+    if(!staffReady20(process.env)||!sessionConfigured()||
+       !safeEq(clean(req.headers['x-ams-staff-provision']),SESSION_SECRET))
+      return send(res,404,{ok:false,error:'NOT_FOUND'});
+    const actor=await sessionFromRequestValidated(req);
+    if(clean(actor?.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'STAFF_MANAGER_REQUIRED'});
+    let data;
+    try{data=await readStaffProfileBody(req);}
+    catch{return send(res,400,{ok:false,error:'STAFF_INPUT_INVALID'});}
+    const uid=clean(data?.managerUid),previousName=clean(data?.previousName),previousEmail=clean(data?.previousEmail).toLowerCase();
+    const name=clean(data?.name),email=clean(data?.email).toLowerCase();
+    if(!uid||!previousName||!previousEmail||!name||name.length>160||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      return send(res,400,{ok:false,error:'STAFF_INPUT_INVALID'});
+    try{
+      const store=referenceProfileStore20();
+      const profiles=await referenceProfileTable20(store,'auditors');
+      const ec=col(profiles.headers,['E-mail','Email']),nc=col(profiles.headers,['Name']),uc=col(profiles.headers,['Auditor_UID','Auditor UID']);
+      const rc=col(profiles.headers,['Role']);
+      const target=profiles.rows.find(row=>row.key===uid);
+      if(!target||val(target.cells,uc)!==uid||val(target.cells,rc).toLowerCase()!=='manager')
+        return send(res,409,{ok:false,error:'STAFF_MANAGER_NOT_FOUND'});
+      const actorUid=referenceAuditorManagerUid20(profiles,actor);
+      if(val(target.cells,nc)!==previousName||val(target.cells,ec).toLowerCase()!==previousEmail)
+        return send(res,409,{ok:false,error:'STAFF_RECORD_CHANGED_OR_EMAIL_EXISTS'});
+      if(name===previousName&&email===previousEmail)return send(res,200,{ok:true,updated:0});
+      if(name!==previousName&&profiles.rows.some(row=>row.key!==uid&&val(row.cells,nc).toLowerCase()===name.toLowerCase()))
+        return send(res,409,{ok:false,error:'AUDITOR_NAME_EXISTS'});
+      const cells=[...target.cells],when=new Date().toISOString();
+      cells[nc]=name;
+      const changes=[{table:'auditors',meta:profiles.meta,headers:profiles.headers,rowCount:profiles.rows.length,
+        writer:'CLOUD_RUN_STAFF_MANAGER_EDIT',puts:[{row:{key:uid,rowIndex:target.rowIndex,cells}}]}];
+      const auditFields=[];
+      let staffEmailGuard=null;
+      if(name!==previousName)auditFields.push({field:'Name',old:previousName,newValue:name});
+      if(email!==previousEmail){
+        const observerStore=createStaffObserverStore20({getToken:accessToken});
+        if(await observerStore.read(email))return send(res,409,{ok:false,error:'STAFF_EMAIL_ALREADY_IN_USE'});
+        const identity=await referenceProfileTable20(store,'auditor_identity_versions');
+        const actors=profiles.rows.map(row=>({uid:val(row.cells,uc),email:val(row.cells,ec)}));
+        const versions=rotationIdentityVersions(referenceMatrix20(identity));
+        let transition;
+        try{transition=planAuditorEmailTransition(actors,versions,{uid,oldEmail:previousEmail,newEmail:email,at:when});}
+        catch(error){return send(res,409,{ok:false,error:'STAFF_MANAGER_EMAIL_REJECTED',reason:clean(error.message)});}
+        const vh=identity.headers,versionUid=col(vh,['Auditor_UID','Auditor UID']),versionEmail=col(vh,['Email_Normalized','Email']);
+        const state=col(vh,['State','Status']),validTo=col(vh,['Valid_To_UTC','Valid to UTC']);
+        if([versionUid,versionEmail,state,validTo,col(vh,['Version_ID']),col(vh,['Valid_From_UTC'])].some(index=>index<0))
+          return send(res,409,{ok:false,error:'STAFF_MANAGER_EMAIL_REJECTED'});
+        const old=identity.rows.find(row=>val(row.cells,versionUid)===uid&&val(row.cells,versionEmail).toLowerCase()===previousEmail&&val(row.cells,state).toUpperCase()==='ACTIVE');
+        if(!old)return send(res,409,{ok:false,error:'STAFF_MANAGER_EMAIL_REJECTED'});
+        const oldCells=[...old.cells],newId=randomUUID();
+        oldCells[state]=transition.oldVersion.state;oldCells[validTo]=when;
+        const newFields={Version_ID:newId,Auditor_UID:uid,Email_Normalized:email,Valid_From_UTC:when,Valid_To_UTC:'',
+          State:'ACTIVE',Created_At_UTC:when,Created_By:actor.email,Approved_At_UTC:when,Approved_By:actor.email,Reason:'Manager profile email change'};
+        const newCells=vh.map(header=>Object.entries(newFields).find(([field])=>key(field)===key(header))?.[1]??'');
+        changes.push({table:'auditor_identity_versions',meta:identity.meta,headers:vh,rowCount:identity.rows.length+1,
+          writer:'CLOUD_RUN_STAFF_MANAGER_EDIT',puts:[{row:{key:old.key,rowIndex:old.rowIndex,cells:oldCells}},
+            {create:true,row:{key:newId,rowIndex:Math.max(1,...identity.rows.map(row=>row.rowIndex))+1,cells:newCells}}]});
+        staffEmailGuard=observerStore.emailUnclaimed(email);
+        cells[ec]=email;
+        auditFields.push({field:'Email',old:previousEmail,newValue:email});
+      }
+      await store.commitChanges(changes,{staffEmailGuard,auditEvent:{id:'STAFF_MANAGER_PROFILE_'+randomUUID(),actorUid,
+        entityUid:uid,action:'STAFF_MANAGER_PROFILE_EDIT',at:when,changes:auditFields}});
+      return send(res,200,{ok:true,updated:1,signInAgain:actorUid===uid&&email!==previousEmail});
+    }catch(error){
+      if(error.message==='REFERENCE_FIRESTORE_CONFLICT')return send(res,409,{ok:false,error:'STAFF_RECORD_CHANGED_OR_EMAIL_EXISTS'});
+      return send(res,503,{ok:false,error:'STAFF_MANAGER_SAVE_UNCONFIRMED'});
+    }
+  }
   if(u.pathname==='/api/v1/manager/auditor-management/create'&&req.method==='POST'){
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>8000)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'})}
     let data;try{data=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
+    const staffCreate=staffReady20(process.env)&&sessionConfigured()&&
+      safeEq(clean(req.headers['x-ams-staff-provision']),SESSION_SECRET);
     const name=clean(data?.name),email=clean(data?.email).toLowerCase(),area=clean(data?.area),role=clean(data?.role||'Auditor');
-    if(!name||name.length>160||!email||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||role!=='Auditor')return send(res,400,{ok:false,error:'INVALID_AUDITOR_IDENTITY'});
+    if(!name||name.length>160||!email||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||(!staffCreate&&role!=='Auditor')||!['Auditor','Manager'].includes(role))return send(res,400,{ok:false,error:'INVALID_AUDITOR_IDENTITY'});
     try{
-      const readBatch=await sheetsBatchGet(['Auditors!A1:AZ1000','Auditor_Identity_Versions!A1:P2000']),read=readBatch[0]?.values||[],versionValues=readBatch[1]?.values||[],headers=read[0]||[],ec=col(headers,['E-mail','Email']),nc=col(headers,['Name']);
+      const store=nativeReferenceProfileWrites20?referenceProfileStore20():null;
+      const snapshots=store?await Promise.all(['auditors','auditor_identity_versions'].map(table=>referenceProfileTable20(store,table))):null;
+      const readBatch=snapshots?snapshots.map(snapshot=>({values:referenceMatrix20(snapshot)})):
+       await sheetsBatchGet(['Auditors!A1:AZ1000','Auditor_Identity_Versions!A1:P2000']);
+      const read=readBatch[0]?.values||[],versionValues=readBatch[1]?.values||[],headers=read[0]||[],ec=col(headers,['E-mail','Email']),nc=col(headers,['Name']);
       if(ec<0||nc<0)return send(res,409,{ok:false,error:'AUDITORS_SCHEMA_MISSING'});
       if(read.slice(1).some(row=>clean(row[ec]).toLowerCase()===email))return send(res,409,{ok:false,error:'AUDITOR_EMAIL_EXISTS'});
       if(read.slice(1).some(row=>clean(row[nc]).toLowerCase()===name.toLowerCase()))return send(res,409,{ok:false,error:'AUDITOR_NAME_EXISTS'});
+      if(staffCreate&&!store)return send(res,503,{ok:false,error:'STAFF_FIRESTORE_WRITE_UNAVAILABLE'});
+      if(staffReady20(process.env)&&await createStaffObserverStore20({getToken:accessToken}).read(email))
+        return send(res,409,{ok:false,error:'STAFF_EMAIL_ALREADY_IN_USE'});
+      const active=staffCreate&&role==='Manager'&&data.active===true;
       const row=headers.map(()=>''),put=(field,value)=>{const i=headers.indexOf(field);if(i>=0)row[i]=value};
-      put('Name',name);row[ec]=email;put('Active','No');put('Role',role);put('Area',area);put('Default time zone',clean(data?.timezone)||'Europe/Madrid');put('Qualification_Withdrawals_JSON','[]');
+      put('Name',name);row[ec]=email;put('Active',active?'Yes':'No');put('Role',role);put('Area',area);put('Default time zone',clean(data?.timezone)||'Europe/Madrid');put('Qualification_Withdrawals_JSON','[]');
       const uidColumn=col(headers,['Auditor_UID','Auditor UID']),vh=versionValues[0]||[],ve=col(vh,['Email_Normalized']),vu=col(vh,['Auditor_UID']),vf=col(vh,['Valid_From_UTC']),vs=col(vh,['State']),vv=col(vh,['Version_ID']);
       if(uidColumn<0||[ve,vu,vf,vs,vv].some(i=>i<0))throw Error('AUDITOR_CREATE_VERSIONED_UID_SCHEMA_REQUIRED');
       if(versionValues.slice(1).some(r=>val(r,ve).toLowerCase()===email))return send(res,409,{ok:false,error:'AUDITOR_EMAIL_ALIAS_ALREADY_RESERVED'});
       const newUid=randomUUID(),versionId=randomUUID(),stamp=new Date().toISOString(),versionRow=vh.map(()=>''),vput=(field,value)=>{const i=col(vh,[field]);if(i>=0)versionRow[i]=value};
-      row[uidColumn]=newUid;vput('Version_ID',versionId);vput('Auditor_UID',newUid);vput('Email_Normalized',email);vput('Valid_From_UTC',stamp);vput('State','ACTIVE');vput('Created_At_UTC',stamp);vput('Created_By',clean(actor.email));vput('Approved_At_UTC',stamp);vput('Approved_By',clean(actor.email));vput('Reason','New inactive auditor identity');
+      row[uidColumn]=newUid;vput('Version_ID',versionId);vput('Auditor_UID',newUid);vput('Email_Normalized',email);vput('Valid_From_UTC',stamp);vput('State','ACTIVE');vput('Created_At_UTC',stamp);vput('Created_By',clean(actor.email));vput('Approved_At_UTC',stamp);vput('Approved_By',clean(actor.email));vput('Reason','New Staff '+role+' identity');
+      if(store){
+        const actorUid=referenceAuditorManagerUid20(snapshots[0],actor);
+        const qualifications=createAuditorScopeQualificationsFirestore20({projectId:'audit-management-system-dev',getToken:accessToken});
+        assertAuditorQualificationFirestoreRoster20(read,await qualifications.readSnapshot());
+        const qualificationProvision=await qualifications.prepareEmptyAuditor(newUid);
+        const changes=[['auditors',newUid,row],['auditor_identity_versions',versionId,versionRow]].map(([table,key,cells],i)=>{
+         const {meta,headers,rows}=snapshots[i];
+         return {table,meta,headers,rowCount:rows.length+1,writer:'CLOUD_RUN_AUDITOR_CREATE',
+          puts:[{create:true,row:{key,rowIndex:Math.max(1,...rows.map(item=>item.rowIndex))+1,cells}}]};
+        });
+        await store.commitChanges(changes,{qualificationProvision,staffEmailGuard:staffReady20(process.env)?createStaffObserverStore20({getToken:accessToken}).emailUnclaimed(email):null,auditEvent:{
+         id:'AUDITOR_CREATE_'+randomUUID(),actorUid,entityUid:newUid,action:role==='Manager'?'STAFF_MANAGER_CREATE':'AUDITOR_CREATE',at:stamp
+        }});
+        return send(res,200,{ok:true,email,role,active,auditorUid:newUid});
+      }
       const auditId=randomUUID(),detail=JSON.stringify({auditId,name,email,actor:clean(actor.email),active:'No'});
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[new Date().toISOString(),'AUDITOR_MANAGEMENT_2_0','AUDITOR_CREATE',email,'CHANGE_INTENT',clean(actor.email),'','',false,'Create inactive auditor',detail]]);
       await sheetsAtomicAuditorCreate(row,versionRow);
@@ -3488,7 +4295,11 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       if(field==='Default time zone'&&c.value&&!/^[A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?$/.test(c.value))return send(res,400,{ok:false,error:'INVALID_AUDITOR_TIMEZONE'});
     }
     try{
-      const v=await sheetsBatchGet(['Auditors!A1:AZ1000']),values=v[0]?.values||[],h=values[0]||[],emailCol=col(h,['E-mail','Email']);
+      const store=process.env.AMS_RUNTIME_ENV==='PROD'&&prodFirestoreOnly20()
+       ?createReferenceTablesFirestoreStore20({projectId:process.env.AMS_GCP_PROJECT,getToken:accessToken,productionStaffProfile:true})
+       :nativeReferenceProfileWrites20?referenceProfileStore20():null;
+      const snapshot=store?await referenceProfileTable20(store,'auditors'):null;
+      const values=snapshot?referenceMatrix20(snapshot):(await sheetsBatchGet(['Auditors!A1:AZ1000']))[0]?.values||[],h=values[0]||[],emailCol=col(h,['E-mail','Email']);
       const hits=values.slice(1).map((row,i)=>({row,index:i+2})).filter(x=>emailCol>=0&&clean(x.row[emailCol]).toLowerCase()===email);
       if(hits.length!==1)return send(res,409,{ok:false,error:'AUDITOR_IDENTITY_NOT_UNIQUE'});
       const target=hits[0],updates=[],diffs=[];
@@ -3498,7 +4309,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
         let n=j+1,letter='';while(n){n--;letter=String.fromCharCode(65+n%26)+letter;n=Math.floor(n/26)}
         updates.push({range:'Auditors!'+letter+target.index,values:[[c.value]]});
       }
-      if(!updates.length)return send(res,200,{ok:true,updated:0});
+      if(!updates.length)return send(res,200,{ok:true,updated:0});if(store){const entityUid=val(target.row,col(h,['Auditor_UID','Auditor UID']));const result=await commitReferenceProfile20({store,table:'auditors',snapshot,entityUid,actor,changes});return send(res,200,{ok:true,...result});}
       const now=new Date().toISOString(),id=createHash('sha256').update(email+now+JSON.stringify(diffs)).digest('hex').slice(0,24),details=JSON.stringify({id,auditorEmail:email,actor:clean(actor.email).toLowerCase(),changes:diffs});
       await sheetsValuesAppend('Diagnostics_Log!A:K',[[now,'AUDITOR_MANAGEMENT_2_0','PROFILE_EDIT',email,'CHANGE_INTENT',clean(actor.email),'','',false,'Manager profile change validated',details]]);
       await sheetsValuesBatchUpdateRaw(updates);
@@ -3605,10 +4416,14 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     try{
-      const firestoreQualificationRead=scope20FirestoreQualificationReadEnabled();
-      const batches=await sheetsBatchGet(['Auditors!A1:AZ1000','Config_Scopes!A1:Z200','Audit planning!A1:BW2500']);
+      const production=process.env.AMS_RUNTIME_ENV==='PROD'&&prodFirestoreOnly20();
+      const store=referenceProfileReadStore20(),native=store?await referenceAuditorAssignments20(store):null;const firestoreQualificationRead=Boolean(native)||scope20FirestoreQualificationReadEnabled();
+      const batches=native?[{values:native.auditors},{values:native.scopes},{values:native.planning}]:await sheetsBatchGet(['Auditors!A1:AZ1000','Config_Scopes!A1:Z200','Audit planning!A1:BW2500']);
       const av=batches[0]?.values||[],h=av[0]||[],sc=batches[1]?.values||[],sh=sc[0]||[],planning=batches[2]?.values||[],ph=planning[0]||[];
-      const qualificationSnapshot=firestoreQualificationRead?await scope20FirestoreQualificationSnapshot20(av):null;
+      const qualificationSnapshot=native?await createAuditorScopeQualificationsFirestore20({
+        projectId:production?process.env.AMS_GCP_PROJECT:'audit-management-system-dev',
+        getToken:accessToken,productionReadOnly:production
+      }).readSnapshot():firestoreQualificationRead?await scope20FirestoreQualificationSnapshot20(av):null;if(native)assertAuditorQualificationFirestoreRoster20(av,qualificationSnapshot);
       const qualificationByUid=new Map((qualificationSnapshot?.records||[]).map(record=>[record.auditorUid,new Set(record.qualifiedScopeCodes)]));
       const field=(row,names)=>{const i=col(h,names);return i<0?'':String(row[i]??'')};
       const scopeIndex=col(sh,['ScopeCode','Scope Code']),displayIndex=col(sh,['DisplayName','Display Name']);
@@ -3627,8 +4442,8 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
           const def=scopeCatalog(sc).find(x=>x.scopeCode===scope.code),i=col(h,[scope.code,scope.name,def?.slotKey].filter(Boolean));
           return i>=0&&/^(x|yes|true|1)$/i.test(clean(row[i]));
         }).map(scope=>scope.code);
-        const linkedAudits=audits.filter(a=>directResolveAuditorEmail(av,val(a,assigned))===email||directResolveAuditorEmail(av,val(a,preassigned))===email);const futureAudits=linkedAudits.length;const qualificationConflicts=linkedAudits.filter(a=>scopes.some(scope=>{const def=scopeCatalog(sc).find(x=>x.scopeCode===scope.code);return [scope.code,scope.name,def?.slotKey].filter(Boolean).some(alias=>{const p=col(ph,[alias]);return p>=0&&yes(a[p])})&&!qualified.includes(scope.code)})).map(a=>({auditId:val(a,col(ph,['Audit ID'])),status:val(a,col(ph,['Status']))}));
-        let withdrawals=[];try{withdrawals=JSON.parse(field(row,['Qualification_Withdrawals_JSON'])||'[]');if(!Array.isArray(withdrawals))withdrawals=[]}catch{withdrawals=[]}return {name:field(row,['Name']),email,active:yes(field(row,['Active'])),role:field(row,['Role']),area:field(row,['Area']),timezone:field(row,['Default time zone']),blockedWeekdays:field(row,['Blocked weekdays']),homeBase:field(row,['Default departure from']),phone:field(row,['Mobile telephone']),qualifications:qualified,withdrawals,futureAudits,qualificationConflicts,qualificationConflictCount:qualificationConflicts.length};
+        const linkedAudits=audits.filter(a=>native?auditAssignmentHasUid20(ph,a,val(row,auditorUidColumn)):directResolveAuditorEmail(av,val(a,assigned))===email||directResolveAuditorEmail(av,val(a,preassigned))===email);const futureAudits=linkedAudits.length;const qualificationConflicts=linkedAudits.filter(a=>scopes.some(scope=>{const def=scopeCatalog(sc).find(x=>x.scopeCode===scope.code);return [scope.code,scope.name,def?.slotKey].filter(Boolean).some(alias=>{const p=col(ph,[alias]);return p>=0&&yes(a[p])})&&!qualified.includes(scope.code)})).map(a=>({auditId:val(a,col(ph,['Audit ID'])),status:val(a,col(ph,['Status']))}));
+        let withdrawals=[];try{withdrawals=JSON.parse(field(row,['Qualification_Withdrawals_JSON'])||'[]');if(!Array.isArray(withdrawals))withdrawals=[]}catch{withdrawals=[]}return {name:field(row,['Name']),email,auditorUid,active:yes(field(row,['Active'])),role:field(row,['Role']),area:field(row,['Area']),timezone:field(row,['Default time zone']),blockedWeekdays:field(row,['Blocked weekdays']),homeBase:field(row,['Default departure from']),phone:field(row,['Mobile telephone']),qualifications:qualified,withdrawals,futureAudits,qualificationConflicts,qualificationConflictCount:qualificationConflicts.length};
       });
       return send(res,200,{ok:true,readOnly:true,source:'Auditors',scopeCatalog:scopes,rows,count:rows.length});
     }catch(e){return send(res,503,{ok:false,error:'AUDITOR_MANAGEMENT_READ_FAILED',detail:clean(e?.message||e)})}
@@ -3643,6 +4458,34 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(!uid)return send(res,400,{ok:false,error:'COMPANY_UID_REQUIRED'});
     try{validateAuditorCompanyChanges(changes)}catch(e){return send(res,400,{ok:false,error:clean(e.message)})}
     try{
+      const companyStore=referenceCompanyWriteStore20();
+      if(companyStore){
+        const store=companyStore,read=firestoreToolkitBaseSource20();
+        if(!read)throw Error('TOOLKIT_FIRESTORE_SOURCE_UNAVAILABLE');
+        const [snapshot,[planning,auditors,,,history]]=await Promise.all([
+          referenceProfileTable20(store,'companies'),read({includePreassignment:true})
+        ]);
+        const auditorUid=currentAuditorUid20(auditors,actor.email,{required:true});
+        const ownsByUid=(values,columns)=>{
+          const [headers,...rows]=values,company=col(headers,['Company_UID','Company UID']);
+          const owners=columns.map(name=>col(headers,[name])).filter(index=>index>=0);
+          return company>=0&&rows.some(row=>val(row,company)===uid&&owners.some(index=>val(row,index)===auditorUid));
+        };
+        if(!ownsByUid(planning,['Auditor_UID','Assigned_Auditor_UID','Preassigned_Auditor_UID'])&&
+           !ownsByUid(history,['Auditor_UID']))
+          return send(res,403,{ok:false,error:'AUDITOR_COMPANY_NOT_AUTHORIZED'});
+        const company=snapshot.rows.find(row=>row.key===uid);
+        if(!company)return send(res,409,{ok:false,error:'COMPANY_NOT_UNIQUE_OR_MISSING'});
+        for(const [field,change] of Object.entries(changes)){
+          const index=snapshot.headers.indexOf(field);
+          if(index<0)return send(res,409,{ok:false,error:'COMPANY_FIELD_MISSING',field});
+          const old=String(company.cells[index]??'');
+          if(old!==change.value&&old.trim()!==change.expected.trim())
+            return send(res,409,{ok:false,error:'STALE_COMPANY_FIELD',field});
+        }
+        const result=await commitReferenceProfile20({store,table:'companies',snapshot,entityUid:uid,actor,changes});
+        return send(res,200,{ok:true,...result,companyUid:uid});
+      }
       const v=await sheetsBatchGet(['Companies!A1:Y2500','Audit planning!A1:BW2500','Log realized audits!A1:AZ2500','Auditors!A1:R256']);
       const companies=v[0]?.values||[],h=companies[0]||[],id=h.indexOf('Company_UID'),nameCol=h.indexOf('Company');
       const matches=companies.slice(1).map((row,i)=>({row,index:i+2})).filter(x=>id>=0&&clean(x.row[id])===uid);
@@ -3670,15 +4513,28 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='auditor')return send(res,403,{ok:false,error:'AUDITOR_REQUIRED'});
     try{
-      const values=await sheetsBatchGet(['Companies!A1:Y2500','Company_Scopes!A1:M3000','Config_Scopes!A1:Z128','ScopeVersions!A1:I1000','Company_Scope_Hours!A1:M3000','Audit planning!A1:BW2500','Log realized audits!A1:AZ2500','Auditors!A1:R256']);
+      const store=referenceProfileReadStore20();
+      const read=store?firestoreToolkitBaseSource20():null;
+      if(store&&!read)throw Error('TOOLKIT_FIRESTORE_SOURCE_UNAVAILABLE');
+      let values;
+      if(read){
+        const [reference,[planning,auditors,,,history]]=await Promise.all([referenceCompanyManagement20(store),read({includePreassignment:true})]);
+        values=[...reference,{values:planning},{values:history},{values:auditors}];
+      }else{
+        values=await sheetsBatchGet(['Companies!A1:Y2500','Company_Scopes!A1:M3000','Config_Scopes!A1:Z128','ScopeVersions!A1:I1000','Company_Scope_Hours!A1:M3000','Audit planning!A1:BW2500','Log realized audits!A1:AZ2500','Auditors!A1:R256']);
+      }
       const ap=values[5]?.values||[],ah=ap[0]||[],ci=col(ah,['Company_UID','Company UID']),cn=col(ah,['Company']),ca=col(ah,['Assigned to','Assigned auditor','Auditor']),cp=col(ah,['Preassigned Auditor']),cau=col(ah,['Auditor_UID','Assigned_Auditor_UID']),aud=values[7]?.values||[],email=clean(actor.email).toLowerCase(),actorUid=clean(actor.auditorUid||actor.auditorId),uids=new Set(),names=new Set(),openCompanyUids=new Set(),completedCompanyUids=new Set();
       for(const row of ap.slice(1)){
-        if(actorUid&&cau>=0&&clean(val(row,cau))){if(clean(val(row,cau))!==actorUid)continue;}else if(directResolveAuditorEmail(aud,val(row,ca))!==email&&directResolveAuditorEmail(aud,val(row,cp))!==email)continue;
+        if(read){if(!auditAssignmentHasUid20(ah,row,actorUid))continue;}else if(actorUid&&cau>=0&&clean(val(row,cau))){if(clean(val(row,cau))!==actorUid)continue;}else if(directResolveAuditorEmail(aud,val(row,ca))!==email&&directResolveAuditorEmail(aud,val(row,cp))!==email)continue;
         if(ci>=0&&clean(row[ci])){uids.add(clean(row[ci]));openCompanyUids.add(clean(row[ci]));}else if(cn>=0&&clean(row[cn]))names.add(clean(row[cn]).toLowerCase());
       }
       const log=values[6]?.values||[],lh=log[0]||[],lci=col(lh,['Company_UID','Company UID']),lcn=col(lh,['Company']),la=col(lh,['Auditor','Auditor Email','Email']),lau=col(lh,['Auditor_UID','Assigned_Auditor_UID']);
-      for(const row of log.slice(1)){if(actorUid&&lau>=0&&clean(val(row,lau))){if(clean(val(row,lau))!==actorUid)continue;}else if(directResolveAuditorEmail(aud,val(row,la))!==email)continue;if(lci>=0&&clean(row[lci])){uids.add(clean(row[lci]));completedCompanyUids.add(clean(row[lci]));}else if(lcn>=0&&clean(row[lcn]))names.add(clean(row[lcn]).toLowerCase())}
-      const result=buildCompanyManagementReadModel20({companies:values[0]?.values||[],companyScopes:values[1]?.values||[],configScopes:values[2]?.values||[],scopeVersions:values[3]?.values||[],companyHours:values[4]?.values||[]});
+      for(const row of log.slice(1)){if(read){if(!actorUid||val(row,lau)!==actorUid)continue;}else if(actorUid&&lau>=0&&clean(val(row,lau))){if(clean(val(row,lau))!==actorUid)continue;}else if(directResolveAuditorEmail(aud,val(row,la))!==email)continue;if(lci>=0&&clean(row[lci])){uids.add(clean(row[lci]));completedCompanyUids.add(clean(row[lci]));}else if(lcn>=0&&clean(row[lcn]))names.add(clean(row[lcn]).toLowerCase())}
+      const configScopes=values[2]?.values||[];
+      const auditScopes=read&&prodFirestoreOnly20()?companyAuditScopes20({configScopes,
+       planning:[ah,...ap.slice(1).filter(row=>auditAssignmentHasUid20(ah,row,actorUid))],
+       history:[lh,...log.slice(1).filter(row=>actorUid&&val(row,lau)===actorUid)]}):undefined;
+      const result=buildCompanyManagementReadModel20({companies:values[0]?.values||[],companyScopes:values[1]?.values||[],configScopes,scopeVersions:values[3]?.values||[],companyHours:values[4]?.values||[],auditScopes});
       result.companies=result.companies.filter(c=>uids.has(c.companyUid)||(names.has(clean(c.name).toLowerCase())&&result.companies.filter(y=>clean(y.name).toLowerCase()===clean(c.name).toLowerCase()).length===1));
       result.readOnly=true;result.actorRole='AUDITOR';result.activeAuditors=[];result.membershipDiagnostics={visibleCompanies:result.companies.length,openCompanyUidCount:openCompanyUids.size,completedCompanyUidCount:completedCompanyUids.size,combinedUniqueCompanyUids:uids.size,legacyNameFallbackCount:names.size,identityMode:'UID_FIRST'};return send(res,200,result);
     }catch(e){return send(res,409,{ok:false,error:'AUDITOR_COMPANY_READ_FAILED',detail:clean(e?.message||e)})}
@@ -3940,8 +4796,27 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
   if(u.pathname==='/api/v1/manager/company-management'&&req.method==='GET'){
     const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
-    try{const v=await sheetsBatchGet(['Companies!A1:Y2500','Company_Scopes!A1:M3000','Config_Scopes!A1:Z128','ScopeVersions!A1:I1000','Company_Scope_Hours!A1:M3000','Auditors!A1:R256']);
-      const out=buildCompanyManagementReadModel20({companies:v[0]?.values||[],companyScopes:v[1]?.values||[],configScopes:v[2]?.values||[],scopeVersions:v[3]?.values||[],companyHours:v[4]?.values||[]});const aud=v[5]?.values||[],ah=aud[0]||[],ei=ah.indexOf('E-mail'),ni=ah.indexOf('Name'),ai=ah.indexOf('Active'),ri=ah.indexOf('Role');out.activeAuditors=aud.slice(1).filter(r=>ei>=0&&ni>=0&&clean(r[ei])&&(!~ai||['YES','TRUE','1'].includes(clean(r[ai]).toUpperCase()))&&(!~ri||clean(r[ri]).toLowerCase()==='auditor')).map(r=>({email:clean(r[ei]).toLowerCase(),name:clean(r[ni])}));return send(res,200,out);
+    try{
+      const store=referenceProfileReadStore20();
+      let v,auditScopes;
+      if(store&&prodFirestoreOnly20()){
+       const read=firestoreToolkitBaseSource20();
+       const [reference,auditData]=await Promise.all([
+        referenceCompanyManagement20(store),
+        read?.({includePreassignment:true}).catch(error=>{
+         console.error('[COMPANY_AUDIT_SCOPES_UNAVAILABLE]',clean(error?.message||'').slice(0,100));
+         return null;
+        })
+       ]);
+       const [planning,auditors,configScopes,,history]=auditData??[];
+       v=[...reference,{values:auditors??referenceMatrix20(await referenceProfileTable20(store,'auditors'))}];
+       if(auditData)auditScopes=companyAuditScopes20({planning,history,configScopes});
+      }else if(store){
+       v=[...await referenceCompanyManagement20(store),{values:referenceMatrix20(await referenceProfileTable20(store,'auditors'))}];
+      }else{
+       v=await sheetsBatchGet(['Companies!A1:Y2500','Company_Scopes!A1:M3000','Config_Scopes!A1:Z128','ScopeVersions!A1:I1000','Company_Scope_Hours!A1:M3000','Auditors!A1:R256']);
+      }
+      const out=buildCompanyManagementReadModel20({companies:v[0]?.values||[],companyScopes:v[1]?.values||[],configScopes:v[2]?.values||[],scopeVersions:v[3]?.values||[],companyHours:v[4]?.values||[],auditScopes});const aud=v[5]?.values||[],ah=aud[0]||[],ei=ah.indexOf('E-mail'),ni=ah.indexOf('Name'),ai=ah.indexOf('Active'),ri=ah.indexOf('Role');out.activeAuditors=aud.slice(1).filter(r=>ei>=0&&ni>=0&&clean(r[ei])&&(!~ai||['YES','TRUE','1'].includes(clean(r[ai]).toUpperCase()))&&(!~ri||clean(r[ri]).toLowerCase()==='auditor')).map(r=>({email:clean(r[ei]).toLowerCase(),name:clean(r[ni])}));return send(res,200,out);
     }catch(e){return send(res,409,{ok:false,error:'COMPANY_MANAGEMENT_READ_FAILED',detail:clean(e?.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/company-scope-hours'&&req.method==='GET'){
@@ -4006,7 +4881,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2048)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    try{return send(res,200,await createScope20({body,actor,SID,sheetsBatchGet,accessToken,clean}));}
+    try{return send(res,200,await createScope20({body,actor,SID,accessToken,clean,...referenceScopeAdmin20(actor)}));}
     catch(e){return send(res,409,{ok:false,error:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes/cosmetic'&&req.method==='POST'){
@@ -4016,7 +4891,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     let raw='';for await(const part of req)raw+=part;
     if(raw.length>4096)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});
     let body={};try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    try{const saved=await saveScopeCosmetic20(body);if(saved.ok&&!saved.unchanged)console.info(JSON.stringify({event:'SCOPE_MANAGEMENT_20_COSMETIC_CHANGE',actor:clean(actor.email).toLowerCase(),scopeCode:saved.scopeCode,field:saved.field,before:saved.previous,after:saved.value,timestamp:new Date().toISOString()}));return send(res,200,saved);}
+    try{const saved=await saveScopeCosmetic20(body,referenceScopeAdmin20(actor,undefined,{appearance:true}));if(saved.ok&&!saved.unchanged)console.info(JSON.stringify({event:'SCOPE_MANAGEMENT_20_COSMETIC_CHANGE',actor:clean(actor.email).toLowerCase(),scopeCode:saved.scopeCode,field:saved.field,before:saved.previous,after:saved.value,timestamp:new Date().toISOString()}));return send(res,200,saved);}
     catch(e){return send(res,409,{ok:false,error:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes/scheme-version'&&(req.method==='GET'||req.method==='POST')){
@@ -4025,7 +4900,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let body={scopeCode:u.searchParams.get('scopeCode')};
     if(req.method==='POST'){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2048)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}}
-    try{return send(res,200,await scopeSchemeVersion20({method:req.method,body,actor,SID,sheetsBatchGet,accessToken,clean}));}
+    try{return send(res,200,await scopeSchemeVersion20({method:req.method,body,actor,SID,accessToken,clean,...referenceScopeAdmin20(actor)}));}
     catch(e){return send(res,409,{ok:false,error:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes/certification-body'&&req.method==='POST'){
@@ -4035,7 +4910,8 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(process.env.AMS_RUNTIME_ENV!=='DEV')return send(res,403,{ok:false,error:'DEV_ONLY'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2048)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    try{return send(res,200,await updateScopeCertificationBody20({body,actor,SID,sheetsBatchGet,accessToken,clean}));}
+    try{return send(res,200,await updateScopeCertificationBody20({body,actor,SID,accessToken,clean,
+     ...referenceScopeAdmin20(actor,clean(body?.scopeCode))}));}
     catch(e){return send(res,409,{ok:false,error:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes/policy'&&req.method==='POST'){
@@ -4044,7 +4920,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>4096)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    try{return send(res,200,await updateScopePolicy20({body,actor,SID,sheetsBatchGet,accessToken,clean}));}
+    try{return send(res,200,await updateScopePolicy20({body,actor,SID,accessToken,clean,...referenceScopeAdmin20(actor)}));}
     catch(e){return send(res,409,{ok:false,error:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes/impact'&&req.method==='GET'){
@@ -4077,13 +4953,14 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2048)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
-    try{return send(res,200,await activateScopeHoursVersion20({body,actor,SID,sheetsBatchGet,accessToken,clean}));}
+    try{return send(res,200,await activateScopeHoursVersion20({body,actor,SID,accessToken,clean,...referenceScopeAdmin20(actor)}));}
     catch(e){return send(res,409,{ok:false,error:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes/bootstrap-v1'&&req.method==='POST'){
     const actor=await sessionFromRequestValidated(req);
     if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
+    if(prodFirestoreOnly20())return send(res,409,{ok:false,error:'USE_SCOPE_HOURS_VERSION'});
     let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2048)return send(res,413,{ok:false,error:'REQUEST_TOO_LARGE'});}
     let body;try{body=JSON.parse(raw)}catch{return send(res,400,{ok:false,error:'BAD_JSON'})}
     if(body?.confirmation!=='INITIALIZE_CURRENT_V1'||!clean(body?.reason))return send(res,400,{ok:false,error:'EXPLICIT_CONFIRMATION_AND_REASON_REQUIRED'});
@@ -4124,6 +5001,11 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     try{
+      const store=referenceProfileReadStore20();
+      if(store){
+        const table=await referenceProfileTable20(store,'scope_versions');
+        return send(res,200,{ok:true,initialized:true,storage:'PRESENT',revision:table.meta.revision});
+      }
       const token=await accessToken(),url='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(SID)+'?fields=sheets.properties(title,sheetId)';
       const response=await fetch(url,{headers:{authorization:'Bearer '+token}});
       if(!response.ok)throw Error('SHEET_METADATA_HTTP_'+response.status);
@@ -4136,20 +5018,25 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     try{
-      const vr=await sheetsBatchGet(['ScopeVersions!A1:I1000']);
+      const vr=await referenceScopeAdmin20(actor).sheetsBatchGet(['ScopeVersions!A1:I1000']);
       const rows=vr[0]?.values||[],required=['ScopeCode','VersionId','Hours_to_plan','Status','Effective_From','Effective_To','Created_At','Created_By','Change_Reason'],head=(rows[0]||[]).map(clean);
-      if(required.some(h=>!head.includes(h)))return send(res,409,{ok:false,error:'VERSION_SCHEMA_INVALID'});
+      if(required.some(h=>!head.includes(h)&&h!=='Effective_To'))return send(res,409,{ok:false,error:'VERSION_SCHEMA_INVALID'});
       const versions=rows.slice(1).filter(r=>clean(r[head.indexOf('ScopeCode')])).map(r=>Object.fromEntries(required.map(h=>[h,r[head.indexOf(h)]??''])));
       const currents={};for(const v of versions){if(clean(v.Status).toUpperCase()==='CURRENT'){if(currents[v.ScopeCode])return send(res,409,{ok:false,error:'MULTIPLE_CURRENT_VERSIONS'});currents[v.ScopeCode]=v.VersionId;}}
       return send(res,200,{ok:true,initialized:true,versions});
     }catch(e){return send(res,409,{ok:false,initialized:false,error:'VERSION_STORAGE_NOT_READY',detail:clean(e.message||e)});}
   }
   if(u.pathname==='/api/v1/manager/scopes'&&req.method==='GET'){
-    const session=sessionFromRequest(req);
+    const session=await sessionFromRequestValidated(req);
     if(!session)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
     if(clean(session.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
     try{
-      const vr=await sheetsBatchGet(['Config_Scopes!A1:Z128','ScopeVersions!A1:I1000','Certification_Bodies!A1:H200']);
+      const production=process.env.AMS_RUNTIME_ENV==='PROD'&&prodFirestoreOnly20();
+      const vr=production?await Promise.all(
+        ['config_scopes','scope_versions','certification_bodies'].map(async name=>({
+          values:referenceMatrix20(await referenceProfileTable20(referenceProfileReadStore20(),name))
+        }))
+      ):await referenceScopeAdmin20(session).sheetsBatchGet(['Config_Scopes!A1:Z128','ScopeVersions!A1:I1000','Certification_Bodies!A1:H200']);
       const values=vr[0]?.values||[],headers=(values[0]||[]).map(v=>clean(v));
       const versionRows=vr[1]?.values||[],vh=(versionRows[0]||[]).map(v=>clean(v));
       const cbRows=vr[2]?.values||[],cbHeaders=(cbRows[0]||[]).map(v=>clean(v));
@@ -4168,7 +5055,8 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
       const vCode=vh.indexOf('ScopeCode'),vId=vh.indexOf('VersionId'),vStatus=vh.indexOf('Status');
       if(vCode<0||vId<0||vStatus<0)return send(res,409,{ok:false,error:'SCOPE_VERSION_SCHEMA_MISSING'});
       const currentVersions=new Map();for(const row of versionRows.slice(1)){if(clean(row[vStatus]).toUpperCase()!=='CURRENT')continue;const code=clean(row[vCode]);if(currentVersions.has(code))return send(res,409,{ok:false,error:'MULTIPLE_CURRENT_VERSIONS',scopeCode:code});currentVersions.set(code,clean(row[vId]));}
-      const required=['SlotKey','ScopeCode','DisplayName','Active','Archived','Default_hours','Max number audits','Min_Interval_Months','Planning from','Planning to','Certification_Body_ID'];
+      const required=['SlotKey','ScopeCode','DisplayName','Active','Archived','Default_hours','Max number audits','Planning from','Planning to'];
+      if(!production)required.push('Min_Interval_Months','Certification_Body_ID');
       const missing=required.filter(h=>!headers.includes(h));
       if(missing.length)return send(res,409,{ok:false,error:'SCOPE_SCHEMA_MISSING',missing});
       const get=(r,h)=>r[headers.indexOf(h)]??'';
@@ -4180,7 +5068,7 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
         minimumIntervalMonths:get(r,'Min_Interval_Months'),planningFrom:get(r,'Planning from'),planningTo:get(r,'Planning to'),
         policy:Object.fromEntries(headers.map((h,i)=>[h,r[i]??'']))
       }));
-      if(rows.some(x=>x.active&&(!x.certificationBodyId||!certificationBodyById.get(x.certificationBodyId)?.active)))return send(res,409,{ok:false,error:'ACTIVE_SCOPE_CERTIFICATION_BODY_MISSING_OR_INACTIVE'});
+      if(!production&&rows.some(x=>x.active&&(!x.certificationBodyId||!certificationBodyById.get(x.certificationBodyId)?.active)))return send(res,409,{ok:false,error:'ACTIVE_SCOPE_CERTIFICATION_BODY_MISSING_OR_INACTIVE'});
       return send(res,200,{ok:true,readOnly:true,rows,certificationBodies,versionStorageInitialized:false});
     }catch(e){return send(res,500,{ok:false,error:'SCOPE_READ_FAILED',detail:clean(e?.message||e)});}
   }
@@ -4216,14 +5104,25 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
    return send(res,result.status,result.payload);
   }
   if(u.pathname==='/api/v1/internal/dev-manager-enrichment-source'&&req.method==='POST'){
-   if(process.env.AMS_RUNTIME_ENV!=='DEV'||process.env.K_SERVICE!=='ams-fase12-dev'||!sessionConfigured())return send(res,404,{ok:false,error:'NOT_FOUND'});
+   if(!sessionConfigured()||!prodFirestoreOnly20()&&(process.env.AMS_RUNTIME_ENV!=='DEV'||process.env.K_SERVICE!=='ams-fase12-dev'))return send(res,404,{ok:false,error:'NOT_FOUND'});
    if(!safeEq(clean(req.headers['x-ams-internal-secret']),SESSION_SECRET))return send(res,403,{ok:false,error:'FORBIDDEN'});
    const actor=await sessionFromRequestValidated(req);if(!actor)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
    if(clean(actor.role).toLowerCase()!=='manager')return send(res,403,{ok:false,error:'MANAGER_REQUIRED'});
    try{return send(res,200,await managerEnrichmentSource20(actor.email));}
    catch(e){return send(res,500,{ok:false,error:'MANAGER_ENRICHMENT_SOURCE_FAILED',detail:clean(e?.message||e)});}
   }
-  if(u.pathname==='/api/v1/manager/open'&&req.method==='GET'){const s=await sessionFromRequestValidated(req);if(!s)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});const role=clean(s.role).toLowerCase();if(!['manager','auditor'].includes(role))return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'});try{return send(res,200,role==='auditor'?await auditorOpenRead(clean(s.email).toLowerCase()):await managerOpenRead(clean(s.email).toLowerCase(),undefined,managerGridSnapshotRequested20(req,role)));}catch(e){return send(res,500,{ok:false,error:'OPEN_GRID_READ_FAILED',detail:clean(e?.message||e)});}}
+  if(u.pathname==='/api/v1/manager/open'&&req.method==='GET'){
+    const s=await sessionFromRequestValidated(req);
+    if(!s)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});
+    const role=clean(s.role).toLowerCase(),email=clean(s.email).toLowerCase();
+    if(!['manager','auditor'].includes(role))return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'});
+    try{
+      const grid=role==='auditor'?await auditorOpenRead(email,managerGridSnapshotRequested20(req,role)):
+        await managerOpenRead(email,undefined,managerGridSnapshotRequested20(req,role));
+      return send(res,200,{...grid,actorRole:role==='auditor'?'Auditor':'Manager',
+        swapDateOverlayAvailable:process.env.AMS_RUNTIME_ENV==='DEV'});
+    }catch(e){return send(res,500,{ok:false,error:'OPEN_GRID_READ_FAILED',detail:clean(e?.message||e)});}
+  }
   if(u.pathname==='/api/v1/internal/dev-auditor-uid'&&req.method==='POST'){
     if(process.env.AMS_RUNTIME_ENV!=='DEV'||!sessionConfigured())return send(res,404,{ok:false,error:'NOT_FOUND'});
     if(!safeEq(clean(req.headers['x-ams-internal-secret']),SESSION_SECRET))return send(res,403,{ok:false,error:'FORBIDDEN'});
@@ -4231,16 +5130,33 @@ http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){if(!ORIGIN)return 
     let body;try{body=JSON.parse(raw);}catch{return send(res,400,{ok:false,error:'BAD_JSON'});}
     const email=clean(body?.email).toLowerCase();
     if(!email||email!==clean(process.env.AMS_DEV_AUDITOR_EMAIL).toLowerCase())return send(res,403,{ok:false,error:'DEV_AUDITOR_NOT_CONFIGURED'});
-    try{const result=await validateVersionedAuditorLogin(email);return result.ok&&result.uid?send(res,200,{ok:true,auditorUid:result.uid}):send(res,409,{ok:false,error:result.error||'AUDITOR_UID_UNAVAILABLE'});}
+    try{
+      if(nativeReferenceProfileWrites20&&process.env.AMS_DEV_FIRESTORE_AUDITOR_EMAIL_WRITE_ENABLED==='true'){
+        const store=referenceProfileStore20();
+        const [profiles,versions]=await Promise.all(['auditors','auditor_identity_versions'].map(table=>referenceProfileTable20(store,table)));
+        const values=referenceMatrix20(profiles),h=values[0];
+        const ec=col(h,['E-mail','Email']),uc=col(h,['Auditor_UID','Auditor UID']);
+        if(ec<0||uc<0)throw Error('DEV_AUDITOR_PROFILE_SCHEMA_REQUIRED');
+        const index=buildAuditorIdentityIndex(values.slice(1).map(row=>({uid:val(row,uc),email:val(row,ec)})),
+          rotationIdentityVersions(referenceMatrix20(versions)));
+        const uid=resolveAuditorUid(index,email),current=index.byUid.get(uid)?.email;
+        if(!current||currentAuditorLoginUid(index,current,new Date().toISOString())!==uid||
+           currentAuditorUid20(values,current,{required:true})!==uid)
+          return send(res,409,{ok:false,error:'AUDITOR_UID_UNAVAILABLE'});
+        return send(res,200,{ok:true,auditorUid:uid,email:current});
+      }
+      const result=await validateVersionedAuditorLogin(email);
+      return result.ok&&result.uid?send(res,200,{ok:true,auditorUid:result.uid}):send(res,409,{ok:false,error:result.error||'AUDITOR_UID_UNAVAILABLE'});
+    }
     catch(e){return send(res,503,{ok:false,error:'AUDITOR_IDENTITY_LOOKUP_FAILED',detail:clean(e.message)});}
   }
-  if(u.pathname==='/api/v1/session'&&req.method==='GET'){if(req.headers.origin&&(!ORIGIN||req.headers.origin!==ORIGIN))return send(res,403,{ok:false,error:'ORIGIN_FORBIDDEN'});const s=await sessionFromRequestValidated(req);return s?send(res,200,{ok:true,identity:{email:s.email,role:s.role},expiresAt:s.exp}):send(res,401,{ok:false,error:'SESSION_REQUIRED'});}
+  if(u.pathname==='/api/v1/session'&&req.method==='GET'){if(req.headers.origin&&(!ORIGIN||req.headers.origin!==ORIGIN))return send(res,403,{ok:false,error:'ORIGIN_FORBIDDEN'});const s=await sessionFromRequestValidated(req);return s?send(res,200,{ok:true,identity:{email:s.email,role:s.role,auditorUid:s.auditorUid},expiresAt:s.exp,productionFirestoreOnly:prodFirestoreOnly20()}):send(res,401,{ok:false,error:'SESSION_REQUIRED'});}
   if(u.pathname!=='/api/v1/planning/workspace'||req.method!=='GET')return send(res,404,{ok:false,error:'NOT_FOUND'});
   const session=await sessionFromRequestValidated(req);if(!session)return send(res,401,{ok:false,error:'SESSION_REQUIRED'});if(!['manager','auditor'].includes(clean(session.role).toLowerCase()))return send(res,403,{ok:false,error:'ROLE_FORBIDDEN'});
   const id=clean(u.searchParams.get('auditId'));
   if(req.headers.origin&&(!ORIGIN||req.headers.origin!==ORIGIN))return send(res,403,{ok:false,error:'ORIGIN_FORBIDDEN'});
   if(!id)return send(res,400,{ok:false,error:'AUDIT_ID_REQUIRED'});
-  if(!SID)return send(res,500,{ok:false,error:'DEV_SSOT_SPREADSHEET_ID_NOT_CONFIGURED'});
+  if(!SID&&!prodFirestoreOnly20())return send(res,500,{ok:false,error:'DEV_SSOT_SPREADSHEET_ID_NOT_CONFIGURED'});
   try{return send(res,200,await focused(id,session));}
-  catch(e){return send(res,500,{ok:false,error:'DIRECT_SHEETS_READ_FAILED',detail:clean(e?.message||e)});}
+  catch(e){return send(res,500,{ok:false,error:prodFirestoreOnly20()?'PLANNING_FIRESTORE_READ_FAILED':'DIRECT_SHEETS_READ_FAILED',detail:clean(e?.message||e)});}
 }).listen(PORT,'0.0.0.0');

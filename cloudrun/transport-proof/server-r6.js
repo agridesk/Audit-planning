@@ -180,7 +180,19 @@ http.createServer(async(req,res)=>{
   let raw='';try{if(req.method!=='GET'&&req.method!=='HEAD')raw=await readRaw(req);}catch(e){return sendJson(res,413,{ok:false,error:clean(e?.message||e)});}
   const u=new URL(req.url||'/', 'http://localhost');
   if(req.method==='POST'&&u.pathname==='/api/v1/planning/direct-commit'){
-    let body={};try{body=JSON.parse(raw||'{}');}catch{return sendJson(res,400,{success:false,error:'BAD_JSON'});}const ids=[...new Set([clean(body?.auditId),...(Array.isArray(body?.visitAuditIds)?body.visitAuditIds.map(clean):[]),...(Array.isArray(body?.visitMembers)?body.visitMembers.map(x=>clean(x?.auditId)):[])].filter(Boolean))];if(ids.length>1){const identity=await innerSession(req);if(!identity)return sendJson(res,401,{success:false,error:'SESSION_REQUIRED'});if(clean(identity.role).toLowerCase()!=='manager')return sendJson(res,403,{success:false,error:'ROLE_FORBIDDEN'});try{return sendJson(res,200,await combinedCommit(identity,body,req));}catch(e){return sendJson(res,409,{success:false,error:clean(e?.message||e),build:BUILD,owner:'CLOUD_RUN_DIRECT_SHEETS_COMBINED_VISIT'});}}
+    let body={};
+    try{body=JSON.parse(raw||'{}');}catch{return sendJson(res,400,{success:false,error:'BAD_JSON'});}
+    const ids=[...new Set([clean(body?.auditId),...(Array.isArray(body?.visitAuditIds)?body.visitAuditIds.map(clean):[]),
+      ...(Array.isArray(body?.visitMembers)?body.visitMembers.map(x=>clean(x?.auditId)):[])].filter(Boolean))];
+    if(ids.length>1){
+      if(process.env.AMS_RUNTIME_ENV==='PROD')
+        return sendJson(res,409,{success:false,error:'PROD_COMBINED_VISIT_CANONICAL_WRITER_REQUIRED',writeOutcome:'NOT_COMMITTED'});
+      const identity=await innerSession(req);
+      if(!identity)return sendJson(res,401,{success:false,error:'SESSION_REQUIRED'});
+      if(clean(identity.role).toLowerCase()!=='manager')return sendJson(res,403,{success:false,error:'ROLE_FORBIDDEN'});
+      try{return sendJson(res,200,await combinedCommit(identity,body,req));}
+      catch(e){return sendJson(res,409,{success:false,error:clean(e?.message||e),build:BUILD,owner:'CLOUD_RUN_DIRECT_SHEETS_COMBINED_VISIT'});}
+    }
   }
   try{if(req.method==='POST'&&u.pathname==='/api/v1/planning/direct-commit')return await withCombinedLock(()=>proxy(req,res,raw));return await proxy(req,res,raw);}catch(e){return sendJson(res,502,{ok:false,error:'R6_PROXY_FAILED',detail:clean(e?.message||e),build:BUILD});}
 }).listen(PUBLIC_PORT,'0.0.0.0');

@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
 import {preparePlanningBackfill,createPlanningBackfillRunner} from './planning-atomic-backfill-20.js';
-const heads=['Audit ID','Status','Assigned to','Planning JSON','Last decision timestamp','Status since','Date - Planned'];
+const heads=['Audit ID','Status','Assigned to','Planning JSON','Last decision timestamp','Status since','Date - Planned','Auditor_UID'];
 const plan=blocks=>JSON.stringify({blocks});
-const valid=[heads,['A1','Approved','a@example.test',plan([{date:'2027-03-01',start:'09:00',end:'10:00'}]),'2026-10-28','2026-10-28'],['A2','Pending Planning','','','',''],['A3','Accepted','b@example.test',plan([{date:'2027-03-01',start:'09:30',end:'11:00'}]),'2026-10-28','2026-10-28']];
+const valid=[heads,['A1','Approved','a@example.test',plan([{date:'2027-03-01',start:'09:00',end:'10:00'}]),'2026-10-28','2026-10-28','','aud-1'],['A2','Pending Planning','','','','','',''],['A3','Accepted','b@example.test',plan([{date:'2027-03-01',start:'09:30',end:'11:00'}]),'2026-10-28','2026-10-28','','aud-2']];
 const roster=[{role:'auditor',auditorId:'aud-1',email:'a@example.test'},{role:'auditor',auditorId:'aud-2',email:'b@example.test'}];
 const out=preparePlanningBackfill({rows:valid,roster});
 assert.equal(out.stats.audits,3);assert.equal(out.stats.active,2);assert.equal(out.stats.claimedSlots,10);
 assert.equal(out.items[0].snapshot.sourceRevision.length,24);
 assert.equal(out.items[1].blocks.length,0);
+assert.equal(out.items[0].auditorId,'aud-1');
 await assert.rejects(async()=>preparePlanningBackfill({rows:[...valid,valid[1]],roster}),/BACKFILL_AUDIT_ID_DUPLICATE/);
-await assert.rejects(async()=>preparePlanningBackfill({rows:[heads,valid[1],['A4','Approved','a@example.test',plan([{date:'2027-03-01',start:'09:30',end:'10:30'}]),'','']],roster}),/BACKFILL_EXISTING_AUDITOR_COLLISION/);
-await assert.rejects(async()=>preparePlanningBackfill({rows:[heads,['A4','Approved','missing@example.test',plan([{date:'2027-03-01',start:'09:00',end:'10:00'}]),'','']],roster}),/BACKFILL_ACTIVE_AUDITOR_UID_UNRESOLVED/);
+await assert.rejects(async()=>preparePlanningBackfill({rows:[heads,valid[1],['A4','Approved','a@example.test',plan([{date:'2027-03-01',start:'09:30',end:'10:30'}]),'','','','aud-1']],roster}),/BACKFILL_EXISTING_AUDITOR_COLLISION/);
+const emailMismatch=preparePlanningBackfill({rows:[heads,['A4','Approved','different@example.test',plan([{date:'2027-03-02',start:'09:00',end:'10:00'}]),'','','','aud-1']],roster});
+assert.equal(emailMismatch.items[0].auditorId,'aud-1','UID is authoritative even when Assigned to email differs');
+await assert.rejects(async()=>preparePlanningBackfill({rows:[heads,['A4','Approved','a@example.test',plan([{date:'2027-03-02',start:'09:00',end:'10:00'}]),'','','','']],roster}),/BACKFILL_ACTIVE_AUDITOR_UID_UNRESOLVED/);
+await assert.rejects(async()=>preparePlanningBackfill({rows:[heads.slice(0,-1),valid[1]],roster}),/BACKFILL_AUDITOR_UID_HEADER_MISSING/);
 const historical=[heads,
- ['OLD1','Accepted','a@example.test','','2026-03-01','2026-03-01','2026-03-01'],
- ['OLD2','Approved','a@example.test',plan([{date:'2026-03-01',start:'09:00',end:'10:00'}]),'2026-03-01','2026-03-01','2026-03-01'],
- ['PROPOSAL','Pending Approval','',plan([{date:'2027-03-01',start:'10:00',end:'12:00'}]),'2026-10-28','2026-10-28','2027-03-01']
+ ['OLD1','Accepted','a@example.test','','2026-03-01','2026-03-01','2026-03-01','aud-1'],
+ ['OLD2','Approved','a@example.test',plan([{date:'2026-03-01',start:'09:00',end:'10:00'}]),'2026-03-01','2026-03-01','2026-03-01','aud-1'],
+ ['PROPOSAL','Pending Approval','',plan([{date:'2027-03-01',start:'10:00',end:'12:00'}]),'2026-10-28','2026-10-28','2027-03-01','']
 ];
 const old=preparePlanningBackfill({rows:historical,roster,asOfDate:'2026-10-29'});
 assert.equal(old.stats.audits,3);

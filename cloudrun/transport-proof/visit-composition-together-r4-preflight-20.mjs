@@ -17,7 +17,7 @@ function date(value){
  return iso;
 }
 const min=t=>{if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(str(t)))throw Error('TOGETHER_BLOCK_TIME_INVALID');return Number(t.slice(0,2))*60+Number(t.slice(3));};
-export function validateTogetherCompositionPreflight20({auditId,companyUid,obligations,links,blocks,allocations,formalTargetMinutes,scopeCatalog=null}={}){
+export function validateTogetherCompositionPreflight20({auditId,companyUid,obligations,links,blocks,allocations,formalTargetMinutes,scopeCatalog=null,visitDates=[]}={}){
  auditId=str(auditId);companyUid=str(companyUid);
  if(!auditId||!companyUid||!Array.isArray(obligations)||!Array.isArray(links)||
     !Array.isArray(blocks)||!blocks.length||!Array.isArray(allocations)||
@@ -52,6 +52,11 @@ export function validateTogetherCompositionPreflight20({auditId,companyUid,oblig
  });
  if(required.reduce((n,r)=>n+r.requiredMinutes,0)!==formalTargetMinutes)
   throw Error('TOGETHER_FORMAL_HOURS_SOURCE_MISMATCH');
+ for(const value of visitDates){
+  const on=date(value);
+  for(const scope of required)if(!on||scope.from&&on<scope.from||scope.to&&on>scope.to)
+   throw Error('TOGETHER_SCOPE_WINDOW_BLOCKED_'+scope.scopeCode);
+ }
  const keyedBlocks=blocks.map(b=>{
   const fromMin=min(b.start),toMin=min(b.end),on=date(b.date);
   if(!on||fromMin>=toMin||fromMin<480||toMin>1080||fromMin%15||toMin%15)throw Error('TOGETHER_BLOCK_INVALID');

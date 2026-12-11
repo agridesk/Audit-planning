@@ -8,7 +8,7 @@ function column(index){
  return label;
 }
 
-export function createRealizedHoursAtomicService20({store,gate,prepareProjection,readLog,roster,signingKey}){
+export function createRealizedHoursAtomicService20({store,gate,prepareProjection,readLog,roster,signingKey,native=false}){
  async function commit({actor,body,onCommitted}){
   const auditId=text(body?.auditId),actorId=text(actor?.auditorId),requestId=text(body?.requestId);
   const oldHours=body?.expectedHoursDedicated,newHours=body?.hoursDedicated;
@@ -18,6 +18,14 @@ export function createRealizedHoursAtomicService20({store,gate,prepareProjection
    if(actor?.role!=='manager'||!actorId||!text(actor.email)||!auditId||!(/^[a-f0-9-]{36}$/i.test(requestId))||
       !Number.isFinite(oldHours)||!Number.isFinite(newHours)||newHours<=0||!Number.isInteger(newHours*4))
     throw Error('REALIZED_HOURS_INVALID_INPUT');
+   if(native){
+    attempted=true;
+    const saved=await store.commitRealizedHours({auditId,operationId,actorId,expectedRevision:null,
+     oldHours,newHours,projectionPlan:{auditId},native:true});
+    projected=true;
+    return {success:true,auditId,action:'REALIZED_HOURS',operationId,newHoursDedicated:newHours,
+     projection:'PROJECTED',replayed:saved.replayed,changed:saved.changed!==false};
+   }
    const prior=await store.readOutbox(operationId);
    if(prior){
     if(prior.action!=='REALIZED_HOURS'||prior.auditId!==auditId||prior.actorId!==actorId)throw Error('REALIZED_HOURS_REPLAY_CONFLICT');
@@ -68,7 +76,7 @@ export function createRealizedHoursAtomicService20({store,gate,prepareProjection
    return {success:true,...receipt,projection:'PROJECTED'};
   }catch(error){
    error.operationId=operationId;
-   error.writeOutcome=projected?'PROJECTED':committed?'COMMITTED':attempted?'UNKNOWN':'NOT_COMMITTED';
+   error.writeOutcome=error.writeOutcome??(projected?'PROJECTED':committed?'COMMITTED':attempted?'UNKNOWN':'NOT_COMMITTED');
    throw error;
   }finally{
    if(lock){

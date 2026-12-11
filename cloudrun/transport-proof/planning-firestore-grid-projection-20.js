@@ -3,12 +3,23 @@
  * ams_planning_20_*_audits so the manager Grid can stop reading Sheets.
  * Never writes. Parity output contains only row numbers and reason codes.
  */
+import {canonicalPlanningRowMatches20} from './planning-canonical-row-parity-20.js';
+
 const clean=value=>String(value??'').trim();
 const trimEnd=values=>{const out=(values||[]).map(v=>v==null?'':v);while(out.length&&clean(out.at(-1))==='')out.pop();return out;};
 const num=value=>Number(clean(value).replace(',','.'))||0;
 const cell=value=>{const s=clean(value),n=s.replace(',','.');return /^-?\d+(\.\d+)?$/.test(n)?String(Number(n)):s;};
 const same=(a,b)=>JSON.stringify(trimEnd(a).map(cell))===JSON.stringify(trimEnd(b).map(cell));
 const TOTAL_HOURS_HEADER='total audit time in hours';
+const decimalKey=value=>{
+ if(typeof value==='number'&&!Number.isFinite(value))return null;
+ if(typeof value!=='number'&&typeof value!=='string')return null;
+ const text=String(value);
+ if(!/^-?\d+(?:[.,]\d+)?$/.test(text))return null;
+ const negative=text.startsWith('-'),parts=(negative?text.slice(1):text).split(/[.,]/);
+ const whole=parts[0].replace(/^0+(?=\d)/,''),fraction=(parts[1]||'').replace(/0+$/,'');
+ return (negative&&(whole!=='0'||fraction)?'-':'')+whole+(fraction?'.'+fraction:'');
+};
 
 // Same rule as GAS AuditTimeV5: sum of marked SCOPE_n columns, using the
 // row's "Duration SCOPE_n" override or Config_Scopes Default_hours.
@@ -91,7 +102,7 @@ export function createVersionedPlanningAuditSource20(store,{maxPages=10,pageSize
 // The stored "Total audit time in hours" is authoritative (Firestore is the source of truth);
 // it is never re-derived at read time, so later Config_Scopes default changes do not
 // silently change required hours of existing audits.
-export function buildPlanningValuesFromAudits20(records,{skipUnsupportedShapes=false}={}){
+export function buildPlanningValuesFromAudits20(records,{skipUnsupportedShapes=false,includePreassignment=false}={}){
  if(!Array.isArray(records))throw Error('GRID_FIRESTORE_RECORDS_INVALID');
  let headers=null;const rows=[],seenRows=new Set();
  for(const record of records){
@@ -106,14 +117,27 @@ export function buildPlanningValuesFromAudits20(records,{skipUnsupportedShapes=f
   else if(!same(headers,s.headers))throw Error('GRID_FIRESTORE_HEADERS_DIVERGENT');
   if(hasRow&&seenRows.has(s.sourceRow))throw Error('GRID_FIRESTORE_SOURCE_ROW_DUPLICATE');
   if(hasRow)seenRows.add(s.sourceRow);
-  rows.push({sourceRow:hasRow?s.sourceRow:Infinity,auditId:clean(record.auditId),row:trimEnd(s.row)});
+  const proposal=s.readyAdjustment;
+  const adjustment=s.status==='Accepted'&&proposal&&proposal.state!=='ECAS_SENT'&&proposal.baseRevision===s.sourceRevision&&proposal.bookingRevision===record.revision
+   ?{proposalId:proposal.proposalId,state:proposal.state,currentDates:proposal.currentDates||[...new Set((record.blocks||[]).map(block=>block.date))],
+    proposedDates:[...new Set(proposal.blocks.map(block=>block.date))],proposedScopes:proposal.scopes}:null;
+  rows.push({sourceRow:hasRow?s.sourceRow:Infinity,auditId:clean(record.auditId),row:trimEnd(s.row),preassignment:record.preassignment,adjustment});
  }
  if(headers===null)throw Error('GRID_FIRESTORE_EMPTY');
  // Firestore-first writers have no Sheets row; they follow legacy rows, ordered by Audit ID.
  rows.sort((a,b)=>a.sourceRow-b.sourceRow||(a.auditId<b.auditId?-1:a.auditId>b.auditId?1:0));
  // Keep legacy rows at their sheet position so Grid sourceRow stays stable.
+ const preassignmentIndex=includePreassignment&&rows.some(x=>x.preassignment)?headers.length:-1;
+ if(preassignmentIndex>=0)headers.push('Firestore Preassignment UID');
+ const adjustmentIndex=includePreassignment&&rows.some(x=>x.adjustment)?headers.length:-1;
+ if(adjustmentIndex>=0)headers.push('Firestore Ready Adjustment');
  const out=[headers];
- for(const x of rows){if(Number.isFinite(x.sourceRow))while(out.length<x.sourceRow-1)out.push([]);out.push(x.row);}
+ for(const x of rows){
+  if(Number.isFinite(x.sourceRow))while(out.length<x.sourceRow-1)out.push([]);
+  if(preassignmentIndex>=0&&x.preassignment)x.row[preassignmentIndex]=x.preassignment.auditorUid;
+  if(adjustmentIndex>=0&&x.adjustment)x.row[adjustmentIndex]=JSON.stringify(x.adjustment);
+  out.push(x.row);
+ }
  return out;
 }
 
@@ -161,4 +185,142 @@ export function comparePlanningGridSources20(sheetValues,records,{scopeDefaults=
  for(const [id,record] of fsById)if(!sheetById.has(id))problems.push({sourceRow:record.snapshot?.sourceRow??null,reason:'FIRESTORE_AUDIT_NOT_IN_SHEET'});
  const reasons={};for(const p of problems)reasons[p.reason]=(reasons[p.reason]||0)+1;
  return {ready:problems.length===0&&matched===sheetById.size,sheetAudits:sheetById.size,firestoreAudits:fsById.size,matched,reasons,mismatchColumns,missingStatuses,...(scopeDefaults?{hoursRuleDiagnostics}:{}),shapeDiagnostics,problems:problems.slice(0,200)};
+}
+
+// Matches the lifecycle guard, not the normalized Grid comparison. Counts only:
+// never return audit identifiers, row numbers, headers, or cell contents.
+export function diagnoseCanonicalPlanningParity20(sheetValues,records,{formattedValues}={}){
+ if(!Array.isArray(sheetValues)||!Array.isArray(sheetValues[0])||!Array.isArray(records))throw Error('GRID_STRICT_PARITY_INPUT_INVALID');
+ const headers=sheetValues[0],idCol=headers.map(clean).indexOf('Audit ID');
+ if(idCol<0)throw Error('GRID_PARITY_SHEET_SCHEMA_INVALID');
+ const byId=new Map(),duplicateIds=new Set(),fsById=new Map(),duplicateFsIds=new Set(),removedIds=new Set();
+ let formattedById,formattedDuplicates,formattedHeaders;
+ if(formattedValues!==undefined){
+  if(!Array.isArray(formattedValues)||!Array.isArray(formattedValues[0]))throw Error('GRID_STRICT_PARITY_INPUT_INVALID');
+  formattedHeaders=formattedValues[0];
+  const formattedIdCol=formattedHeaders.map(clean).indexOf('Audit ID');
+  if(formattedIdCol<0)throw Error('GRID_PARITY_SHEET_SCHEMA_INVALID');
+  formattedById=new Map();formattedDuplicates=new Set();
+  for(const row of formattedValues.slice(1)){
+   if(!Array.isArray(row))throw Error('GRID_STRICT_PARITY_INPUT_INVALID');
+   const id=clean(row[formattedIdCol]);if(!id)continue;
+   if(formattedById.has(id))formattedDuplicates.add(id);else formattedById.set(id,row);
+  }
+ }
+ for(const row of sheetValues.slice(1)){
+  if(!Array.isArray(row))throw Error('GRID_STRICT_PARITY_INPUT_INVALID');
+  const id=clean(row[idCol]);if(!id)continue;
+  if(byId.has(id))duplicateIds.add(id);else byId.set(id,row);
+ }
+ for(const record of records){
+  if(!record)continue;
+  if(record.removed===true){removedIds.add(clean(record.auditId));continue;}
+  const id=clean(record.auditId);if(!id)continue;
+  if(fsById.has(id))duplicateFsIds.add(id);else fsById.set(id,record);
+ }
+ const result={readOnly:true,writeAuthorized:false,consistentSnapshot:false,checked:0,matched:0,
+  headerMismatch:0,rowMismatch:0,unsupported:0,duplicateSheetIds:duplicateIds.size,duplicateFirestoreIds:duplicateFsIds.size,
+  missingFirestore:0,removedInFirestore:0,missingSheet:0,mismatchColumns:{},typeMismatchColumns:{}};
+ if(formattedById)result.representationComparison={exactNumericTextOnly:0,equalDecimalValueOnly:0,otherDifferences:0,formattedSnapshotMismatch:0,formattedRowUnavailable:0,typeTransitionsByColumn:{}};
+ for(const [id,row] of byId){
+  if(duplicateIds.has(id)||duplicateFsIds.has(id))continue;
+  if(!fsById.has(id)){if(removedIds.has(id))result.removedInFirestore++;else result.missingFirestore++;continue;}
+  const snapshot=fsById.get(id).snapshot;
+  if(!Array.isArray(snapshot?.headers)||!Array.isArray(snapshot?.row)){result.unsupported++;continue;}
+  result.checked++;
+  const preview={canonicalSnapshot:{headers},sourceRowBefore:row};
+  if(canonicalPlanningRowMatches20(snapshot,preview)){result.matched++;continue;}
+  if(!canonicalPlanningRowMatches20(snapshot,{...preview,sourceRowBefore:snapshot.row})){
+   result.headerMismatch++;continue;
+  }
+  result.rowMismatch++;
+  const before=snapshot.row.slice(),current=row.slice();
+  while(before.length&&before.at(-1)==='')before.pop();
+  while(current.length&&current.at(-1)==='')current.pop();
+  let numericTextOnly=true,decimalValueOnly=true;
+  for(let i=0;i<Math.max(before.length,current.length);i++){
+   if(JSON.stringify(before[i])===JSON.stringify(current[i]))continue;
+   const col=String(i+1);
+   result.mismatchColumns[col]=(result.mismatchColumns[col]||0)+1;
+   if(typeof before[i]!==typeof current[i])result.typeMismatchColumns[col]=(result.typeMismatchColumns[col]||0)+1;
+   const a=before[i],b=current[i];
+   const exactNumericText=typeof a==='number'&&Number.isFinite(a)&&typeof b==='string'&&String(a)===b||
+    typeof b==='number'&&Number.isFinite(b)&&typeof a==='string'&&String(b)===a;
+   if(!exactNumericText)numericTextOnly=false;
+   const decimalA=decimalKey(a),decimalB=decimalKey(b);
+   if(typeof a===typeof b||decimalA===null||decimalA!==decimalB)decimalValueOnly=false;
+   if(formattedById){
+    const transition=(typeof a==='string'&&typeof b==='number')?'stringToNumber':
+     (typeof a==='number'&&typeof b==='string')?'numberToString':
+     (typeof a==='string'&&typeof b==='boolean')?'stringToBoolean':
+     (typeof a==='boolean'&&typeof b==='string')?'booleanToString':'other';
+    const columns=result.representationComparison.typeTransitionsByColumn;
+    if(!columns[col])columns[col]={};
+    columns[col][transition]=(columns[col][transition]||0)+1;
+   }
+  }
+  if(formattedById){
+   const comparison=result.representationComparison,formattedRow=formattedById.get(id);
+   if(!formattedRow||formattedDuplicates.has(id))comparison.formattedRowUnavailable++;
+   else if(!canonicalPlanningRowMatches20(snapshot,{canonicalSnapshot:{headers:formattedHeaders},sourceRowBefore:formattedRow}))comparison.formattedSnapshotMismatch++;
+   else if(numericTextOnly)comparison.exactNumericTextOnly++;
+   else if(decimalValueOnly)comparison.equalDecimalValueOnly++;
+   else comparison.otherDifferences++;
+  }
+ }
+ for(const id of fsById.keys())if(!duplicateFsIds.has(id)&&!duplicateIds.has(id)&&!byId.has(id))result.missingSheet++;
+ return result;
+}
+
+// Builds an in-memory what-if only. Matching current displays cannot prove
+// historical cell types or authorize a Firestore change.
+export function previewPlanningNumericRepresentation20(rawValues,formattedValues,records){
+ if(!Array.isArray(rawValues)||!Array.isArray(rawValues[0])||!Array.isArray(formattedValues)||
+    !Array.isArray(formattedValues[0])||!Array.isArray(records))throw Error('GRID_STRICT_PARITY_INPUT_INVALID');
+ const rawHeaders=rawValues[0],formattedHeaders=formattedValues[0];
+ const rawIdCol=rawHeaders.map(clean).indexOf('Audit ID'),formattedIdCol=formattedHeaders.map(clean).indexOf('Audit ID');
+ if(rawIdCol<0||formattedIdCol<0)throw Error('GRID_PARITY_SHEET_SCHEMA_INVALID');
+ const index=(values,idCol)=>{
+  const rows=new Map(),duplicates=new Set();
+  for(const row of values.slice(1)){
+   if(!Array.isArray(row))throw Error('GRID_STRICT_PARITY_INPUT_INVALID');
+   const id=clean(row[idCol]);if(!id)continue;
+   if(rows.has(id))duplicates.add(id);else rows.set(id,row);
+  }
+  return {rows,duplicates};
+ };
+ const raw=index(rawValues,rawIdCol),formatted=index(formattedValues,formattedIdCol),seen=new Set(),duplicates=new Set();
+ for(const record of records){
+  const id=clean(record?.auditId);if(!id)continue;
+  if(seen.has(id))duplicates.add(id);else seen.add(id);
+ }
+ let eligible=0,blocked=0;const blockedFieldColumns={};
+ const projectedRecords=records.map(record=>{
+  if(!record||record.removed===true)return record;
+  const id=clean(record.auditId),snapshot=record.snapshot,r=raw.rows.get(id),f=formatted.rows.get(id);
+  if(!id||duplicates.has(id)||raw.duplicates.has(id)||formatted.duplicates.has(id)||!r||!f||
+     !Array.isArray(snapshot?.headers)||!Array.isArray(snapshot?.row)){blocked++;return record;}
+  const preview=sourceRowBefore=>({canonicalSnapshot:{headers:rawHeaders},sourceRowBefore});
+  if(!canonicalPlanningRowMatches20(snapshot,{canonicalSnapshot:{headers:formattedHeaders},sourceRowBefore:f})||
+     !canonicalPlanningRowMatches20(snapshot,preview(snapshot.row))){blocked++;return record;}
+  if(JSON.stringify(trimEnd(snapshot.row))===JSON.stringify(trimEnd(r)))return record;
+  const before=snapshot.row.slice(),current=r.slice();
+  while(before.length&&before.at(-1)==='')before.pop();
+  while(current.length&&current.at(-1)==='')current.pop();
+  const row=snapshot.row.slice();let rejected=false;
+  for(let i=0;i<Math.max(before.length,current.length);i++){
+   const a=before[i],b=current[i];if(JSON.stringify(a)===JSON.stringify(b))continue;
+   const field=clean(snapshot.headers[i]);
+   const allowed=/^Duration SCOPE_\d+$/i.test(field)||field.toLowerCase()===TOTAL_HOURS_HEADER;
+   const oldDecimal=decimalKey(a),newDecimal=decimalKey(b);
+   if(!allowed||typeof a!=='string'||typeof b!=='number'||oldDecimal===null||oldDecimal!==newDecimal){
+    const column=String(i+1);blockedFieldColumns[column]=(blockedFieldColumns[column]||0)+1;rejected=true;continue;
+   }
+   row[i]=b;
+  }
+  if(rejected){blocked++;return record;}
+  eligible++;
+  return {...record,snapshot:{...snapshot,row}};
+ });
+ return {eligible,blocked,blockedFieldColumns,projectedRecords};
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import {createFastOtpService} from './auth-fast-otp-20.mjs';
+import {createFastOtpService,firestoreOtpEnabled} from './auth-fast-otp-20.mjs';
 let clock=100000,version=0;const docs=new Map(),mails=[];
 const response=(data,status=200)=>new Response(JSON.stringify(data),{status});
 async function api(url,opts={}){
- const u=new URL(url),id=u.searchParams.get('documentId')||u.pathname.split('/').at(-1),method=opts.method||'GET';
+ const u=new URL(url),method=opts.method||'GET';
+ assert.equal(u.hostname,'firestore.googleapis.com');
+ const id=method==='POST'?u.pathname+'/'+u.searchParams.get('documentId'):u.pathname;
  if(method==='GET')return docs.has(id)?response(docs.get(id)):response({},404);
  if(method==='POST'&&docs.has(id))return response({},409);
  if(method==='PATCH'&&u.searchParams.get('currentDocument.updateTime')!==docs.get(id)?.updateTime)return response({},412);
@@ -21,5 +23,12 @@ assert.equal((await svc.verifyCode('a@example.org','123456')).ok,false);
 assert.equal(JSON.stringify([...docs.values()]).includes('123456'),false);
 clock+=46000;assert.equal((await svc.requestCode('a@example.org')).ok,true);
 clock+=601000;assert.equal((await svc.verifyCode('a@example.org','123456')).ok,false);
-assert.throws(()=>createFastOtpService({...options,projectId:'prod'}),/DEV_CONFIG/);
-console.log('PASS Firestore fast OTP: identity, throttle, single-use, TTL, no plaintext, DEV guard');
+assert.throws(()=>createFastOtpService({...options,projectId:'prod'}),/FAST_OTP_CONFIG_REQUIRED/);
+assert.equal(firestoreOtpEnabled({AMS_RUNTIME_ENV:'PROD',AMS_AUTH_FAST_OTP_ENABLED:'true'}),false);
+assert.equal(firestoreOtpEnabled({AMS_RUNTIME_ENV:'DEV',AMS_PROD_AUTH_OTP_ENABLED:'true'}),false);
+assert.equal(firestoreOtpEnabled({AMS_RUNTIME_ENV:'PROD',AMS_PROD_AUTH_OTP_ENABLED:'true'}),true);
+const prod=createFastOtpService({...options,projectId:'audit-management-system-2-prod'});
+assert.equal((await prod.requestCode('a@example.org')).ok,true);
+assert.equal((await prod.verifyCode('a@example.org','123456')).auditorUid,'uid-1');
+assert.ok([...docs.keys()].some(path=>path.includes('/audit-management-system-2-prod/databases/(default)/documents/ams_auth_fast_otp_prod/')));
+console.log('PASS Firestore OTP identity, throttle, single-use, TTL and environment isolation');

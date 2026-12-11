@@ -17,10 +17,12 @@ const swapReadOnlyRoutes=new Set([
 
 ]);
 
-export function devCutoverFreezeDecision20({isDev,freezeEnabled,method,path,backfillWriteEnabled,legacyWritersFrozen,atomicPlanningEnabled=false,swapDirectRouteEnabled=false,swapProposalRouteEnabled=false,swapDirectWriteRoutesEnabled=false}={}){
+export function devCutoverFreezeDecision20({isDev,freezeEnabled,method,path,backfillWriteEnabled,legacyWritersFrozen,atomicPlanningEnabled=false,groupedVisitSaveEnabled=false,conceptReservationBridgeEnabled=false,scopeConstraintManagementEnabled=false,companyScopeFirestoreEnabled=false,companyCreateFirestoreEnabled=false,addOnConfirmationEnabled=false,swapDirectRouteEnabled=false,swapProposalRouteEnabled=false,swapDirectWriteRoutesEnabled=false,nativeNotificationPreview=false,nativeNotificationTestMail=false,nativeReadjustTimeEnabled=false,nativeEcasReviewEnabled=false}={}){
  if(isDev!==true||freezeEnabled!==true)return {allow:true};
  const verb=String(method||'').toUpperCase();
  if(['GET','HEAD','OPTIONS'].includes(verb))return {allow:true};
+ if(verb==='POST'&&nativeNotificationPreview&&path==='/api/v1/notifications-manager-20/preview')return {allow:true};
+ if(verb==='POST'&&nativeNotificationTestMail&&path==='/api/v1/notifications-manager-20/send-test')return {allow:true};
  if(verb==='POST'&&new Set(['/auth/otp/request','/auth/otp/verify','/auth/dev-login','/auth/logout']).has(path))
   return {allow:true};
  if(atomicPlanningEnabled===true&&verb==='POST'&&path==='/api/v1/manager/open-enrichment')return {allow:true};
@@ -32,6 +34,21 @@ export function devCutoverFreezeDecision20({isDev,freezeEnabled,method,path,back
  // These POSTs are reads through the direct Firestore transport.
  if(atomicPlanningEnabled===true&&swapDirectRouteEnabled===true&&verb==='POST'&&swapReadOnlyRoutes.has(path))
   return {allow:true};
+ if(atomicPlanningEnabled===true&&conceptReservationBridgeEnabled===true&&verb==='POST'&&path==='/api/v1/internal/concept-reservations')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&groupedVisitSaveEnabled===true&&verb==='POST'&&path==='/api/v1/planning/grouped-visit-save')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&verb==='POST'&&(
+    nativeReadjustTimeEnabled===true&&path==='/api/v1/manager/readjust-time'||
+    nativeEcasReviewEnabled===true&&path==='/api/v1/notifications-manager-20/ecas-review'))return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&scopeConstraintManagementEnabled===true&&verb==='POST'&&
+    path==='/api/v1/manager/scope-constraints')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&companyCreateFirestoreEnabled===true&&verb==='POST'&&
+    path==='/api/v1/manager/company-management/create')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&companyScopeFirestoreEnabled===true&&verb==='POST'&&
+    path==='/api/v1/manager/company-management/scopes/certification')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&addOnConfirmationEnabled===true&&verb==='POST'&&
+    path==='/api/v1/manager/model-c-visit-preview')return {allow:true,atomicOwned:true};
+ if(atomicPlanningEnabled===true&&verb==='POST'&&['/api/v1/manager/rejection-reasons','/api/v1/manager/certificate-followup'].includes(path))
+  return {allow:true,atomicOwned:true};
  // In atomic mode, only explicitly owned R15 POST routes can write.
  // Fail closed on the legacy proxy, unclassified operations and other verbs.
  if(atomicPlanningEnabled===true&&verb==='POST'&&

@@ -32,7 +32,7 @@ assert.ok(grid.includes("panel.hidden=true;extensionTargetAuditId20='';extension
 assert.ok(grid.includes("multi?'Manage extensions for this audit':'Apply or undo extension for this audit'"),'Extension controls must be accessible for both multi-scope and single-scope audits');
 assert.ok(!grid.includes('>Manage Extensions</button>'),'Oversized extension label must not return');
 assert.ok(!grid.includes('>Scope details</button>'),'Unfinished Scope details action must be hidden');
-assert.ok(grid.includes('class=\\\"audit-date-head\\\"'),'Completed date header must be explicit');
+assert.ok(grid.includes('["completedDate","Completed date","date"]'),'Completed date header must be explicit');
 assert.ok(grid.includes('function completedAuditDateCell20(r)'),'Completed date cell must support multi-day display');
 assert.ok(grid.includes('completedAuditDateCell20(r)'),'Completed date cell must use date renderer');
 assert.ok(grid.includes("(extensions||dossier).scrollIntoView({block:'start',behavior:'auto'})"),'Extensions navigation must reveal the selected company Scopes action section');

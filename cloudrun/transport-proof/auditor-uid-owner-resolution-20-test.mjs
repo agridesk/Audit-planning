@@ -24,11 +24,15 @@ assert.throws(()=>currentAuditorUid20([auditorRows[0],['','new@example.com','YES
 assert.throws(()=>assignedUid20(h,['A-1','new@example.com',''],{required:true,assignedEmail:'new@example.com'}),/ASSIGNMENT_UID_MISSING/);
 assert.throws(()=>assignedUid20(['Audit ID','Assigned to'],['A-1','new@example.com'],{required:true,assignedEmail:'new@example.com'}),/ASSIGNMENT_UID_SCHEMA_MISSING/);
 const server=readFileSync(new URL('./server-r4.js',import.meta.url),'utf8');
+assert.equal(assignedUid20(['Audit ID',null,'Assigned to','Auditor_UID','Notes','Notes'],['A-1',null,'old@example.com','AUD-1'],{required:true,assignedEmail:'old@example.com'}),'AUD-1');
+assert.throws(()=>assignedUid20([...h,'Assigned_Auditor_UID',' assigned_auditor_uid '],r,{required:true}),/ASSIGNMENT_UID_SCHEMA_AMBIGUOUS/);
+assert.throws(()=>assignedUid20(['Assigned_Auditor_UID',...h],['AUD-2',...r],{required:true}),/ASSIGNMENT_UID_ALIASES_CONFLICT/);
 assert.equal((server.match(/AMS_AUDITOR_UID_AUTHORIZATION_ENABLED/g)||[]).length,3,'List, Toolkit and completion writer must use the same guarded cutover');
 assert.ok(server.includes('currentAuditorUid20(aud,actorEmail,{required:uidAuthEnabled})'));
 assert.ok(server.includes('currentAuditorUid20(vr[1]?.values||[],actorEmail,{required:uidAuthEnabled})'));
 assert.ok(server.includes('assignedUid20(f.h,f.row,{required:uidAuthEnabled,assignedEmail:assigned})'));
-assert.ok(server.includes('assignedUid20(ap[0]||[],auditUidById.get(row.auditId)||[],{required:uidAuthEnabled,assignedEmail:assigned})'));
+assert.ok(server.includes('assignedUid20(ap[0]||[],auditRow,{required:uidAuthEnabled,assignedEmail:row.assignedTo})'));
+assert.ok(server.includes('assignedCanonicalUid?currentEmailByUid.get(assignedCanonicalUid)'));
 assert.ok(server.includes("g(['Status since'])].join('|')+(g(['Auditor_UID','Assigned_Auditor_UID'])?"),'Planning revision must incorporate owner UID when present');
 assert.ok(server.includes("val(row,css)].join('|')+(val(row,col(h,['Auditor_UID','Assigned_Auditor_UID']))?"),'Manager grid revision must incorporate owner UID when present');
 const complete=server.slice(server.indexOf('async function directComplete(identity,body,actorRole)'),server.indexOf('async function directComplete(identity,body,actorRole)')+13000);

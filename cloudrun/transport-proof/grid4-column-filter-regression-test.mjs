@@ -4,7 +4,7 @@ const src=readFileSync(new URL('./manager-portal.js',import.meta.url),'utf8');
 const start=src.indexOf('var grid4State='),end=src.indexOf('function renderHead(){',start);
 assert.ok(start>=0&&end>start,'Grid 4 code exists');
 const make=new Function('locationText','gpsValue','effectiveExpiry','eligibilityConflictText',
- 'var currentView="open";'+src.slice(start,end)+';return {apply:grid4Apply,state:grid4State};');
+ 'var currentView="open",actorRole="manager";'+src.slice(start,end)+';return {apply:grid4Apply,state:grid4State};');
 const g=make(r=>r.locations||'',r=>r.gps||'',r=>r.expirationDate||'',r=>'');
 const data=[
  {company:'Alfa',scopesText:'ABC',planningWindowFrom:'2026-11-01',requiredHours:8},

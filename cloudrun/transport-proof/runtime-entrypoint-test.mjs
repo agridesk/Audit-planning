@@ -4,7 +4,10 @@ const pkg=JSON.parse(fs.readFileSync(new URL('./package.json',import.meta.url),'
 const docker=fs.readFileSync(new URL('./Dockerfile',import.meta.url),'utf8');
 
 const r15=fs.readFileSync(new URL('./server-r15.js',import.meta.url),'utf8');
-const planningProxy=r15.slice(r15.indexOf('async function proxy(req,res){'),r15.indexOf('http.createServer(async(req,res)=>'));
+const proxyStart=r15.indexOf('async function proxy(req,res,bufferedBody){');
+const proxyEnd=r15.indexOf('http.createServer(async(req,res)=>',proxyStart);
+if(proxyStart<0||proxyEnd<=proxyStart)throw Error('Planning proxy source boundary not found');
+const planningProxy=r15.slice(proxyStart,proxyEnd);
 const checks=[
   ['package starts canonical Availability R15 runtime',pkg?.scripts?.start==='node server-r15.js'],
   ['Docker image contains R12',docker.includes('COPY server-r12.js ./')],

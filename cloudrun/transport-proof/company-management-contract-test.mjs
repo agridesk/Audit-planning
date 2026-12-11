@@ -40,15 +40,15 @@ assert.ok(server.includes("AUDITOR_EXCLUSION_UNKNOWN"),'Auditor exclusions verif
 assert.ok(ui.includes("line('Auditor exclusions ⓘ',holder)"),'Exclusions editable in Governance');
 assert.ok(ui.includes("activeAuditors=result.activeAuditors||[]"),'Frontend reads active auditors');
 assert.ok(ui.includes("Select available scope…"),'Available scopes are added via compact dropdown');
-assert.ok(ui.includes("selected.scopes.push(row)"),'Newly selected scope is staged without catalog expansion');
+assert.match(ui,/if\(code\)\{[^}]*draftScopeCode=code;draw\(/,'Newly selected scope stays a draft until its audit destination is chosen');
 assert.ok(ui.includes("Locations · "), 'Location overview shows active count');
 assert.ok(ui.includes("'All active company locations'"),'All company locations mapped');
 assert.ok(server.includes("INVALID_AUDITOR_EXCLUSIONS"),'Auditor exclusion validator remains active');
 assert.ok(server.includes("exclusions.some(v=>"),'Exclusion emails validated');
 assert.ok(ui.includes('map.fitBounds(bounds,42)'),'Google Maps frames all locations');
 assert.ok(ui.includes("gestureHandling:'cooperative'"),'Map wheel handling does not trap the page');
-assert.ok(ui.includes('function endOptions()'),'Dependent end-time options');
-assert.ok(ui.includes('v>minimum'),'End time must follow start time');
+assert.match(ui,/function endOptions\(previousEnd\)\{[\s\S]*?slots\.filter\(function\(value\)\{return !minimum\|\|value>minimum\}\)/,'End options stay strictly after the selected start');
+assert.ok(ui.includes('start.value>=end.value'),'Invalid hour pairs are rejected before saving');
 assert.ok(ui.includes('rowDays.querySelector(\'label\').title'),'Hover description on label');
 assert.ok(server.includes("'/api/v1/manager/maps-config'"),'Google Maps configuration route');
 assert.ok(ui.includes('google.maps.Marker'),'Google Maps location markers');
@@ -76,7 +76,7 @@ assert.ok(server.includes("'Auditor comments'"),'Auditor comments present in man
 assert.ok(server.includes("Companies!A1:Y2500"),'Auditor comments read through Y column');
 assert.ok(ui.includes("function languageField(label,key,value)"),'Controlled language code dropdown');
 assert.ok(ui.includes("['SP','SP · Español']"),'Spanish language code preserved');
-assert.ok(ui.includes("Retry Google Maps"),'Map error fallback and retry');
+assert.ok(ui.includes('window.gm_authFailure=function()')&&ui.includes("frame.src='https://maps.google.com/maps?q='")&&ui.includes("showEmbeddedMap()"),'Map authentication and rendering failures use the embedded Google Maps fallback');
 assert.ok(server.includes("!['manager','auditor'].includes(clean(actor.role).toLowerCase())"),'Authenticated auditor maps config');
 assert.ok(ui.includes("discard.id='companyManagement20Discard'"),'Discard unsaved changes is explicitly addressable');
 assert.ok(ui.includes("discard.onclick=function(){pending={};saveError='';renderDossier()"),'Discard resets pending edits without browser reload');

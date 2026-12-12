@@ -121,7 +121,7 @@ function claimsFor(blocks,auditorId,{includePast=false}={}){
  }
  return [...result.values()].sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
-export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',singleSavePilotAuditId='',productionRealizedHours=false,productionManagerLifecycle=false,productionNativeWorkflow=false,productionEventDelivery=false,productionNativeReadjust=false,automaticReadjustEcas=false}={}){
+export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl=fetch,databaseId='(default)',prefix='ams_planning_20_dev',singleSavePilotAuditId='',productionRealizedHours=false,productionManagerLifecycle=false,productionNativeWorkflow=false,productionEventDelivery=false,productionNativeReadjust=false,automaticReadjustEcas=false,auditBusinessIdentityVerified=false}={}){
  const production=productionRealizedHours||productionManagerLifecycle||productionNativeWorkflow;
  if(productionNativeWorkflow&&(productionRealizedHours||productionManagerLifecycle))throw Error('PLANNING_FIRESTORE_PROD_MODE_CONFLICT');
  if(productionEventDelivery&&!productionNativeWorkflow)throw Error('PLANNING_FIRESTORE_PROD_EVENT_MODE_INVALID');
@@ -145,6 +145,8 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  if(productionRealizedHours)coll.rotationImported=coll.migratedRotation;
  coll.companyScopeHoursReference='ams_reference_20_dev_company_scope_hours';
  coll.companyScopeAuditTrail='ams_reference_20_dev_change_log';
+ const businessIdentityEnabled=projectId==='audit-management-system-dev'&&auditBusinessIdentityVerified===true;
+ coll.auditBusinessIdentity=prefix+'_audit_business_identities';
  coll.companyScopeAuditSeries=prefix+'_company_scope_audit_series';
  if(productionManagerLifecycle||productionNativeWorkflow){
   coll.referenceMeta='ams_reference_20_prod_meta';
@@ -486,7 +488,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   };
   const rollback=()=>request(base+':rollback','POST',{transaction:tx}).catch(()=>null);
   let result;
-  try{result=await fn({get:getInTx,set,remove});}
+  try{result=await fn({get:getInTx,set,remove,businessIdentityEnabled});}
   catch(error){await rollback();if(error&&typeof error==='object')error.writeOutcome='NOT_COMMITTED';throw error;}
   if(!writes.length){
    // A replay still holds Firestore read locks until the transaction closes.
@@ -1384,7 +1386,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
   if(!['audit-management-system-dev','audit-management-system-2-prod'].includes(projectId)||
      databaseId!=='ams-release-check'||(!nativeDev&&!productionNativeWorkflow))
    throw outcomeError('AUDIT_IMPORT_REHEARSAL_DATABASE_REQUIRED','NOT_COMMITTED');
-  if(previewOnly)return writeSheetAuditImport20({get},plan,digest,{previewOnly:true});
+  if(previewOnly)return writeSheetAuditImport20({get,businessIdentityEnabled},plan,digest,{previewOnly:true});
   return transaction(tx=>writeSheetAuditImport20(tx,plan,digest));
  }
  async function commitCompanyScopeAudit(input){

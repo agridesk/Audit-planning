@@ -1,3 +1,4 @@
+import {previewAuditOrderCsv30} from './audit-order-import-preview-30.mjs';
 import {createProdPortalOriginAlias20} from './prod-portal-origin-alias-20.mjs';
 import {staffReady20,observerReady20,createStaffObserverStore20,observerAuthorizedAudits20} from './staff-observer-store-20.js';
 import {observerSessionHint20,observerGridRows20,renderObserverGrid20} from './observer-audit-grid-20.js';
@@ -2616,6 +2617,47 @@ http.createServer(async(req,res)=>{
    return;
   }
   const u=new URL(req.url||'/','http://localhost');
+  const auditOrderImportPage=u.pathname==='/manager/audit-order-import',
+   auditOrderImportClient=u.pathname==='/manager/audit-order-import/client.js',
+   auditOrderImportPreview=u.pathname==='/api/v1/manager/audit-order-import/preview';
+  if(auditOrderImportPage||auditOrderImportClient||auditOrderImportPreview){
+   const reply=(status,body)=>{
+    res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+    res.end(JSON.stringify(body));
+   };
+   if(!runtime.isDev||!readReferenceStore||!planningAtomicStore||!planningFirestoreRoster20)
+    return reply(404,{ok:false,error:'IMPORT_PREVIEW_UNAVAILABLE'});
+   if(req.method!==(auditOrderImportPreview?'POST':'GET'))
+    return reply(405,{ok:false,error:'METHOD_NOT_ALLOWED'});
+   if(auditOrderImportPreview&&req.headers.origin!==runtime.origin)
+    return reply(403,{ok:false,error:'ORIGIN_FORBIDDEN'});
+   const actor=await session(req,{firestoreRoster:true});
+   const roster=actor?.role==='manager'?await getPlanningRoster():[];
+   if(!roster.some(person=>person.role==='manager'&&person.active===true&&person.auditorId===actor.auditorId))
+    return reply(actor?403:401,{ok:false,error:'IMPORT_MANAGER_REQUIRED'});
+   if(auditOrderImportPreview){
+    try{
+     const input=await readBoundedJson(req,400000);
+     return reply(200,await previewAuditOrderCsv30({
+      store:readReferenceStore,planning:planningAtomicStore,actorUid:actor.auditorId,input
+     }));
+    }catch(error){
+     const code=String(error?.message||'');
+     return /^IMPORT_[A-Z0-9_]+$/.test(code)
+      ?reply(422,{ok:false,error:code})
+      :reply(503,{ok:false,error:'IMPORT_PREVIEW_FAILED'});
+    }
+   }
+   const {readFile}=await import('node:fs/promises');
+   const file=auditOrderImportPage?'audit-order-import-30.html':'audit-order-import-30-client.js';
+   const body=await readFile(new URL('./'+file,import.meta.url));
+   res.writeHead(200,{
+    'content-type':auditOrderImportPage?'text/html; charset=utf-8':'application/javascript; charset=utf-8',
+    'cache-control':'no-store','x-content-type-options':'nosniff',
+    'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+   });
+   res.end(body);return;
+  }
   if(req.method==='GET'&&u.pathname==='/api/v1/session'&&u.searchParams.get('displayName')==='1'&&planningFirestoreReadEnabled){
    const headers={cookie:String(req.headers.cookie||'')};
    if(req.headers.origin)headers.origin=req.headers.origin;

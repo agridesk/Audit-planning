@@ -111,6 +111,10 @@ COPY portal-chrome-20.mjs ./
 COPY portal-dialogs-20.html ./
 COPY prod-portal-origin-alias-20.mjs ./
 COPY sheet-import-audits-20.mjs ./
+COPY audit-order-import-preview-30.mjs ./
+COPY audit-order-import-30.html ./
+COPY audit-order-import-30-client.js ./
+COPY audit-business-identity-30.mjs ./
 COPY staff-observer-store-20.js ./
 ENV NODE_ENV=production
 EXPOSE 8080

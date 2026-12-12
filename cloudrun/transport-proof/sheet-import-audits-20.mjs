@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {auditBusinessIdentity30,claimAuditBusinessIdentities30} from './audit-business-identity-30.mjs';
 import {directLifecycleRowRevision20} from './auditor-accept-direct-sheets-20.mjs';
 import {prepareCompanyScopeAuditDestination20} from './company-scope-audit-destination-20.js';
 import {companyScopeEffectiveDay20,resolveCompanyScopeHours20} from './company-scope-hours-resolver-20.js';
@@ -15,7 +16,7 @@ function exactlyOne(rows,predicate,code){
  return found[0];
 }
 
-export async function planSheetAuditImport20({store,planning,preview,actorUid,headers}){
+export async function planSheetAuditImport20({store,planning,preview,actorUid,headers,verifiedOccurrences=new Map()}){
  if(!preview.ready||preview.digest!==digest(preview.rows))throw Error('IMPORT_PREVIEW_NOT_READY');
  const input=preview.rows.filter(row=>['Audit orders','Realized audits'].includes(row.tab));
  if(!input.length||input.length>20)throw Error('IMPORT_AUDIT_BATCH_REQUIRES_1_TO_20_ROWS');
@@ -85,7 +86,9 @@ export async function planSheetAuditImport20({store,planning,preview,actorUid,he
     ({snapshot}=prepareCompanyScopeAuditDestination20({destination:snapshot?'EXISTING':'NEW',
      audit:snapshot?{auditId,snapshot,revision:0}:null,auditId,companyUid:company.key,companyName:clean(company.Company),
      headers,scopeCode,scopeSlot:scope.SlotKey,formalHours:terms.formalHours,obligationId,windowFrom,windowThrough:windowTo}));
-    obligations.push({obligationId,auditId,companyUid:company.key,scopeCode,companyScopeId:relation.key,
+    const occurrence=verifiedOccurrences.get(JSON.stringify([...item.key,scopeCode]));
+    if(occurrence&&occurrence.companyScopeId!==relation.key)throw Error('IMPORT_OCCURRENCE_COMPANY_SCOPE_CONFLICT');
+    obligations.push({...(occurrence?{occurrenceKind:occurrence.occurrenceKind,occurrenceKey:occurrence.occurrenceKey}:{}),obligationId,auditId,companyUid:company.key,scopeCode,companyScopeId:relation.key,
      certificationBodyId:bodyId,scopeVersionId:terms.scopeVersionId,formalHours:terms.formalHours,formalHoursSource:terms.source,
      ...(terms.overrideId?{hoursOverrideId:terms.overrideId}:{}),
      cycleKey:windowTo.slice(0,4),windowFrom,windowTo,baseExpiry:'',effectiveExpiry:'',
@@ -121,6 +124,9 @@ export async function writeSheetAuditImport20(tx,plan,expectedDigest,{previewOnl
   const meta=await tx.get('referenceMeta',table);
   if(meta?.updateTime!==updateTime||meta?.value.stale)throw Error('IMPORT_REFERENCE_CHANGED_'+table);
  }
+ const obligationsToClaim=plan.orders.flatMap(order=>order.obligations??[]);
+ if(tx.businessIdentityEnabled&&obligationsToClaim.length)
+  await claimAuditBusinessIdentities30(tx,obligationsToClaim,{previewOnly});
  const result={created:[],unchanged:[]},now=new Date().toISOString();
  for(const entry of plan.orders){
   const {auditId,snapshot,obligations}=entry;
@@ -138,7 +144,7 @@ export async function writeSheetAuditImport20(tx,plan,expectedDigest,{previewOnl
   if(log)throw Error('IMPORT_ORDER_LOG_CONFLICT_'+entry.row);
   for(const item of obligations){
    if(await tx.get('modelCObligation',item.obligationId))throw Error('IMPORT_ORDER_OBLIGATION_CONFLICT_'+entry.row);
-   if(!previewOnly)tx.set('modelCObligation',item.obligationId,{...item,revision:0,linkState:'ACTIVE',
+   if(!previewOnly)tx.set('modelCObligation',item.obligationId,{...item,...(tx.businessIdentityEnabled?{businessIdentity:auditBusinessIdentity30(item)}:{}),revision:0,linkState:'ACTIVE',
     obligationState:'LINKED_TO_VISIT',writerFenceVerified:true,writerFreezeEvidenceRef:marker});
   }
   if(!previewOnly){

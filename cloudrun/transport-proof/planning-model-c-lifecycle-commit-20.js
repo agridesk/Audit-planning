@@ -1,3 +1,5 @@
+import {claimAuditBusinessIdentities30} from './audit-business-identity-30.mjs';
+
 const clean=value=>String(value??'').trim();
 const unique=values=>new Set(values).size===values.length;
 const lifecycleError=code=>Object.assign(Error('PLANNING_MULTI_MODEL_C_'+code),{writeOutcome:'NOT_COMMITTED'});
@@ -66,6 +68,10 @@ export async function writeModelCLifecycle20(tx,{action,entities,operationId,evi
 }
 
 export async function writeModelCSuccessors20(tx,{companyUid,successors,created,links,context,operationId}){
+ const identities=tx.businessIdentityEnabled&&created.length?await claimAuditBusinessIdentities30(tx,created.map(row=>({
+  ...row,occurrenceKind:'CERTIFICATE_CYCLE',occurrenceKey:row.cycleKey
+ }))):[];
+ const identityByObligation=new Map(created.map((row,index)=>[row.obligationId,identities[index]]));
  for(const successor of successors){
   const obligations=created.filter(row=>row.auditId===successor.auditId);
   if(!obligations.length||(await tx.get('modelCAuditContext',successor.auditId)))
@@ -77,7 +83,8 @@ export async function writeModelCSuccessors20(tx,{companyUid,successors,created,
       row.windowFrom>row.windowTo||!links.some(link=>link.auditId===row.auditId&&link.obligationId===row.obligationId&&link.linkState==='ACTIVE')||
       await tx.get('modelCObligation',row.obligationId))
     throw lifecycleError('SUCCESSOR_OBLIGATION_CONFLICT');
-   tx.set('modelCObligation',row.obligationId,{...row,linkState:'ACTIVE',revision:0,extensionApplied:false,
+   const businessIdentity=identityByObligation.get(row.obligationId);
+   tx.set('modelCObligation',row.obligationId,{...row,...(businessIdentity?{businessIdentity}:{}),linkState:'ACTIVE',revision:0,extensionApplied:false,
     extensionMetadata:'',lastPlanningOperationId:operationId});
   }
   tx.set('modelCAuditContext',successor.auditId,{auditId:successor.auditId,companyUid,lifecycleStatus:'PENDING_PLANNING',

@@ -44,6 +44,7 @@ COPY transport-proof/rotation-config-scope-slots-20.cjs /app/
 COPY transport-proof/rotation-realized-audit-firestore-20.mjs /app/
 COPY staff-notification-worker/scope-dependency-policy-20.mjs /app/
 COPY transport-proof/sheet-import-audits-20.mjs /app/
+COPY transport-proof/audit-business-identity-30.mjs /app/
 COPY staff-notification-worker/worker.mjs /app/
 RUN node --check worker.mjs && node -e "import('./planning-model-c-native-event-dispatch-20.js')"
 USER node

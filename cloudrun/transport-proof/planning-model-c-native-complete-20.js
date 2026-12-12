@@ -86,7 +86,8 @@ export async function planNativeModelCComplete20({
   const from=addMonths(next,Number(def['Planning from']??def.Planning_from??0));
   const to=addMonths(next,Number(def['Planning to']??def.Planning_to??0));
   if(from>to)throw fail('SUCCESSOR_WINDOW_INVALID');
-  recurring.push({scopeCode:ob.scopeCode,slot:clean(def.SlotKey),displayName:clean(def.DisplayName)||ob.scopeCode,
+  const companyScopeId=clean(relations.find(row=>clean(row.Company_UID)===companyUid&&clean(row.ScopeCode)===ob.scopeCode)?.Company_Scope_ID);
+  recurring.push({...(companyScopeId?{companyScopeId}:{}),scopeCode:ob.scopeCode,slot:clean(def.SlotKey),displayName:clean(def.DisplayName)||ob.scopeCode,
    cycleKey:next,baseExpiry:next,effectiveExpiry:next,windowFrom:from,windowTo:to,formalHours:terms.formalHours,
    formalHoursSource:terms.source,scopeVersionId:terms.scopeVersionId,
    companyHoursOverrideId:terms.overrideId,companyHoursOverrideRevision:terms.overrideRevision});

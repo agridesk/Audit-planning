@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategic planning</title>
+<style>
+body{font:1rem system-ui,sans-serif;max-width:76rem;margin:1rem auto;padding:0 1rem;color:#17233c;background:#f8fafc}
+section,form{padding:1rem;background:white;border:1px solid #d5deeb;border-radius:.5rem;margin-block:1rem}
+[hidden]{display:none}
+form{display:flex;flex-wrap:wrap;gap:.75rem;align-items:end}label{display:grid;gap:.35rem}input,select,button{font:inherit;padding:.45rem;max-width:100%}
+ul{overflow-wrap:anywhere;padding-inline-start:1.5rem}td,th{text-align:left;padding:.4rem}summary{cursor:pointer}
+</style>
+<script src="/manager/strategic-planning/client.js" defer></script>
+</head>
+<body>
+<nav><a href="/">Back to audit grid</a></nav>
+<main>
+<h1>Strategic planning</h1>
+<form id="period">
+<label>Period <select name="mode"><option value="ROLLING_12_MONTHS">Rolling 12 months</option><option value="CALENDAR_YEAR">Calendar year</option><option value="CUSTOM">Custom</option></select></label>
+<label id="year-field" hidden>Year <input name="year" type="number" min="1000" max="9999"></label>
+<label id="from-field" hidden>From <input name="from" type="date"></label>
+<label id="through-field" hidden>Through <input name="through" type="date"></label>
+<button>Refresh</button>
+</form>
+<p id="status" role="status"></p>
+<div id="results"></div>
+</main>
+</body>
+</html>

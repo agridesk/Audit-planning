@@ -115,6 +115,11 @@ COPY audit-order-import-preview-30.mjs ./
 COPY audit-order-import-30.html ./
 COPY audit-order-import-30-client.js ./
 COPY audit-business-identity-30.mjs ./
+COPY audit-demand-read-model-30.mjs ./
+COPY auditor-capacity-commitment-30.mjs ./
+COPY strategic-planning-30.mjs ./
+COPY strategic-planning-30.html ./
+COPY strategic-planning-30-client.js ./
 COPY staff-observer-store-20.js ./
 ENV NODE_ENV=production
 EXPOSE 8080

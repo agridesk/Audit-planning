@@ -11,7 +11,7 @@ import {writeSheetAuditImport20} from './sheet-import-audits-20.mjs';
 import {companyScopeAuditReferenceHeaders20,prepareCompanyScopeAuditDestination20} from './company-scope-audit-destination-20.js';
 import {writeModelCExtensionInPlanningTransaction20} from './planning-model-c-extension-commit-20.js';
 import {writeModelCComposition20} from './planning-model-c-composition-commit-20.js';
-import {writeModelCLifecycle20,writeModelCSuccessors20} from './planning-model-c-lifecycle-commit-20.js';
+import {writeModelCLifecycle20,writeModelCSuccessors20,verifyReusedModelCSuccessors30} from './planning-model-c-lifecycle-commit-20.js';
 /** DEV-only multi-document Firestore planning authority.
  * Commit boundary: canonical audit snapshot + all 15-minute occupancy claims
  * + immutable projection outbox are written in ONE Firestore transaction.
@@ -230,6 +230,24 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    return decoded.value;
   });
   return {claims,nextPageToken:data.nextPageToken||null};
+ }
+ async function listStrategicObligations30({pageSize=100,pageToken=''}={}){
+  if(projectId!=='audit-management-system-dev'||databaseId!=='(default)'||
+     !Number.isInteger(pageSize)||pageSize<1||pageSize>200||typeof pageToken!=='string')
+   throw Error('STRATEGIC_OBLIGATION_SCAN_INVALID');
+  const url=new URL(base+'/'+coll.modelCObligation);
+  url.searchParams.set('pageSize',String(pageSize));
+  if(pageToken)url.searchParams.set('pageToken',pageToken);
+  const response=await request(url.toString());
+  if(!response.ok)throw Error('STRATEGIC_OBLIGATION_SCAN_'+response.status);
+  const {documents=[],nextPageToken=null}=await response.json();
+  const obligations=documents.map(document=>{
+   const id=String(document.name??'').split('/').at(-1);
+   const value=decodeDoc(document)?.value;
+   if(!validId(id)||value?.obligationId!==id)throw Error('STRATEGIC_OBLIGATION_SCAN_CORRUPT');
+   return value;
+  });
+  return {obligations,nextPageToken};
  }
  async function listAudits({pageSize=100,pageToken=''}={}){
   if(!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>200||typeof pageToken!=='string')throw Error('PLANNING_AUDIT_SCAN_INPUT_INVALID');
@@ -1336,7 +1354,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
    return {auditId,state,replayed:false};
   });
  }
- async function settleCertificateFollowup({auditId,actorId,operationId,expectedRevision,validThrough,closedScopes={},successors=[],created=[],links=[],firstCertifications=[]}){
+ async function settleCertificateFollowup({auditId,actorId,operationId,expectedRevision,validThrough,closedScopes={},successors=[],created=[],links=[],reused=[],firstCertifications=[]}){
   if(!(productionNativeWorkflow||(nativeDev&&databaseId==='(default)'))||
      ![auditId,actorId,operationId].every(validId))throw Error('CERTIFICATE_FOLLOWUP_INPUT_INVALID');
   const action='CERTIFICATE_CONFIRMED';
@@ -1354,7 +1372,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
     Object.keys(validThrough).length?'CONFIRMED':'CLOSED';
    await saveFirstCertificationDates(tx,companyUid,firstCertifications);
    if(followup.mode==='HISTORICAL_RECORD_ONLY'){
-    if(successors.length||created.length||links.length)throw Error('CERTIFICATE_HISTORICAL_RENEWAL_REQUIRES_REVIEW');
+    if(successors.length||created.length||links.length||reused.length)throw Error('CERTIFICATE_HISTORICAL_RENEWAL_REQUIRES_REVIEW');
    }else{
     if(!hasVerifiedModelCWriterFence(auditId,context?.value)||context.value.lifecycleStatus!=='COMPLETED'||context.value.companyUid!==companyUid)
      throw Error('CERTIFICATE_FOLLOWUP_STATE_CHANGED');
@@ -1367,6 +1385,7 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
       ...(certificateDate?{certificateValidThrough:certificateDate}:{certificateOutcome:'CLOSED',certificateClosureReason:closure}),
       revision:current.revision+1,lastPlanningOperationId:operationId});
     }
+    await verifyReusedModelCSuccessors30(tx,companyUid,reused);
     for(const child of successors){
      if(await tx.get('audit',child.auditId))throw Error('CERTIFICATE_FOLLOWUP_SUCCESSOR_EXISTS');
      tx.set('audit',child.auditId,{auditId:child.auditId,revision:0,removed:false,blocks:[],claimIds:[],
@@ -1585,6 +1604,6 @@ export function createPlanningAtomicFirestoreStore({projectId,getToken,fetchImpl
  if(production)return Object.freeze({readAudit,readOutbox,
   ...(productionRealizedHours?{commitRealizedHours,listAudits,listAuditVersions,batchGetAudits}:{}),
   ...(productionManagerLifecycle?{commit}:{})});
- return Object.freeze({createPlanningSwap,readPlanningSwap,listPlanningSwaps,mutatePlanningSwap,commitPlanningSwap,readRejectedAudit,readReadjustEcasBriefing,commitReadjustTime,saveReadyAdjustment,declineReadyAdjustment,hasNativePlanWriterFence,setPreassignedAuditor,confirmFirstAddOn,setAllowSelfPlanning,listNativeNotificationOverview,releaseEcasTransfer,enqueueWeeklyDevNotification,listDueNativeModelCEvents,listDueEcasApprovalSources,bundleEcasApprovalSources,readNativeModelCEvent,claimNativeModelCEvent,beginNativeModelCProviderAttempt,settleNativeModelCEvent,createStandaloneModelCVisit,commitCompanyScopeAudit,commitSheetAuditImport,readCertificateFollowupCompany,startHistoricalCertificateFollowup,settleCertificateFollowup,listDueExtensionNotifications,claimExtensionNotification,assertExtensionNotificationLease,settleExtensionNotification,readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,readCalendarClaims,listAudits,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain});
+ return Object.freeze({createPlanningSwap,readPlanningSwap,listPlanningSwaps,mutatePlanningSwap,commitPlanningSwap,readRejectedAudit,readReadjustEcasBriefing,commitReadjustTime,saveReadyAdjustment,declineReadyAdjustment,hasNativePlanWriterFence,setPreassignedAuditor,confirmFirstAddOn,setAllowSelfPlanning,listNativeNotificationOverview,releaseEcasTransfer,enqueueWeeklyDevNotification,listDueNativeModelCEvents,listDueEcasApprovalSources,bundleEcasApprovalSources,readNativeModelCEvent,claimNativeModelCEvent,beginNativeModelCProviderAttempt,settleNativeModelCEvent,createStandaloneModelCVisit,commitCompanyScopeAudit,commitSheetAuditImport,readCertificateFollowupCompany,startHistoricalCertificateFollowup,settleCertificateFollowup,listDueExtensionNotifications,claimExtensionNotification,assertExtensionNotificationLease,settleExtensionNotification,readAudit,readOutbox,readOutboxWithCreateTime,listOutbox,listClaims,readCalendarClaims,listAudits,listStrategicObligations30,listAuditVersions,batchGetAudits,inspectAuditClaimIndex,commit,commitMulti,commitRealizedHours,seed,upgradeSnapshotShape,markProjected,markUncertain});
 }
 import {isDeepStrictEqual} from 'node:util';

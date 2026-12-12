@@ -21,6 +21,22 @@ function effectiveDay(value,targetDay){
     (raw.slice(0,10)!==targetDay||/^00:00:00(?:\.0+)?Z$/.test(raw.slice(11))))return raw.slice(0,10);
  throw fail('HOURS_VERSION_DAY_AMBIGUOUS');
 }
+export function resolveRecurringAuditTerms20({companyUid,scopeCode,next,def,relations,versions,overrides}){
+  const applicableVersions=versions.map(row=>({...row,Effective_From:effectiveDay(row.Effective_From,next),Effective_To:effectiveDay(row.Effective_To,next)}));
+  const applicableOverrides=overrides.filter(row=>clean(row.Company_UID)===companyUid&&clean(row.ScopeCode)===scopeCode)
+   .map(row=>({...row,EffectiveFrom:effectiveDay(row.EffectiveFrom,next),EffectiveTo:effectiveDay(row.EffectiveTo,next)}));
+  const terms=resolveCompanyScopeHours20({companyId:companyUid,scopeCode:scopeCode,effectiveDate:next,
+   companyScopes:relations,scopeVersions:applicableVersions,overrides:applicableOverrides});
+  const from=addMonths(next,Number(def['Planning from']??def.Planning_from??0));
+  const to=addMonths(next,Number(def['Planning to']??def.Planning_to??0));
+  if(from>to)throw fail('SUCCESSOR_WINDOW_INVALID');
+  const companyScopeId=clean(relations.find(row=>clean(row.Company_UID)===companyUid&&clean(row.ScopeCode)===scopeCode)?.Company_Scope_ID);
+ return {...(companyScopeId?{companyScopeId}:{}),scopeCode:scopeCode,slot:clean(def.SlotKey),displayName:clean(def.DisplayName)||scopeCode,
+   cycleKey:next,baseExpiry:next,effectiveExpiry:next,windowFrom:from,windowTo:to,formalHours:terms.formalHours,
+   formalHoursSource:terms.source,scopeVersionId:terms.scopeVersionId,
+   companyHoursOverrideId:terms.overrideId,companyHoursOverrideRevision:terms.overrideRevision};
+}
+export function nextRecurringAuditCycle20(baseExpiry){return addMonths(baseExpiry,12);}
 const column=(headers,key)=>{
  const i=headers.indexOf(key);
  if(i<0||headers.lastIndexOf(key)!==i)throw fail('AUDIT_SCHEMA_INVALID');
@@ -59,7 +75,7 @@ export async function planNativeModelCComplete20({
     context?.auditId!==auditId||context.companyUid!==companyUid||context.pilotOnly||!context.obligations.length)
   throw fail('CONTEXT_UNVERIFIED');
  const definitions=tab(catalog),relations=tab(companyScopes),overrides=tab(hourOverrides),versions=tab(scopeVersions);
- const closed=[],recurring=[],slots=new Set();
+ const closed=[],recurring=[],reused=[],slots=new Set();
  const missingCertificateScopes=context.obligations.filter(ob=>
   definitions.some(def=>def.ScopeCode===ob.scopeCode&&yes(def.Recurring))&&
   (!iso(ob.baseExpiry)||ob.expirySource==='INITIAL_PLANNING_YEAR_END')).map(ob=>ob.scopeCode);
@@ -74,31 +90,31 @@ export async function planNativeModelCComplete20({
   slots.add(clean(def.SlotKey));
   closed.push({obligationId:ob.obligationId,companyUid,scopeCode:ob.scopeCode,closedAt:now});
   if(!yes(def.Recurring)||needsCertificate||closedCertificateScopes.includes(ob.scopeCode))continue;
-  const next=missingCertificateScopes.includes(ob.scopeCode)?certificateValidity[ob.scopeCode]:addMonths(ob.baseExpiry,12);
+  const next=missingCertificateScopes.includes(ob.scopeCode)?certificateValidity[ob.scopeCode]:nextRecurringAuditCycle20(ob.baseExpiry);
   if(!iso(next))throw fail('CERTIFICATE_VALIDITY_REQUIRED');
-  if(companyObligations.some(item=>item.scopeCode===ob.scopeCode&&item.cycleKey===next&&
-    !['REJECTED','CANCELLED','COMPLETED'].includes(item.obligationState)))throw fail('SUCCESSOR_ALREADY_EXISTS');
-  const applicableVersions=versions.map(row=>({...row,Effective_From:effectiveDay(row.Effective_From,next),Effective_To:effectiveDay(row.Effective_To,next)}));
-  const applicableOverrides=overrides.filter(row=>clean(row.Company_UID)===companyUid&&clean(row.ScopeCode)===ob.scopeCode)
-   .map(row=>({...row,EffectiveFrom:effectiveDay(row.EffectiveFrom,next),EffectiveTo:effectiveDay(row.EffectiveTo,next)}));
-  const terms=resolveCompanyScopeHours20({companyId:companyUid,scopeCode:ob.scopeCode,effectiveDate:next,
-   companyScopes:relations,scopeVersions:applicableVersions,overrides:applicableOverrides});
-  const from=addMonths(next,Number(def['Planning from']??def.Planning_from??0));
-  const to=addMonths(next,Number(def['Planning to']??def.Planning_to??0));
-  if(from>to)throw fail('SUCCESSOR_WINDOW_INVALID');
-  const companyScopeId=clean(relations.find(row=>clean(row.Company_UID)===companyUid&&clean(row.ScopeCode)===ob.scopeCode)?.Company_Scope_ID);
-  recurring.push({...(companyScopeId?{companyScopeId}:{}),scopeCode:ob.scopeCode,slot:clean(def.SlotKey),displayName:clean(def.DisplayName)||ob.scopeCode,
-   cycleKey:next,baseExpiry:next,effectiveExpiry:next,windowFrom:from,windowTo:to,formalHours:terms.formalHours,
-   formalHoursSource:terms.source,scopeVersionId:terms.scopeVersionId,
-   companyHoursOverrideId:terms.overrideId,companyHoursOverrideRevision:terms.overrideRevision});
+  const terms=resolveRecurringAuditTerms20({companyUid,scopeCode:ob.scopeCode,next,def,relations,versions,overrides});
+  const matches=companyObligations.filter(item=>item.scopeCode===ob.scopeCode&&
+   (item.cycleKey===next||item.occurrenceKind==='CERTIFICATE_CYCLE'&&item.occurrenceKey===next)&&
+   !['REJECTED','CANCELLED','COMPLETED'].includes(item.obligationState));
+  if(!matches.length){recurring.push(terms);continue;}
+  const [match]=matches;
+  if(matches.length!==1||!terms.companyScopeId||match.companyScopeId!==terms.companyScopeId||
+     match.occurrenceKind!=='CERTIFICATE_CYCLE'||match.occurrenceKey!==next||!match.businessIdentity||
+     match.linkState!=='ACTIVE'||match.pendingProjectionId||!Number.isSafeInteger(match.revision))
+   throw fail('SUCCESSOR_ALREADY_EXISTS');
+  reused.push({auditId:match.auditId,obligationId:match.obligationId,revision:match.revision,scopeCode:terms.scopeCode,
+   companyScopeId:terms.companyScopeId,cycleKey:next});
  }
  const groups=groupSuccessors(recurring);
- const pairs=recurring.length?requiredTogetherScopePairs20({dependencies,scopeCodes:[...recurring.map(item=>item.scopeCode),...closedCertificateScopes]}):[];
- for(const pair of pairs)if(closedCertificateScopes.includes(pair.parentScopeCode)&&recurring.some(item=>item.scopeCode===pair.childScopeCode))
+ const continuing=[...recurring,...reused];
+ const pairs=continuing.length?requiredTogetherScopePairs20({dependencies,scopeCodes:[...continuing.map(item=>item.scopeCode),...closedCertificateScopes]}):[];
+ for(const pair of pairs)if(closedCertificateScopes.includes(pair.parentScopeCode)&&continuing.some(item=>item.scopeCode===pair.childScopeCode))
   throw fail('CERTIFICATE_PARENT_SCOPE_CLOSED');
  const continuingPairs=pairs.filter(pair=>!closedCertificateScopes.includes(pair.parentScopeCode)&&!closedCertificateScopes.includes(pair.childScopeCode));
- for(const pair of continuingPairs)if(!groups.some(group=>group.items.some(item=>item.scopeCode===pair.parentScopeCode)&&
-    group.items.some(item=>item.scopeCode===pair.childScopeCode)))throw fail('SUCCESSOR_REQUIRED_TOGETHER_WINDOW_CONFLICT');
+ const successorGroups=[...groups.map(group=>group.items),
+  ...[...new Set(reused.map(item=>item.auditId))].map(id=>reused.filter(item=>item.auditId===id))];
+ for(const pair of continuingPairs)if(!successorGroups.some(items=>items.some(item=>item.scopeCode===pair.parentScopeCode)&&
+    items.some(item=>item.scopeCode===pair.childScopeCode)))throw fail('SUCCESSOR_REQUIRED_TOGETHER_WINDOW_CONFLICT');
  const created=[],links=[],successors=[];
  const at=name=>clean(snapshot.row[headers.indexOf(name)]);
  for(const group of groups){
@@ -147,8 +163,8 @@ export async function planNativeModelCComplete20({
   ...(certificateFollowup?{certificateFollowup}:{})};
  const entities=[{auditId,expectedRevision:previous.revision,remove:true,blocks:[],auditorId:null,nextSnapshot:projectionPlan},...successors];
  const payload={auditId,companyUid,operationId,action:'COMPLETE',auditorUid:previous.auditorId,actorId:actor.auditorId,
-  completedAt,hoursDedicated,successorAuditIds:successors.map(item=>item.auditId)};
- return {entities,projectionPlan,modelCLifecycle:{companyUid,closed,created,links},
+  completedAt,hoursDedicated,successorAuditIds:[...new Set([...successors,...reused].map(item=>item.auditId))]};
+ return {entities,projectionPlan,modelCLifecycle:{companyUid,closed,created,links,...(reused.length?{reused}:{})},
   nativeEvents:[{kind:'MODEL_C_AUDIT_TRAIL',payload}]};
 }
 
@@ -272,7 +288,7 @@ export function createNativeModelCComplete20({store,gate,readContext,readCompany
      previous:{...audit,removed:false,auditorId,snapshot:{...snapshot,row,status:'Accepted'}},
      context:{auditId,companyUid,obligations:obligations.map(ob=>({...ob,linkState:'ACTIVE'}))},
      certificateValidity:validThrough,closedCertificateScopes:Object.keys(closedScopes),companyObligations,dependencies,qualifySuccessor,hoursDedicated:snapshot.hoursDedicated});
-   const change={...common,validThrough,closedScopes,successors:plan.entities.slice(1),created:plan.modelCLifecycle.created,links:plan.modelCLifecycle.links};
+   const change={...common,validThrough,closedScopes,successors:plan.entities.slice(1),created:plan.modelCLifecycle.created,links:plan.modelCLifecycle.links,reused:plan.modelCLifecycle.reused};
    attempted=true;
    const result=await store.settleCertificateFollowup(change).catch(error=>{
     if(error.writeOutcome==='NOT_COMMITTED')attempted=false;

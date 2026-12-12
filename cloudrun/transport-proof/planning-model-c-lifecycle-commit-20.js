@@ -1,4 +1,4 @@
-import {claimAuditBusinessIdentities30} from './audit-business-identity-30.mjs';
+import {auditBusinessIdentity30,claimAuditBusinessIdentities30} from './audit-business-identity-30.mjs';
 
 const clean=value=>String(value??'').trim();
 const unique=values=>new Set(values).size===values.length;
@@ -29,9 +29,28 @@ export function modelCLifecycleEvidence20({companyUid,obligationHeaders,closedRo
  return {companyUid,closed,created,links};
 }
 
+export async function verifyReusedModelCSuccessors30(tx,companyUid,reused){
+ if(!Array.isArray(reused)||reused.length>20||!unique(reused.map(row=>row.obligationId)))
+  throw lifecycleError('REUSED_SUCCESSOR_INVALID');
+ for(const item of reused){
+  const {auditId,obligationId,revision,scopeCode,companyScopeId,cycleKey}=item;
+  const identity=auditBusinessIdentity30({companyScopeId,occurrenceKind:'CERTIFICATE_CYCLE',occurrenceKey:cycleKey});
+  const [audit,context,obligation,claim]=await Promise.all(
+   [['audit',auditId],['modelCAuditContext',auditId],['modelCObligation',obligationId],['auditBusinessIdentity',identity]]
+    .map(async ([kind,id])=>(await tx.get(kind,id))?.value));
+  if(!audit?.snapshot?.importOrder||audit.removed||audit.pendingOperationId||
+     context?.companyUid!==companyUid||!context.obligationIds?.includes(obligationId)||
+     obligation?.auditId!==auditId||obligation.companyUid!==companyUid||obligation.scopeCode!==scopeCode||
+     obligation.revision!==revision||obligation.businessIdentity!==identity||obligation.linkState!=='ACTIVE'||
+     !['OPEN','LINKED_TO_VISIT'].includes(obligation.obligationState)||obligation.pendingProjectionId||
+     claim?.businessIdentity!==identity||claim.auditId!==auditId||claim.obligationId!==obligationId)
+   throw lifecycleError('REUSED_SUCCESSOR_CHANGED');
+ }
+}
+
 export async function writeModelCLifecycle20(tx,{action,entities,operationId,evidence}){
  const parent=entities[0],auditId=parent?.auditId;
- const {companyUid,closed,created,links}=evidence??{};
+ const {companyUid,closed,created,links,reused=[]}=evidence??{};
  if(!['COMPLETE','REJECT'].includes(action)||!parent?.remove||!companyUid||
     !Array.isArray(closed)||!closed.length||!Array.isArray(created)||!Array.isArray(links)||
     closed.length+created.length>100||created.length!==links.length||
@@ -49,6 +68,8 @@ export async function writeModelCLifecycle20(tx,{action,entities,operationId,evi
     !Array.isArray(context.obligationIds)||!unique(context.obligationIds)||context.obligationIds.length!==closed.length||
     !context.obligationIds.every(id=>closed.some(row=>row.obligationId===id)))
   throw lifecycleError('CONTEXT_UNVERIFIED');
+ if(reused.length&&action!=='COMPLETE')throw lifecycleError('REUSED_SUCCESSOR_INVALID');
+ await verifyReusedModelCSuccessors30(tx,companyUid,reused);
  const status=action==='COMPLETE'?'COMPLETED':'REJECTED';
  for(const item of closed){
   const existing=(await tx.get('modelCObligation',item.obligationId))?.value;

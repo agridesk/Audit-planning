@@ -269,5 +269,13 @@ export function buildAuditDemandReadModel30({period, obligations, visits, scenar
   for (const record of scenarios) {
     if (!resolveIdentity(record)) issues.push({code:'DEMAND_SCENARIO_IDENTITY_UNKNOWN'});
   }
-  return {period:range,obligations:obligationRows,visits:visitRows,summary:summarize(obligationRows,visitRows),issues};
+  const counted = new Set(obligationRows.map(row=>row.id));
+  const review = obligations.filter(item=>!counted.has(item?.obligationId) &&
+    !TERMINAL_OBLIGATIONS.has(status(item?.obligationState))).map(item=>({
+    obligationId:item?.obligationId ?? null, auditId:item?.auditId ?? null,
+    scopeCode:item?.scopeCode ?? null, companyUid:item?.companyUid ?? null,
+    formalHours:hours(item?.formalHours), status:status(item?.obligationState) || 'UNKNOWN'
+  }));
+  return {period:range,obligations:obligationRows,visits:visitRows,summary:summarize(obligationRows,visitRows),
+    issues,review,totalsComplete:issues.length===0};
 }

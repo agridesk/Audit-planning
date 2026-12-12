@@ -1,3 +1,5 @@
+import {readStrategicPlanning30} from './strategic-planning-30.mjs';
+import {operationalDay20 as strategicOperationalDay30} from './audit-day-policy-20.mjs';
 import {previewAuditOrderCsv30} from './audit-order-import-preview-30.mjs';
 import {createProdPortalOriginAlias20} from './prod-portal-origin-alias-20.mjs';
 import {staffReady20,observerReady20,createStaffObserverStore20,observerAuthorizedAudits20} from './staff-observer-store-20.js';
@@ -2617,6 +2619,39 @@ http.createServer(async(req,res)=>{
    return;
   }
   const u=new URL(req.url||'/','http://localhost');
+  if(['/manager/strategic-planning','/manager/strategic-planning/client.js','/api/v1/manager/strategic-planning'].includes(u.pathname)){
+   const reply=(status,body,type='application/json; charset=utf-8')=>{
+    res.writeHead(status,{'content-type':type,'cache-control':'no-store','x-content-type-options':'nosniff',
+     'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"});
+    res.end(typeof body==='string'?body:JSON.stringify(body));
+   };
+   if(!runtime.isDev||!planningAtomicStore||!readToolkitReference20||!planningFirestoreRoster20)
+    return reply(404,{error:'STRATEGIC_PLANNING_UNAVAILABLE'});
+   if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});
+   const actor=await session(req,{firestoreRoster:true});
+   const roster=actor?.role==='manager'?await getPlanningRoster():[];
+   if(!roster.some(person=>person.role==='manager'&&person.active===true&&person.auditorId===actor.auditorId))
+    return reply(actor?403:401,{error:'STRATEGIC_MANAGER_REQUIRED'});
+   if(u.pathname.startsWith('/manager/')){
+    const script=u.pathname.endsWith('.js');
+    const {readFile}=await import('node:fs/promises');
+    const page=await readFile(new URL(script?'./strategic-planning-30-client.js':'./strategic-planning-30.html',import.meta.url),'utf8');
+    return reply(200,page,script?'application/javascript; charset=utf-8':'text/html; charset=utf-8');
+   }
+   const period={asOf:strategicOperationalDay30(new Date().toISOString()),
+    mode:u.searchParams.get('mode')||undefined,year:Number(u.searchParams.get('year')),
+    from:u.searchParams.get('from'),through:u.searchParams.get('through')};
+   try{
+    return reply(200,await readStrategicPlanning30({
+     store:planningAtomicStore,readReference:readToolkitReference20,roster,period
+    }));
+   }catch(error){
+    const code=String(error?.message||'');
+    if(/^DEMAND_(?:YEAR|PERIOD|PERIOD_MODE)_INVALID$/.test(code)||code==='STRATEGIC_PERIOD_TOO_LONG')
+     return reply(422,{error:code});
+    return reply(503,{error:'STRATEGIC_SOURCES_UNAVAILABLE'});
+   }
+  }
   const auditOrderImportPage=u.pathname==='/manager/audit-order-import',
    auditOrderImportClient=u.pathname==='/manager/audit-order-import/client.js',
    auditOrderImportPreview=u.pathname==='/api/v1/manager/audit-order-import/preview';

@@ -35,7 +35,7 @@ export async function planSheetAuditImport20({store,planning,preview,actorUid,he
   headers=first.audits?.find(audit=>Array.isArray(audit.snapshot?.headers))?.snapshot.headers;
   if(!headers)throw Error('IMPORT_CANONICAL_PLANNING_SCHEMA_UNAVAILABLE');
  }
- const orders=[],history=[],issues=[];
+ const orders=[],history=[],issues=[],seenOrders=new Set(),seenHistory=new Set();
  for(const item of input){
   const data=item.data;
   try{
@@ -43,6 +43,8 @@ export async function planSheetAuditImport20({store,planning,preview,actorUid,he
    const scopeRows=data.Scope_Codes.map(code=>exactlyOne(refs.config_scopes,row=>
     clean(row.ScopeCode).toUpperCase()===code&&/^SCOPE_(0[1-9]|1\d|20)$/.test(row.SlotKey),'IMPORT_SCOPE_NOT_FOUND'));
    if(item.tab==='Realized audits'){
+    if(seenHistory.has(data.Audit_UID))throw Error('IMPORT_HISTORY_DUPLICATE_IN_BATCH');
+    seenHistory.add(data.Audit_UID);
     exactlyOne(refs.auditors,row=>row.key===data.Auditor_UID,'IMPORT_AUDITOR_NOT_FOUND');
     const record={auditId:data.Audit_UID,companyUid:company.key,company:clean(company.Company),auditorUid:data.Auditor_UID,
      status:'Completed',completedAt:data.Completed_On,year:Number(data.Completed_On.slice(0,4)),
@@ -56,7 +58,11 @@ export async function planSheetAuditImport20({store,planning,preview,actorUid,he
     const locations=JSON.parse(company.Locations_JSON||'[]');
     exactlyOne(locations,location=>location.code===data.Location_Code,'IMPORT_LOCATION_NOT_FOUND');
    }
+   if(!Array.isArray(item.key)||item.key.length!==2||item.key.some(value=>typeof value!=='string'||!clean(value)))
+    throw Error('IMPORT_ORDER_IDENTITY_REQUIRED');
    const auditId='VIS-IMP-'+digest(item.key).slice(0,32);
+   if(seenOrders.has(auditId))throw Error('IMPORT_ORDER_DUPLICATE_IN_BATCH');
+   seenOrders.add(auditId);
    const requestDigest=digest({...data,Client_Code:item.key[0]});
    const obligations=[];
    let snapshot;
@@ -107,6 +113,10 @@ export async function writeSheetAuditImport20(tx,plan,expectedDigest,{previewOnl
  const {digest:planDigest,...payload}=plan;
  if(expectedDigest!==planDigest||digest(payload)!==expectedDigest||plan.issues.length||!plan.orders.length&&!plan.history.length)
   throw Error('IMPORT_AUDIT_PLAN_NOT_APPROVED');
+ const orderIds=plan.orders.map(entry=>entry.auditId);
+ const historyIds=plan.history.map(entry=>entry.record.auditId);
+ if(new Set([...orderIds,...historyIds]).size!==orderIds.length+historyIds.length)
+  throw Error('IMPORT_AUDIT_DUPLICATE_IN_BATCH');
  for(const {table,updateTime} of plan.referenceVersions){
   const meta=await tx.get('referenceMeta',table);
   if(meta?.updateTime!==updateTime||meta?.value.stale)throw Error('IMPORT_REFERENCE_CHANGED_'+table);
